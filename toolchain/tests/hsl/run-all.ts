@@ -44,6 +44,35 @@ function rmrf(t: string): void {
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'hsl-test-'));
 
+/**
+ * 解析可用的 python 解释器（带缓存）。
+ * Windows 上裸 `python3` 常命中 WindowsApps 的 109 字节转发存根：每次启动 ~800ms，
+ * 高负载下偶发挂起 → 套件里 spawnSync 报 ETIMEDOUT（环境性假红）。
+ * 与 dhv-ts 运行时的 execPy（native.ts / validate.ts）同思路：优先真实解释器。
+ */
+let pyExeCache: string | undefined;
+function pyExe(): string {
+  if (pyExeCache) return pyExeCache;
+  const candidates = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
+  for (const c of candidates) {
+    try {
+      const real = execFileSync(c, ['-c', 'import sys; print(sys.executable)'], {
+        encoding: 'utf-8',
+        timeout: 20_000,
+        env: { ...process.env, PYTHONUTF8: '1' },
+      }).trim();
+      if (real && !/WindowsApps/i.test(real)) {
+        pyExeCache = c;
+        return c;
+      }
+    } catch {
+      /* 尝试下一个候选 */
+    }
+  }
+  pyExeCache = candidates[0]!;
+  return pyExeCache;
+}
+
 /** 内嵌进生成 Python 源码的路径统一转正斜杠（Windows 反斜杠会触发 \U 等转义错误） */
 function fwd(p: string): string {
   return p.split(path.sep).join('/');
@@ -834,7 +863,7 @@ print('semantics-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyCode);
   try {
-    const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+    const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
     assert(stdout.includes('semantics-ok'), `语义验证输出异常：${stdout}`);
   } catch (e) {
     throw new Error(`生成代码语义验证失败：${(e as Error).message}`);
@@ -911,7 +940,7 @@ print('iflet-semantics-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyCode);
   try {
-    const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+    const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
     assert(stdout.includes('iflet-semantics-ok'), `iflet 语义验证输出异常：${stdout}`);
   } catch (e) {
     throw new Error(`iflet 语义验证失败：${(e as Error).message}`);
@@ -954,7 +983,7 @@ print('whilelet-semantics-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyCode);
   try {
-    const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+    const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
     assert(stdout.includes('whilelet-semantics-ok'), `whilelet 语义验证输出异常：${stdout}`);
   } catch (e) {
     throw new Error(`whilelet 语义验证失败：${(e as Error).message}`);
@@ -1004,7 +1033,7 @@ print('shorthand-semantics-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
   try {
-    const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+    const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
     assert(stdout.includes('shorthand-semantics-ok'), `shorthand 语义验证输出异常：${stdout}`);
   } catch (e) {
     throw new Error(`shorthand 语义验证失败：${(e as Error).message}`);
@@ -1060,7 +1089,7 @@ assert ns['pick']([]) == -1, ns['pick']([])
 print('iflet-tail-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('iflet-tail-ok'), `if-let 尾语义验证异常：${stdout}`);
 });
 
@@ -1092,7 +1121,7 @@ assert ns['g'](2) == 30, ns['g'](2)
 print('nested-if-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('nested-if-ok'), `嵌套 if 语义验证异常：${stdout}`);
 });
 
@@ -1121,7 +1150,7 @@ assert ns['h'](None, None) == 'none', ns['h'](None, None)
 print('elseif-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('elseif-ok'), `else-if-let 语义验证异常：${stdout}`);
 });
 
@@ -1184,7 +1213,7 @@ assert ns['get_tour']([], {'k': 3}) == 3, ns['get_tour']([], {'k': 3})
 print('methods-tour-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('methods-tour-ok'), `新方法语义验证异常：${stdout}`);
 });
 
@@ -1217,7 +1246,7 @@ assert ns['vec_map']([1, 2]) == [2, 3], ns['vec_map']([1, 2])
 print('opt-map-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('opt-map-ok'), `Option::map 分发验证异常：${stdout}`);
 });
 
@@ -1275,7 +1304,7 @@ project {
   assert(py.includes('[0] * (3)'), `python 产物应为 [0] * (3)`);
   const rs = fs.readFileSync(path.join(dir, 'm.rs'), 'utf-8');
   assert(rs.includes('vec![0; 3]'), `rust 产物应为 vec![0; 3]`);
-  const pyOut = execFileSync('python3', [path.join(dir, 'm.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const pyOut = execFileSync(pyExe(), [path.join(dir, 'm.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(pyOut.includes('3'), `python 产物执行应打印 3：${pyOut}`);
 });
 
@@ -1367,7 +1396,7 @@ project {
   assert(cpp.includes('_dhvIsAsciiDigit(c)') && cpp.includes('inline bool _dhvIsAsciiDigit'), `cpp 产物应含助手调用+定义：\n${cpp.slice(0, 400)}`);
   // python 产物真实执行对拍（interp 同源语义：'7' true / 'a' false / 'é' false）
   const drv = `import importlib.util\nspec = importlib.util.spec_from_file_location("n", ${JSON.stringify(fwd(path.join(dir, 'n.py')))})\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\nprint(m.is_num_char("7"), m.is_num_char("a"), m.is_num_char("é"))`;
-  const pyOut = execFileSync('python3', ['-c', drv], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const pyOut = execFileSync(pyExe(), ['-c', drv], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(pyOut.trim() === 'True False False', `python 产物执行应为 True False False，实际 ${pyOut.trim()}`);
 });
 
@@ -1585,7 +1614,7 @@ assert ns['cloned_tour'](None) == -9
 print('v144-methods-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('v144-methods-ok'), `v1.4.4 方法语义验证异常：${stdout}`);
 });
 
@@ -1624,7 +1653,7 @@ assert ns['tup']() == 120, ns['tup']()
 print('tuple-idx-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('tuple-idx-ok'), `元组语义验证异常：${stdout}`);
 });
 
@@ -1861,7 +1890,7 @@ assert count_down(None) == 0, count_down(None)
 print('py-countdown-ok')
 `;
   fs.writeFileSync(path.join(out, 'verify.py'), runner);
-  const stdout = execFileSync('python3', [path.join(out, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(out, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('py-countdown-ok'), `python count_down 语义验证异常：${stdout}`);
 });
 
@@ -2038,7 +2067,7 @@ assert ns['drain_vec']([]) == -56, ns['drain_vec']([])
 print('single-eval-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('single-eval-ok'), `副作用单次求值验证异常：${stdout}`);
 });
 
@@ -2267,7 +2296,7 @@ assert pop_sum([]) == 0, pop_sum([])
 print('py-popsum-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyVerify);
-  const pyOut = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const pyOut = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(pyOut.includes('py-popsum-ok'), `python pop_sum 语义验证异常：${pyOut}`);
 });
 
@@ -2676,7 +2705,7 @@ assert opt_val(42) == 42 and opt_val(None) == -1, (opt_val(42), opt_val(None))
 print('py-letblock-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), runner);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('py-letblock-ok'), `python let 块初始化语义验证异常：${stdout}`);
 });
 
@@ -3651,7 +3680,7 @@ assert ns['parse_sem']() == 101151, ns['parse_sem']()
 print('parse-py-semantics-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyCode);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('parse-py-semantics-ok'), `py parse 语义验证异常：${stdout}`);
 });
 
@@ -3710,7 +3739,7 @@ assert ns['opt_filter_sem']() == 2, ns['opt_filter_sem']()
 print('filter-py-semantics-ok')
 `;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyCode);
-  const stdout = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const stdout = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(stdout.includes('filter-py-semantics-ok'), `py filter 语义验证异常（5-1-2=2）：${stdout}`);
   const cpp = fs.readFileSync(path.join(dir, 'of.cpp'), 'utf-8');
   assert(!cpp.includes('未翻译'), `cpp 应活体翻译 filter：\n${cpp}`);
@@ -4034,7 +4063,7 @@ project { main -> "gen/python/main.py" : python, main -> "gen/javascript/main.js
   // Windows：python print 输出 \r\n —— 统一剥离 \r 再比对
   const interp = run(['run', path.join(dir, 'eg.hsl')]);
   const interpLines = interp.stdout.replace(/\r/g, '').split('\n').filter((l) => l.startsWith('emit::'));
-  const pyOut = execFileSync('python3', [path.join(dir, 'gen/python/main.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const pyOut = execFileSync(pyExe(), [path.join(dir, 'gen/python/main.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   const jsOut = execFileSync('bun', [path.join(dir, 'gen/javascript/main.js')], { encoding: 'utf-8', timeout: 30_000 });
   const pyLines = pyOut.replace(/\r/g, '').split('\n').filter((l) => l.startsWith('emit::'));
   const jsLines = jsOut.replace(/\r/g, '').split('\n').filter((l) => l.startsWith('emit::'));
@@ -4059,7 +4088,7 @@ exec(chr(10).join(lines[fn_start:]), ns)
 assert ns['main']() == 0
 print('inert-ok')`;
   fs.writeFileSync(path.join(dir, 'verify.py'), pyCode);
-  const out = execFileSync('python3', [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const out = execFileSync(pyExe(), [path.join(dir, 'verify.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   assert(out.includes('inert-ok'), `exec 消费形态应惰性：${out}`);
 });
 
@@ -4083,7 +4112,7 @@ project { q -> "gen/python/q.py" : python, q -> "gen/javascript/q.js" : javascri
   // Windows：python print 输出 \r\n（文本模式换行翻译）—— 统一剥离 \r 再比对
   const want = interp.stdout.replace(/\r/g, '').split('\n').filter((l) => l.startsWith('emit::'));
   assertEq(want[0], 'emit::d1=-3', `interp 截断除语义锚点：${want[0]}`);
-  const pyOut = execFileSync('python3', [path.join(dir, 'gen/python/main.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
+  const pyOut = execFileSync(pyExe(), [path.join(dir, 'gen/python/main.py')], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, PYTHONUTF8: '1' } });
   const jsOut = execFileSync('bun', [path.join(dir, 'gen/javascript/main.js')], { encoding: 'utf-8', timeout: 30_000 });
   const pyLines = pyOut.replace(/\r/g, '').split('\n').filter((l) => l.startsWith('emit::'));
   const jsLines = jsOut.replace(/\r/g, '').split('\n').filter((l) => l.startsWith('emit::'));
