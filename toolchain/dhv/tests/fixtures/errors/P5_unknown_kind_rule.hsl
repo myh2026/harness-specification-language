@@ -1,0 +1,9 @@
+// 期望 P5：未知规则类型（R4）。
+// v0.2.68（issue #18）：rust parser 放宽 rules 规则类型（item_kind | identifier），
+// 未知类型归 R4 语义层拦截（双端 check 层同码 P-5），豁免解除。
+
+project {
+    rules {
+        widget -> "src/w/{name}.rs" : rust,
+    }
+}

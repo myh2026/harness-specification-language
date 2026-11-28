@@ -1,0 +1,197 @@
+# HSL/DHV Release — push tag v* 时自动四平台构建并发布
+# 使用原生 GitHub-hosted runners，无需交叉编译工具链
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  # v0.2.58 修复（issue #9）：GITHUB_TOKEN 推送的 tag 不会触发下游工作流
+  # （GitHub 防递归机制）—— Auto Release 打完 tag 后经 gh workflow run 主动
+  # 调度本工作流，双触发面并存（手动 push tag 的旧路径不变）。
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            exe: dhv
+            archive: tar.gz
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-latest
+            exe: dhv
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            exe: dhv.exe
+            archive: zip
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            exe: dhv
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            exe: dhv
+            archive: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            toolchain/dhv/target
+          key: rust-${{ matrix.target }}-${{ hashFiles('toolchain/dhv/Cargo.lock') }}
+          restore-keys: rust-${{ matrix.target }}-
+
+      - name: Build (aarch64-musl · rust-lld)
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        working-directory: toolchain/dhv
+        run: cargo build --release --target ${{ matrix.target }}
+        env:
+          # ubuntu 的 GNU ld 不认 aarch64 errata 旗标 --fix-cortex-a53-843419
+          # （v0.2.72 首跑实测）→ 改用 Rust 自带 rust-lld（LLVM 系链接器，
+          # 直接解析该旗标；自包含静态链接，零外部工具链依赖）。
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+
+      - name: Build
+        if: matrix.target != 'aarch64-unknown-linux-musl'
+        working-directory: toolchain/dhv
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package (tar.gz)
+        if: matrix.archive == 'tar.gz'
+        working-directory: toolchain/dhv
+        shell: bash
+        run: |
+          EXE="target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          strip "$EXE" 2>/dev/null || true
+          mkdir -p "$RUNNER_TEMP"
+          tar czf "$RUNNER_TEMP/dhv-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" \
+            -C "target/${{ matrix.target }}/release" "${{ matrix.exe }}"
+
+      - name: Package (zip)
+        if: matrix.archive == 'zip'
+        working-directory: toolchain/dhv
+        shell: pwsh
+        run: |
+          $src = "target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          $dst = Join-Path $env:RUNNER_TEMP "dhv-${{ github.ref_name }}-windows-x86_64.zip"
+          Compress-Archive -Path $src -DestinationPath $dst
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dhv-${{ github.ref_name }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/dhv-${{ github.ref_name }}-*
+
+  # ── HSL IDE vsix（全链路 IDE 安装包：含捆绑 dhv-ts 工具链） ──────────
+  ide-vsix:
+    name: Package HSL IDE vsix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1'
+
+      - name: Package vsix（捆绑 dhv-ts → vsce → 清理）
+        run: bun scripts/package-ide.ts
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hsl-ide-vsix
+          path: dist-ide/*.vsix
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build, ide-vsix]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate release notes from CHANGELOG
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          # 注意：此处不可用 awk range 模式（/beg/,/end/）——起始行「## [TAG]」本身
+          # 同时匹配结束模式 /^## \[/，范围在同一行即闭合，输出仅标题 1 行，
+          # head -n -1 删掉后恒为空 → release notes 永远走 fallback（历史 bug）。
+          # 改用显式状态机：跳过目标标题行，打印正文直到下一个 section。
+          {
+            echo "## ${TAG}"
+            echo ''
+            awk -v t="${TAG}" '
+              $0 ~ "^## \\[" t "\\]" { insec = 1; next }
+              insec && /^## \[/ { exit }
+              insec { print }
+            ' CHANGELOG.md
+          } > /tmp/release-notes.md
+          if [ ! -s /tmp/release-notes.md ]; then
+            echo "## ${TAG}" > /tmp/release-notes.md
+            echo '' >> /tmp/release-notes.md
+            echo 'See [CHANGELOG.md](https://github.com/myh2026/harness-specification-language/blob/main/CHANGELOG.md) for details.' >> /tmp/release-notes.md
+          fi
+          cat /tmp/release-notes.md
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/artifacts
+          merge-multiple: true
+
+      - name: Generate sha256 checksums
+        working-directory: /tmp/artifacts
+        run: |
+          sha256sum dhv-* hsl-ide-*.vsix > sha256sums.txt
+          cat sha256sums.txt
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: DHV ${{ github.ref_name }}
+          body_path: /tmp/release-notes.md
+          draft: false
+          prerelease: false
+          files: /tmp/artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  post-release-ci:
+    name: Post-release CI
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: oven-sh/setup-bun@v2
+      - name: cargo test
+        working-directory: toolchain/dhv
+        run: cargo test --release --quiet
+      - name: conformance
+        working-directory: toolchain
+        run: bash tests/run_conformance.sh

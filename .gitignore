@@ -1,0 +1,26 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Node / Bun
+node_modules/
+*.log
+
+# HSL 运行产物
+.hsl-runs/
+dist/
+gen/
+
+# IDE / OS
+.vscode/settings.json
+.DS_Store
+Thumbs.db
+
+# 环境与凭据（严禁提交）
+.env
+*.token
+gha-creds-*.json
+
+# HSL IDE 打包（临时捆绑与产物，勿提交）
+ide/dhv-ts/
+dist-ide/
