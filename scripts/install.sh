@@ -102,4 +102,5 @@ case ":${PATH}:" in
 esac
 
 echo
-echo "完成。用法：dhv check <file.hsl> / dhv run / dhv emit --out <dir>"
+echo "完成。用法：dhv check <file.hsl> / dhv emit <file.hsl> --out <dir> / dhv parse <file.hsl>"
+echo "（dhv 只有 parse / check / emit / watch，不含解释执行；运行 HSL 用 dhv-ts：bun dhv-ts/src/main.ts run <file.hsl>）"

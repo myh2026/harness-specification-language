@@ -61,9 +61,9 @@ function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number
   }
 }
 
-/** 提取 emit:: 标记行（保序；空行/横幅免疫） */
+/** 提取 emit:: 标记行（保序；空行/横幅免疫；CRLF 归一 —— Windows 子进程输出行尾带 \r） */
 function markerLines(out: string): string[] {
-  return out.split('\n').filter((l) => MARKER.test(l));
+  return out.replace(/\r\n/g, '\n').split('\n').filter((l) => MARKER.test(l));
 }
 
 /** 解析 project{} 中 main 的投射目标：[{path, lang}]（语料自决投射矩阵） */

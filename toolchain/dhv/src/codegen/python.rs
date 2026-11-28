@@ -10,6 +10,10 @@ use crate::codegen::{CodegenBackend, CodegenContext};
 
 pub struct PythonBackend;
 
+/// `let x = match …` 承接函数的序号：Python 无多行表达式，用局部函数包住各臂 return 的
+/// if/elif 链，再赋给绑定（见 emit_block_py 的 Stmt::Let）
+static MATCH_FN_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Python 关键字避让
 const PY_KW: &[&str] = &[
     "class", "def", "lambda", "None", "True", "False", "import", "from", "as",
@@ -334,6 +338,14 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
                 // v0.2.65：Some(x) 模式直译为绑定（python 的 Option 语义 = 裸值/None；
                 // 此前把模式文本当赋值目标 → `Some(x) = e` 非法赋值 E999）
                 if let Some(init) = &l.init {
+                    if let ExprKind::Match { scrutinee, arms } = &init.kind {
+                        // let x = match … ：局部函数承接（各臂 return）后再赋给绑定。
+                        // 此前落到 emit_expr_py 的占位分支 `x = None  # match expression`，语义静默丢失。
+                        let fname = format!("_dhv_match_{}", MATCH_FN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                        let chain = emit_match_as_if_chain_py(scrutinee, arms, &format!("{pad}    "), indent + 1, true);
+                        out.push_str(&format!("{pad}def {fname}():\n{chain}{pad}{} = {fname}()\n", py_pattern(&l.pattern)));
+                        continue;
+                    }
                     if let Some(name) = py_some_bind(&l.pattern) {
                         out.push_str(&format!("{pad}{} = {}\n", name, py_strip_outer(&emit_expr_py(init))));
                         if let Some(els) = &l.else_block {
@@ -383,7 +395,13 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
         } else {
             // 尾表达式：非控制流表达式需要 return
             match &tail.kind {
-                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(..) => {
+                ExprKind::Match { scrutinee, arms } => {
+                    // match 作为尾表达式：Python 无多行表达式 —— 降为 if/elif 链、各臂 return
+                    // （as_return）。此前走 emit_expr_py 的占位分支 `return None  # match
+                    // expression`：函数静默返回 None，语义丢失。
+                    out.push_str(&emit_match_as_if_chain_py(scrutinee, arms, &pad, indent, true));
+                }
+                ExprKind::If { .. } | ExprKind::Block(..) => {
                     // if/match 作为尾表达式：Python 需要用赋值或 return
                     out.push_str(&format!("{pad}return {}\n", emit_expr_py(tail)));
                 }
@@ -429,7 +447,7 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
             out
         }
         ExprKind::Match { scrutinee, arms } => {
-            emit_match_as_if_chain_py(scrutinee, arms, pad, indent)
+            emit_match_as_if_chain_py(scrutinee, arms, pad, indent, false)
         }
         ExprKind::While { cond, body, .. } => {
             let mut out = String::new();
@@ -512,12 +530,17 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
 // match → if/elif 链
 // ────────────────────────────────────────────────────────────────
 
-/// 将 match 转译为 if/elif/else 链（Python 无原生 match expression）
+/// 将 match 转译为 if/elif/else 链（Python 无原生 match expression）。
+///
+/// `as_return`：值语境（函数 / 闭包体的尾表达式）—— 各臂体 `return`，且最后一个臂不是
+/// 无守卫的兜底臂时补 `else: raise`（HSL 运行期对不命中的 match 抛「不穷尽」，不能静默
+/// 落到 None）。语句语境（`as_return = false`）保持原有行为：各臂体不求值返回、无 else。
 fn emit_match_as_if_chain_py(
     scrutinee: &Expr,
     arms: &[MatchArm],
     pad: &str,
     indent: usize,
+    as_return: bool,
 ) -> String {
     let mut out = String::new();
     let scrut = emit_expr_py(scrutinee);
@@ -525,6 +548,7 @@ fn emit_match_as_if_chain_py(
     let tmp = "_match_val";
     out.push_str(&format!("{}{} = {}\n", pad, tmp, scrut));
 
+    let mut last_is_catch_all = false;
     for (i, arm) in arms.iter().enumerate() {
         let (cond, bindings) = py_match_condition(&arm.pattern, tmp.to_string());
         let guard = arm.guard.as_ref()
@@ -532,6 +556,8 @@ fn emit_match_as_if_chain_py(
             .unwrap_or_default();
         let kw = if i == 0 { "if" } else { "elif" };
         out.push_str(&format!("{}{} {}{}:\n", pad, kw, cond, guard));
+        // 兜底臂 = 条件恒真（通配 / 无子模式的绑定）且无守卫
+        last_is_catch_all = cond == "True" && arm.guard.is_none();
         if !bindings.is_empty() {
             for b in bindings.lines().filter(|l| !l.trim().is_empty()) {
                 out.push_str(&format!("{}    {}\n", pad, b));
@@ -539,10 +565,16 @@ fn emit_match_as_if_chain_py(
         }
         // arm body
         if let ExprKind::Block(b) = &arm.body.kind {
-            out.push_str(&emit_block_py(b, indent + 1, true));
+            out.push_str(&emit_block_py(b, indent + 1, !as_return));
+        } else if as_return {
+            out.push_str(&format!("{}    return {}\n", pad, py_strip_outer(&emit_expr_py(&arm.body))));
         } else {
             out.push_str(&format!("{}    {}\n", pad, emit_expr_py(&arm.body)));
         }
+    }
+    if as_return && !last_is_catch_all {
+        out.push_str(&format!("{pad}else:\n"));
+        out.push_str(&format!("{pad}    raise RuntimeError('dhv: match 不穷尽（S6）')\n"));
     }
     out
 }
@@ -914,8 +946,9 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             out
         }
         ExprKind::Match { scrutinee, .. } => {
-            // match 作为表达式 → 多行 if/elif/else 无法做表达式，返回 None 占位
-            // 调用者应在语句位置使用 emit_match_as_if_chain_py
+            // match 嵌在更深的表达式位置（实参 / 二元操作数等）：Python 无多行表达式，返回 None 占位。
+            // 语句位置、函数 / 闭包尾位置、`let x = match` 初始化位置由调用方走
+            // emit_match_as_if_chain_py，不会到这里。
             format!("None  # match expression (use in statement position)  /* {} */", emit_expr_py(scrutinee))
         }
         ExprKind::Loop { .. } => {

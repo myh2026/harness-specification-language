@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { parseFileSource } from '../../dhv-ts/src/parser';
 import { balanceCheck } from '../../dhv-ts/src/backends/validate';
-import { Host } from '../../dhv-ts/src/host';
+import { Host, findShellControlOperator } from '../../dhv-ts/src/host';
 import { STD_METHOD_RET } from '../../dhv-ts/src/checker';
 import {
   STRING_METHODS, CHAR_METHODS, VEC_METHODS, MAP_METHODS,
@@ -113,7 +113,9 @@ test('回归', 'pattern-tour check + emit（32 后端文件全过语法校验）
   const er = run(['emit', 'dhv-ts/examples/pattern-tour.hsl', '--out', dir]);
   assertEq(er.code, 0, `emit 应通过：${er.stdout}`);
   assert(er.stdout.includes('32 个文件'), `应投射 32 个文件（v0.2.6 新增 drain → cpp/go）：${er.stdout}`);
-  assert(er.stdout.includes('32 个通过语法校验'), `应全部通过语法校验：${er.stdout}`);
+  assert(!er.stdout.includes('语法✗'), `不应有语法失败：${er.stdout.split('\n').filter((l) => l.includes('语法✗')).join('\n')}`);
+  // 宿主工具链校验数如实统计（此前一律标「通过语法校验」，含仅做括号平衡检查的文件）
+  assert(er.stdout.includes('个通过语法校验') && er.stdout.includes('仅括号平衡检查'), `校验分级应如实汇总：${er.stdout}`);
   // cpp/go if-let/while-let 活体化验证：describe/classify/count_down/drain 应为 live
   for (const f of ['describe.cpp', 'classify.cpp', 'count_down.cpp', 'drain.cpp', 'count_down.go', 'classify.go', 'describe.go', 'drain.go']) {
     const p = path.join(dir, 'gen', f.includes('.go') ? 'go' : 'cpp', f);
@@ -1966,7 +1968,8 @@ test('回归', 'nova emit 回归（跨模块 import 全解析 + 零 X 告警）'
   const r = run(['emit', 'examples/nova/nova.hsl', '--out', out]);
   assertEq(r.code, 0, `nova emit 应通过（缺 export 回归）：${r.stdout}${r.stderr}`);
   assert(r.stdout.includes('12 个文件'), `nova 应投射 12 个文件：${r.stdout}`);
-  assert(r.stdout.includes('12 个通过语法校验'), `应全部通过语法校验：${r.stdout}`);
+  assert(!r.stdout.includes('语法✗'), `不应有语法失败：${r.stdout}`);
+  assert(r.stdout.includes('个通过语法校验') && r.stdout.includes('未校验'), `校验分级应如实汇总（含 embedded 未校验）：${r.stdout}`);
   const manifest = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf-8'));
   assert((manifest.warnings ?? []).length === 0, `应零 X 告警：${JSON.stringify(manifest.warnings)}`);
 });
@@ -4565,17 +4568,30 @@ test('v0.2.63 回归', 'S-4：fn mut 参数被赋值 = 合法', () => {
 // ruff 0.16 —— 结构性断言（+== 回归 / 按需导入 / 桩类 / ENOENT）无条件跑。
 /** 定位 ruff：PATH > ~/.local/bin；缺席返回 null（跳过而非假红）。 */
 function findRuff(): string | null {
+  // win32 上可执行文件是 ruff.exe（uv tool install ruff 的落点）—— 只查不带扩展名的
+  // ruff 在 Windows 上永远落空，带 ruff 的机器也被当成缺席。
+  const names = process.platform === 'win32' ? ['ruff.exe', 'ruff'] : ['ruff'];
   for (const c of process.env.PATH?.split(path.delimiter) ?? []) {
-    const p = path.join(c, 'ruff');
-    if (fs.existsSync(p)) return p;
+    for (const name of names) {
+      const p = path.join(c, name);
+      if (fs.existsSync(p)) return p;
+    }
   }
-  const fallback = path.join(os.homedir(), '.local', 'bin', 'ruff');
-  return fs.existsSync(fallback) ? fallback : null;
+  for (const name of names) {
+    const fallback = path.join(os.homedir(), '.local', 'bin', name);
+    if (fs.existsSync(fallback)) return fallback;
+  }
+  return null;
 }
 function runRuffOn(dir: string): { ok: boolean; skipped: boolean; out: string } {
   const ruff = findRuff();
-  if (!ruff) return { ok: true, skipped: true, out: '(ruff 未安装 —— 跳过，CI 侧已装)' };
-  const r = Bun.spawnSync([ruff, 'check', '--output-format', 'concise', dir], { stdout: 'pipe', stderr: 'pipe' });
+  if (!ruff) {
+    // 用例标题写着「ruff 全绿」—— ruff 缺席时必须如实说明该断言未执行
+    console.log('  ⊘ 跳过：ruff 未安装，本用例的 ruff 断言未执行（结构性断言照常；CI 的 ruff-gate job 带 ruff 跑）');
+    return { ok: true, skipped: true, out: '(ruff 未安装 —— 跳过，CI 侧已装)' };
+  }
+  // 显式规则集（ruff 各版本默认集不同：0.17 起默认扩张到 FURB/BLE/RUF/TRY —— 钉住才可复现）
+  const r = Bun.spawnSync([ruff, 'check', '--select', 'E4,E7,E9,F,I001,PLR0124', '--output-format', 'concise', dir], { stdout: 'pipe', stderr: 'pipe' });
   return { ok: r.exitCode === 0, skipped: false, out: (r.stdout.toString() + r.stderr.toString()).trim() };
 }
 /** emit 一个语料到临时目录（返回目录；失败抛错）。 */
@@ -4932,6 +4948,125 @@ test('v0.2.71 回归', '#23 运行期兜底：非法 JS 语法包成 HRuntimeErr
   const out = r.stdout + r.stderr;
   assert(out.includes('native typescript 块语法非法') || out.includes('块执行失败'),
     `构造期语法错误应包 HRuntimeError 前缀（可诊断性），实际：${out.slice(0, 300)}`);
+});
+
+// ---------------------------------------------------------------------------
+// 8. 修复批次回归（shell 守卫 / 绑定标志按初始值推断 / 常量接线 / impl 投射）
+// ---------------------------------------------------------------------------
+test('修复批次', 'shell 守卫：控制符拒绝、fd 复制与引号内字面量放行', () => {
+  // 白名单只放行「一条命令」：此前只看首词，`<允许词> a; <任意命令>` 照常执行
+  for (const c of ['echo a; echo b', 'echo a && echo b', 'echo a | cat', 'echo $(whoami)', 'echo a\necho b', 'echo a & echo b', 'echo `id`']) {
+    assert(findShellControlOperator(c) !== null, `应拒绝：${JSON.stringify(c)}`);
+  }
+  for (const c of ['echo a 2>&1', 'echo "a;b"', "echo 'a;b'", 'ls -la', 'cat sub/a.txt', "grep 'x|y' f.txt", 'echo a > out.txt']) {
+    assertEq(findShellControlOperator(c), null, `应放行：${JSON.stringify(c)}`);
+  }
+});
+
+test('修复批次', '无注解绑定的浮点/宽整型标志按初始值推断（解释器与产物一致）', () => {
+  const p = path.join(TMP, 'bind-flags.hsl');
+  fs.writeFileSync(p, `export fn main() -> i64 {
+    let a = 7.0;
+    let b = 2.0;
+    let n = -7.0;
+    let mut acc = 9.0;
+    acc /= b;
+    println!("vv={}", a / b);
+    println!("un={}", n / b);
+    println!("cmp={}", acc);
+    println!("lit={}", 7 / 2);
+    let i = 7;
+    let j = 2;
+    println!("iv={}", i / j);
+    let w = 1i64;
+    println!("wide={}", w << 40);
+    0
+}`, 'utf-8');
+  const r = run(['run', p, '--quiet']);
+  assertEq(r.code, 0, `应可运行：${(r.stdout + r.stderr).slice(0, 400)}`);
+  // 仅「双整数值浮点变量相除」会踩到：此前 flag 只看类型注解 → vv=3；宽整型 → 移位越界
+  for (const want of ['vv=3.5', 'un=-3.5', 'cmp=4.5', 'lit=3', 'iv=3', 'wide=1099511627776']) {
+    assert(r.stdout.includes(want), `缺少 ${want}（实际：${r.stdout.slice(0, 400)}）`);
+  }
+});
+
+test('修复批次', '跨文件常量引用（宏参数内裸名）接线 import', () => {
+  const dir = path.join(TMP, 'const-wire');
+  fs.mkdirSync(dir, { recursive: true });
+  const src = path.join(dir, 'c.hsl');
+  fs.writeFileSync(src, `const RATIO: i64 = 3;
+
+export fn main() -> i64 {
+    println!("ratio={}", RATIO * 2);
+    0
+}
+
+project {
+    RATIO -> "gen/python/ratio.py" : python,
+    main  -> "gen/python/main.py"  : python,
+}`, 'utf-8');
+  const out = path.join(dir, 'out');
+  const r = run(['emit', src, '--out', out]);
+  assertEq(r.code, 0, `emit 应通过：${r.stdout}`);
+  const mainPy = fs.readFileSync(path.join(out, 'gen/python/main.py'), 'utf-8');
+  // 此前宏参数内只认 `ident(` 调用形态，裸常量名漏收 → 生成物运行期 NameError
+  assert(/^from ratio import RATIO$/m.test(mainPy), `main.py 应接线 RATIO 的 import：\n${mainPy.slice(0, 500)}`);
+});
+
+test('修复批次', 'impl 方法随 struct 投射（python 并入类体 + 调用点直通；未投射后端如实提示）', () => {
+  const dir = path.join(TMP, 'impl-proj');
+  fs.mkdirSync(dir, { recursive: true });
+  const src = path.join(dir, 'i.hsl');
+  fs.writeFileSync(src, `struct Counter {
+    n: i64,
+}
+
+impl Counter {
+    fn new(start: i64) -> Counter {
+        Counter { n: start }
+    }
+
+    fn get(self) -> i64 {
+        self.n
+    }
+}
+
+fn twice(c: Counter) -> i64 {
+    c.get() * 2
+}
+
+export fn main() -> i64 {
+    let c = Counter::new(5);
+    println!("get={} twice={}", c.get(), twice(c.clone()));
+    0
+}
+
+project {
+    Counter -> "gen/python/counter.py" : python,
+    Counter -> "gen/go/counter.go"     : go,
+    twice   -> "gen/python/twice.py"   : python,
+    main    -> "gen/python/main.py"    : python,
+}`, 'utf-8');
+  const out = path.join(dir, 'out');
+  const r = run(['emit', src, '--out', out]);
+  assertEq(r.code, 0, `emit 应通过：${r.stdout}`);
+  const cls = fs.readFileSync(path.join(out, 'gen/python/counter.py'), 'utf-8');
+  assert(cls.includes('@staticmethod') && cls.includes('def new(start: int)'), `关联函数应并入类体为 staticmethod：\n${cls.slice(0, 700)}`);
+  assert(cls.includes('def get(self) -> int:'), `实例方法应并入类体：\n${cls.slice(0, 700)}`);
+  const mainPy = fs.readFileSync(path.join(out, 'gen/python/main.py'), 'utf-8');
+  assert(mainPy.includes('Counter.new(5)'), `T::new 应译为 T.new（不走位置构造）：\n${mainPy.slice(0, 600)}`);
+  assert(mainPy.includes('c.get()'), `用户方法调用应直通（不被内建 get 截胡成 _dhv_get）：\n${mainPy.slice(0, 600)}`);
+  const twicePy = fs.readFileSync(path.join(out, 'gen/python/twice.py'), 'utf-8');
+  assert(twicePy.includes('c.get() * 2'), `跨函数调用也应直通：\n${twicePy.slice(0, 500)}`);
+  assert(r.stdout.includes('impl Counter') && r.stdout.includes('未投射到 go'), `go 车道应如实提示未投射的 impl：${r.stdout}`);
+});
+
+test('修复批次', 'emit 校验标签如实分级（括号平衡 / 未校验 不冒充语法✓）', () => {
+  const out = path.join(TMP, 'labels');
+  const r = run(['emit', 'examples/backends-demo/agent.hsl', '--out', out]);
+  assertEq(r.code, 0, `emit 应通过：${r.stdout}`);
+  assert(r.stdout.includes('括号平衡✓（未做语法校验）'), '启发式校验应如实标注');
+  assert(!r.stdout.includes('语法✓ heuristic'), '不应把内部工具名当语法结论展示');
 });
 
 // ---------------------------------------------------------------------------

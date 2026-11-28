@@ -22,7 +22,14 @@ export interface BodyCtx {
   strLit(s: string): string;
   /** v0.2.54 L-9c：emit 期跨后端漂移告警通道（emit.ts 注入 warnings.push） */
   warn?: (msg: string) => void;
+  /** 用户自定义方法面：类型名 → { 实例方法 / 关联函数 }。python 把方法并入类体后目标语言原生可调用
+   *  → 按接收者类型把 `.m()` 直通，`T::f()` → python `T.f()` */
+  userImpls?: Map<string, { instance: Set<string>; statics: Set<string> }>;
 }
+
+/** 用户方法直通的后端：方法已随类型投出（registry 的 projectsImpl），目标语言里 `recv.m()` 原生可调用。
+ *  rust 未列入：impl 未自动附带（见 LangSpec.projectsImpl 注释），直通会引用不存在的方法 */
+const USER_METHOD_PASSTHROUGH = new Set(['python']);
 
 // ---- 关键字避让 ----
 const PY_KW = new Set(['class', 'def', 'lambda', 'None', 'True', 'False', 'import', 'from', 'as', 'in', 'is', 'not', 'and', 'or', 'pass', 'del', 'global', 'nonlocal', 'with', 'try', 'except', 'finally', 'raise', 'assert', 'yield', 'async', 'await', 'print']);
@@ -827,6 +834,8 @@ interface MatchArmOut { pattern: A.Pattern; guard?: A.Expr; body: string[] }
 export class Body {
   private env = new Map<string, TyKind>();
   private parentEnv?: Map<string, TyKind>;
+  /** 变量 → 用户类型名（带 impl 方法的类型）：用户方法调用与内建同名方法（如 get）按接收者类型分派 */
+  private userTypeOf = new Map<string, string>();
   /** 临时变量计数器：用于 if-let / while-let 的 scrutinee 缓存，避免副作用表达式被多次求值 */
   private tmpSeq = 0;
   constructor(public lang: LangSpec, public ctx: BodyCtx) {}
@@ -857,6 +866,34 @@ export class Body {
 
   bindParam(name: string, ty?: A.HType): void {
     this.env.set(name, ty ? this.tyKind(ty) : 'unknown');
+    const ut = this.userTypeOfExpr(ty);
+    if (ut) this.userTypeOf.set(name, ut);
+  }
+
+  /**
+   * 类型注解 / 初始化表达式对应的用户类型名（仅带 impl 方法的类型；其余返回 undefined）。
+   * 来源：单段路径注解、`T { .. }` 字面量、`T::f(..)` 关联函数调用（含用户自定义 `new`）、同类型变量。
+   */
+  private userTypeOfExpr(ty?: A.HType, init?: A.Expr): string | undefined {
+    const impls = this.ctx.userImpls;
+    if (!impls) return undefined;
+    if (ty && ty.kind === 'path' && ty.segs.length === 1) {
+      return impls.has(ty.segs[0]!) ? ty.segs[0] : undefined;
+    }
+    if (!init) return undefined;
+    if (init.kind === 'struct') {
+      const t = init.segs[init.segs.length - 1]!;
+      return impls.has(t) ? t : undefined;
+    }
+    if (init.kind === 'call' && init.callee.kind === 'path' && init.callee.segs.length === 2) {
+      const [head, tail] = init.callee.segs as [string, string];
+      const face = impls.get(head);
+      if (face && (face.statics.has(tail) || face.instance.has(tail))) return head;
+      // 内建的 Vec::new / HashMap::new 不在 userImpls 里，不会被误认
+      if (tail === 'new' && face) return head;
+    }
+    if (init.kind === 'path' && init.segs.length === 1) return this.userTypeOf.get(init.segs[0]!);
+    return undefined;
   }
 
   private tyKind(t: A.HType): TyKind {
@@ -937,6 +974,9 @@ export class Body {
             if (L === 'go') return `math.${n}`;
             if (L === 'cpp') return n === 'PI' ? '3.141592653589793' : '2.718281828459045';
           }
+          // rust 方法体内的 self 是关键字接收者，不能被关键字避让改名（此前 `self` → `self_`，
+          // 与 impl 的签名对不上 → rustc E0425）
+          if (L === 'rust' && e.segs[0] === 'self') return 'self';
           return ident(e.segs[0]!, L);
         }
         return this.pathValue(e.segs);
@@ -1219,6 +1259,11 @@ export class Body {
       if (L === 'go') return `${tail}{${args.join(', ')}}`;
       if (L === 'cpp') return `${tail}{${args.join(', ')}}`;
     }
+    // 用户类型的关联函数（impl 内无 self 的 fn）：python 并入类体为 @staticmethod → `T.f(args)`。
+    // 含用户自定义的 `new`：其签名不必等于字段顺序，不能落回下面的位置构造 `T(args)`。
+    if (L === 'python' && this.ctx.userImpls?.get(head)?.statics.has(tail)) {
+      return `${head}.${tail}(${args.join(', ')})`;
+    }
     if (tail === 'new') {
       if (L === 'python') return `${head}(${args.join(', ')})`;
       if (L === 'typescript' || L === 'javascript') return `new ${head}(${args.join(', ')})`;
@@ -1253,6 +1298,16 @@ export class Body {
   private method(recv: string, recvExpr: A.Expr, name: string, args: string[], rawArgs?: A.Expr[], generics?: A.HType[]): string {
     const kind = this.exprKind(recvExpr);
     const L = this.lang.id;
+    // 用户自定义方法按接收者类型分派，先于一切内建特判：`get` / `len` 等与 Vec/HashMap 内建
+    // 同名时，用户 struct 的接收者必须走自己的方法（此前落进内建表 → `_dhv_get(recv, 0)`）。
+    // python 已把方法并入类体，`recv.name(args)` 原生可调用。
+    const recvUserType = recvExpr.kind === 'path' && recvExpr.segs.length === 1
+      ? this.userTypeOf.get(recvExpr.segs[0]!)
+      : this.userTypeOfExpr(undefined, recvExpr);
+    const passthrough = USER_METHOD_PASSTHROUGH.has(L);
+    if (passthrough && recvUserType && this.ctx.userImpls?.get(recvUserType)?.instance.has(name)) {
+      return `${recv}.${name}(${args.join(', ')})`;
+    }
     // ---- v1.4.9：None 字面量接收者的链式方法专门派发 ----
     // 🔴 修复一整类「启发式校验盲区」bug：裸 Option::None（无注解 let 中转）在 cpp 生成
     // `_dhvOptMap(std::nullopt, f)`（nullopt_t 模板推导失败）/ `std::nullopt.value_or(0)` /
@@ -1391,6 +1446,11 @@ export class Body {
       const gt = METHOD_TABLE['get']![L];
       if (!gt) throw new TranspileError('.get() 该语言未映射');
       return gt({ recv, args, kind });
+    }
+    // 接收者类型未知的用户方法：方法名不与任何内建冲突时才直通（同名的保留给内建表）
+    if (passthrough && !METHOD_TABLE[name]
+      && [...(this.ctx.userImpls?.values() ?? [])].some((f) => f.instance.has(name))) {
+      return `${recv}.${name}(${args.join(', ')})`;
     }
     const tbl = METHOD_TABLE[name];
     if (!tbl) throw new TranspileError(`方法 .${name}() 不在映射表`);
@@ -1813,6 +1873,11 @@ export class Body {
       if (!name) throw new TranspileError('let 复杂模式');
       const safe = ident(name, L);
       this.env.set(name, st.ty ? this.tyKind(st.ty) : st.init ? this.exprKind(st.init) : 'unknown');
+      // 用户类型追踪：`let c: T = ..` / `let c = T::new(..)` / `let c = T { .. }` / `let c = d;`
+      // 重新绑定为其他类型时必须清除（否则同名旧绑定会把 `.m()` 继续直通到非用户类型上）
+      const ut = this.userTypeOfExpr(st.ty, st.init);
+      if (ut) this.userTypeOf.set(name, ut);
+      else this.userTypeOf.delete(name);
       // 🔴 v1.4.7：块表达式初始化器（let x = if/match/if-let ...）—— 此前全部 7 语言回退 contract
       // （interp 支持；生成端 expr() 遇块直接 throw）。现走「声明 + 分支尾赋值」模式：
       // 先声明变量，再发射控制流，每个分支尾赋值（与 ifLetTail/matchTail 值语义同源）

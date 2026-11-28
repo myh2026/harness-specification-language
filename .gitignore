@@ -5,11 +5,18 @@ target/
 # Node / Bun
 node_modules/
 *.log
+# 示例夹具里的日志是「事故现场」的一部分，sentry 剧本要读它 —— 不能被上面的 *.log 吞掉
+!toolchain/examples/sentry/workspace/artifacts/*.log
 
 # HSL 运行产物
 .hsl-runs/
 dist/
 gen/
+
+# 工具缓存
+.ruff_cache/
+__pycache__/
+*.pyc
 
 # IDE / OS
 .vscode/settings.json

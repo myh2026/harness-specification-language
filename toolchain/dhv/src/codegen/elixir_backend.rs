@@ -21,11 +21,12 @@ impl CodegenBackend for ElixirBackend {
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
+        // Elixir 的行注释是 `#`（此前写成 `//`，在 .ex 里不是注释 —— 首行即语法错误）
         out.push_str(&format!(
-            "// {}\n",
+            "# {}\n",
             crate::sourcemap::generated_header("elixir")
         ));
-        out.push_str("// HSL-generated Elixir code -- do not edit manually\n\n");
+        out.push_str("# HSL-generated Elixir code -- do not edit manually\n\n");
 
         // Elixir requires all code to be inside a module; wrap in a top-level module
         out.push_str("defmodule HSLGenerated do\n");

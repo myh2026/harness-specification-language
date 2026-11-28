@@ -222,7 +222,7 @@ export class Interp {
       for (const item of info.ast.items) {
         if (item.kind === 'const') {
           const v = await this.evalExpr(item.value, info.env);
-          info.env.declare(item.name, v, false);
+          info.env.declare(item.name, v, false, bindingIsFloat(item.value, info.env, item.ty), bindingIsWideInt(item.value, info.env, item.ty));
         }
       }
     }
@@ -251,7 +251,7 @@ export class Interp {
             throw new HRuntimeError(`import 失败："${name}" 未被 ${srcInfo.file} export（M3）`);
           }
           const bind = srcInfo.env.lookup(name);
-          info.env.declare(item.spec.alias ?? name, bind ? bind.value : undefined, false);
+          info.env.declare(item.spec.alias ?? name, bind ? bind.value : undefined, false, bind?.floatTy, bind?.wideIntTy);
           if (item.spec.alias) registerTypeAlias(item.spec.alias, bind?.value);
         } else {
           for (const it of item.spec.items) {
@@ -259,7 +259,7 @@ export class Interp {
               throw new HRuntimeError(`import 失败："${it.name}" 未被 ${srcInfo.file} export（M3）`);
             }
             const bind = srcInfo.env.lookup(it.name);
-            info.env.declare(it.alias ?? it.name, bind ? bind.value : undefined, false);
+            info.env.declare(it.alias ?? it.name, bind ? bind.value : undefined, false, bind?.floatTy, bind?.wideIntTy);
             if (it.alias) registerTypeAlias(it.alias, bind?.value);
           }
         }
@@ -444,7 +444,7 @@ export class Interp {
       if (!this.matchPattern(p.pat, args[i], binds, env)) {
         throw new HRuntimeError(`闭包第 ${i + 1} 个参数模式不匹配：${debug(args[i])}`);
       }
-      for (const [n, b] of binds) env.declare(n, b.value, b.mut);
+      for (const [n, b] of binds) env.declare(n, b.value, b.mut, isFloatTy(p.ty) && p.pat.kind === 'binding', isWideIntTy(p.ty) && p.pat.kind === 'binding');
     }
     this.frames.push({ module: '<closure>', name: '<closure>' });
     try {
@@ -493,7 +493,7 @@ export class Interp {
       if (gs.t === 'node') {
         const d = gs.decl;
         const v = d.init ? await this.evalExpr(d.init, env) : { __uninit: d.name };
-        env.declare(d.name, v, d.mut);
+        env.declare(d.name, v, d.mut, bindingIsFloat(d.init, env, d.ty), bindingIsWideInt(d.init, env, d.ty));
         if (this.hostApi) {
           const host = this.hostApi as { events?: { emit: (n: string, d: unknown) => void } };
           host.events?.emit('node', { graph: this.graphStack[this.graphStack.length - 1]?.name, node: d.name, initialized: d.init !== undefined });
@@ -531,7 +531,7 @@ export class Interp {
         break;
       case 'const': {
         const v = await this.evalExpr(item.value, env);
-        env.declare(item.name, v, false);
+        env.declare(item.name, v, false, bindingIsFloat(item.value, env, item.ty), bindingIsWideInt(item.value, env, item.ty));
         break;
       }
       case 'graph':
@@ -574,7 +574,9 @@ export class Interp {
           }
           throw new HRuntimeError(`let 模式不匹配：${debug(value)}（${st.pat.kind}）`);
         }
-        for (const [n, b] of binds) env.declare(n, b.value, st.mut || b.mut, isFloatTy(st.ty) && st.pat.kind === 'binding', isWideIntTy(st.ty) && st.pat.kind === 'binding');
+        const floaty = st.pat.kind === 'binding' && bindingIsFloat(st.init, env, st.ty);
+        const wide = st.pat.kind === 'binding' && bindingIsWideInt(st.init, env, st.ty);
+        for (const [n, b] of binds) env.declare(n, b.value, st.mut || b.mut, floaty, wide);
         return undefined;
       }
       case 'expr':
@@ -1766,8 +1768,9 @@ function isPlaceExpr(e: A.Expr): boolean {
  * 传播同构：float 字面量 / as f32|f64 转换 / 算术二元递归 / 显式 f64·f32
  * 类型注解的绑定任一命中即浮点除法。
  * 背景：JS 中 1.0 === 1，整数值的浮点字面量在运行期丢失浮点性，此前的
- * 「双整数值 → 截断」启发把 `1.0/7.0` 静默算成 0。变量承载整数值且无
- * 注解时仍是已知近似（完整类型推导归 dhv Rust 编译器，BNF 已知限制 #1）。
+ * 「双整数值 → 截断」启发把 `1.0/7.0` 静默算成 0。无注解的绑定（let / node /
+ * const）按初始值推断（bindingIsFloat）；经函数返回值、字段、下标取得的浮点值
+ * 没有静态信号，仍是已知近似（完整类型推导归 dhv Rust 编译器，BNF 已知限制 #1）。
  */
 function exprFloaty(e: A.Expr, env?: Env): boolean {
   switch (e.kind) {
@@ -1789,6 +1792,9 @@ function exprFloaty(e: A.Expr, env?: Env): boolean {
     case 'binary':
       if (['/', '*', '-', '+'].includes(e.op)) return exprFloaty(e.lhs, env) || exprFloaty(e.rhs, env);
       return false;
+    case 'unary':
+      // 与 backends/body.ts exprKind 同构：`!` 产出 bool，其余（-）沿用操作数
+      return e.op !== '!' && exprFloaty(e.operand, env);
     default:
       return false;
   }
@@ -1799,6 +1805,26 @@ function isFloatTy(ty: A.HType | undefined): boolean {
   if (!ty || ty.kind !== 'path') return false;
   const last = ty.segs[ty.segs.length - 1]!;
   return last === 'f32' || last === 'f64';
+}
+
+/**
+ * 绑定处写入 floatTy：显式 f32/f64 注解优先；无注解时从初始值推断
+ * （与 backends/body.ts exprKind、checker litTypeOf 同构）。此前只看注解，
+ * `let a = 7.0; let b = 2.0; a / b` 在解释器里按 i64 截断得 3，而 emit 产物为 3.5。
+ */
+function bindingIsFloat(init: A.Expr | undefined, env: Env | undefined, ty: A.HType | undefined): boolean {
+  if (isFloatTy(ty)) return true;
+  return init !== undefined && exprFloaty(init, env);
+}
+
+/**
+ * 绑定处写入 wideIntTy：显式宽整型注解优先；无注解时从初始值推断（与
+ * bindingIsFloat 同构）。此前只看注解，`let w = 1i64; w << 40` 按 32 位处理，
+ * 运行期报「移位量越界」（Rust 语义下结果为 2^40）。
+ */
+function bindingIsWideInt(init: A.Expr | undefined, env: Env | undefined, ty: A.HType | undefined): boolean {
+  if (isWideIntTy(ty)) return true;
+  return init !== undefined && exprWideInt(init, env);
 }
 
 /** 类型注解是否为 64/128 位整型（宽整型追踪的静态信号，v0.2.58） */
@@ -1816,7 +1842,7 @@ const WIDE_INT_SUFFIXES = new Set(['i64', 'u64', 'i128', 'u128', 'isize', 'usize
  * 宽整型注解绑定 / as 宽整型 cast / 算术递归。安全整数域的宽整型字面量
  * 在运行期是 number（lexer 的 Number.isSafeInteger 分派），BigInt 语义需要
  * 静态信号才能路由 —— 否则 `1i64 << 40` 走 JS 32 位掩码路径。
- * 未注解绑定承载宽整型值是已知近似（完整类型推导归 dhv）。
+ * 无注解的绑定（let / node / const）按初始值推断（bindingIsWideInt）。
  */
 function exprWideInt(e: A.Expr, env?: Env): boolean {
   switch (e.kind) {

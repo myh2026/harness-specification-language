@@ -2,7 +2,8 @@
 
 > 本文档逐条对照《HSL / DHV 项目总纲》验证实现状态。原则：**只能比总纲多，不能比总纲少**。
 > 状态：✅ 已实现（附验证方式）· 🟡 部分实现（附诚实边界）· 📋 规范就绪（实现列入路线图）
-> 验证基准：`bun tests/hsl/run-all.ts`（38 用例全绿）· 本表基于 dhv-ts v0.2.1 + dhv v0.2 源码
+> 验证基准：`bun tests/hsl/run-all.ts`（用例数与结果以套件末尾汇总为准；`cargo test` 覆盖 dhv 侧）
+> · 本表随实现更新，历史条目（v0.2.1 时代）已按当前实现修订
 
 ---
 
@@ -50,7 +51,7 @@
 | Parser | pest PEG → AST | ✅ dhv（pest 32/32）+ dhv-ts（递归下降，双实现交叉验证） |
 | Type Check | 强类型校验 + Lint | ✅ dhv typecheck.rs（S/G/P 系列 985 行）+ dhv-ts checker（38 用例中 10 条规则正反例） |
 | Multi-Target Codegen | Rust/Python/TS/YAML/MD/JSON | ✅✅ **超出**：38 后端（32 编程语言 + 6 静态格式）；能力分级 full/logic/contract/raw；python 生成代码经 exec 语义级验证 |
-| Physical Writer + SourceMap | 每文件注入围栏 | ✅ @dhv:source-map/@dhv:hsl-mirror/@dhv:end-source-map 三标记协议；manifest.json |
+| Physical Writer + SourceMap | 每文件注入围栏 | ✅ @dhv:source-map/@dhv:hsl-mirror/@dhv:end-source-map 三标记协议；围栏位置取项的真实「模块文件:行」（此前恒为入口文件第 1 行）；两侧均产出 manifest.json |
 | 三种编译模式 | monolith/microkernel | ✅ emit --scale 双形态脚手架；第三种"未来扩展"——架构不禁止（注册表开放式能力级） |
 
 ## 五、多语言投射机制（§五）
@@ -137,7 +138,9 @@
 
 | 限制 | 说明 | 缓解 |
 |:---|:---|:---|
-| dhv（Rust）为源码形态交付 | 沙盒无 Rust 工具链，无法本地编译验证 | dhv-ts 为可运行参考实现；dhv 源码与 BNF/AST 对齐 |
+| 无表达式类型推导 | 两个引擎都**不校验类型注解**：`let n: i64 = "text"`、`i64` 形参传字符串、`i64` 函数返回字符串均可通过 check（S1 仅拦字面量条件，且仅 dhv 端；S14 只判字面量二元运算）。README 曾表述为「全量类型推导」，已按实现修订 | dhv-ts 运行期按值分派；类型契约由 dhv/emit 的目标语言编译器兜底（logic/contract 语言由宿主工具链校验） || dhv（Rust）的 Java 后端 | 已修到可编译可运行：顶层 fn/const 包进与文件同名的持有类、跨文件调用按持有类限定、Java 21 record 模式 + switch 表达式、`format!`→`String.format`、循环加标签使 `break` 跳出循环而非只跳 switch。**实测**：backends-demo 9 个 Java 文件 javac 21 零错误；行为驱动输出与解释器一致（stop / call grep with 2 args / 1 / 2 工具调用成功 / 12） | 复杂模式（字段子集解构）与闭包捕获仍在 logic 级边界内，超出则回退注释；需要完整覆盖请用 dhv-ts 的 Java 投射 |
+| `graph` 不驱动执行 | `node` 是普通局部变量绑定，`edge` 执行期为空操作；边事件由 `match` 命中的变体反推（G6 观测）。循环体是命令式代码，与拓扑声明的一致性不做校验（G5 未实现） | 拓扑校验只保证声明的形状（G1–G4、G8）；编排语义由 `loop` 体内代码决定 |
+| 用户自定义方法（impl）投射 | 目前仅 python（方法并入类体，关联函数为 `@staticmethod`，调用点按接收者类型直通）。rust 的 impl 生成已修正但未开启 —— `len()`（usize）与 i64 返回类型的缝隙在 logic 级无法自动消解。其余后端 emit 时如实提示 `ℹ impl … 未投射到 <lang>` | 方法体逻辑在 dhv-ts 运行期可执行；需要多语言方法时用自由函数 + 显式映射 |
 | contract 后端函数体不翻译 | 26 语言生成类型契约 + 围栏 HSL 镜像 + 未实现标记 | 能力级写入 manifest；full/logic 语言覆盖 harness 主流（py/ts/js/rs/go/cpp） |
 | dhv-ts 无完整类型推导 | 解释器定位（S1 字面量级检查；推导归 dhv） | 结构级铁律全部生效 |
 | 标识符不做命名风格转换 | HSL snake_case 原样进入各后端（合法但非惯用） | v0.3 计划按后端惯例映射（带回写映射表） |

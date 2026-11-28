@@ -87,6 +87,11 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
     tc.check_file(&file);
     all_diags.extend(tc.diags.items.clone());
     let module_sources: Vec<(String, String)> = linked.module_sources;
+    // FileId → (路径, 源码) 表：0 = 根文件，1.. = 依赖模块（与 linker 的分配同序）。
+    // codegen 用它把项的真实 span 还原成「文件:行」围栏位置与 HSL 源镜像。
+    let mut file_sources: Vec<(String, String)> = Vec::with_capacity(module_sources.len() + 1);
+    file_sources.push((file_name.to_string(), src.to_string()));
+    file_sources.extend(module_sources.iter().cloned());
     if all_diags.has_errors() || !do_codegen {
         let mut r = empty(); r.ast = Some(file); r.diags = all_diags; r.module_sources = module_sources; return r;
     }
@@ -107,7 +112,7 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
             _ => None,
         })
         .unwrap_or_default();
-    let ctx = codegen::CodegenContext::new(file_name, scale, &merged);
+    let ctx = codegen::CodegenContext::new(file_name, scale, &merged, file_sources);
     match ctx.emit(&merged) {
         Ok(files) => CompileResult { ast: Some(file), diags: all_diags, files, module_sources },
         Err(errors) => {

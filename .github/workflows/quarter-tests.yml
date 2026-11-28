@@ -155,7 +155,9 @@ jobs:
             const failed = Object.entries(needs)
               .filter(([, v]) => v.result === 'failure')
               .map(([k]) => k);
-            const LABEL = 'scheduled-test-failure';
+            // 每个工作流独立标签：此前与 scheduled-tests.yml 共用 scheduled-test-failure，
+            // 每日全绿的 Scheduled Tests 会把本工作流开的跟踪 Issue 关掉并评论「恢复全绿」
+            const LABEL = 'quarter-tests-failure';
             try {
               await github.rest.issues.createLabel({ owner, repo, name: LABEL, color: 'd73a4a' });
             } catch (e) { /* 标签已存在 */ }
@@ -192,7 +194,7 @@ jobs:
             } else {
               const created = await github.rest.issues.create({
                 owner, repo,
-                title: '⏰ 定时测试失败（Quarter / Scheduled Tests）',
+                title: '⏰ Quarter Tests 失败（15 分钟巡检）',
                 body, labels: [LABEL]
               });
               core.info(`已创建跟踪 Issue #${created.data.number}`);

@@ -11,6 +11,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 const execFileP = promisify(execFile);
 
@@ -52,7 +54,17 @@ export async function validateGeneratedFile(absPath: string, langId: string): Pr
   try {
     switch (langId) {
       case 'python': {
-        await execPy(['-m', 'py_compile', absPath], { timeout: VALIDATE_TIMEOUT_MS });
+        // py_compile 会在生成物旁落 __pycache__/*.pyc（投射产物被校验副作用污染：backends-demo
+        // 实测 9 个 .pyc）。PYTHONPYCACHEPREFIX 把字节码缓存重定向到临时目录，校验后即删 ——
+        // 命令与语义不变（仍为 python3 -m py_compile）。
+        const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dhv-pycache-'));
+        try {
+          await execPy(['-m', 'py_compile', absPath], { timeout: VALIDATE_TIMEOUT_MS, env: { PYTHONPYCACHEPREFIX: cacheRoot } });
+        } finally {
+          try {
+            fs.rmSync(cacheRoot, { recursive: true, force: true });
+          } catch { /* 受限内核上的清理失败不影响校验结论 */ }
+        }
         return { ok: true, tool: 'python3 -m py_compile' };
       }
       case 'typescript': {

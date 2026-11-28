@@ -1,0 +1,40 @@
+2026-11-14T02:10:00Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=200 duration_ms=176
+2026-11-14T02:10:11Z INFO gateway.http request_method=GET request_uri=/checkout/cart status=200 duration_ms=171
+2026-11-14T02:10:23Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=200 duration_ms=183
+2026-11-14T02:10:35Z INFO gateway.http request_method=GET request_uri=/checkout/cart status=200 duration_ms=168
+2026-11-14T02:10:48Z INFO gateway.http request_method=POST request_uri=/checkout/pay status=201 duration_ms=179
+2026-11-14T02:11:02Z INFO gateway.http request_method=GET request_uri=/checkout/order/8841 status=200 duration_ms=174
+2026-11-14T02:11:15Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=200 duration_ms=181
+2026-11-14T02:11:29Z INFO gateway.http request_method=POST request_uri=/checkout/pay status=201 duration_ms=177
+2026-11-14T02:11:44Z INFO gateway.http request_method=GET request_uri=/checkout/cart status=200 duration_ms=172
+2026-11-14T02:11:58Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=200 duration_ms=184
+2026-11-14T02:12:10Z INFO gateway.http request_method=GET request_uri=/checkout/order/8852 status=200 duration_ms=175
+2026-11-14T02:12:21Z INFO gateway.http request_method=POST request_uri=/checkout/pay status=201 duration_ms=180
+2026-11-14T02:12:30Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=200 duration_ms=186
+2026-11-14T02:12:38Z INFO gateway.http request_method=GET request_uri=/checkout/cart status=200 duration_ms=191
+2026-11-14T02:12:40Z WARN gateway.pool event=waiting pool=payment-db active=200 idle=0 waiting=1
+2026-11-14T02:12:45Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=200 duration_ms=412
+2026-11-14T02:12:52Z INFO gateway.http request_method=GET request_uri=/checkout/cart status=200 duration_ms=638
+2026-11-14T02:12:58Z INFO gateway.http request_method=POST request_uri=/checkout/pay status=201 duration_ms=904
+2026-11-14T02:13:00Z INFO gateway.http request_method=GET request_uri=/checkout/order/8860 status=200 duration_ms=1180
+2026-11-14T02:13:03Z WARN gateway.pool event=waiting pool=payment-db active=200 idle=0 waiting=84
+2026-11-14T02:13:04Z INFO gateway.http request_method=GET request_uri=/checkout/cart status=200 duration_ms=1475
+2026-11-14T02:13:05Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=200 duration_ms=1690
+2026-11-14T02:13:06Z INFO gateway.http request_method=GET request_uri=/healthz status=200 duration_ms=2
+2026-11-14T02:13:07Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:07Z INFO gateway.http request_method=GET request_uri=/healthz status=200 duration_ms=2
+2026-11-14T02:13:09Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:09Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=504 duration_ms=5012
+2026-11-14T02:13:11Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:12Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:12Z INFO gateway.http request_method=GET request_uri=/checkout/cart status=504 duration_ms=5008
+2026-11-14T02:13:14Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:15Z INFO gateway.http request_method=GET request_uri=/healthz status=200 duration_ms=2
+2026-11-14T02:13:16Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:17Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:18Z INFO gateway.http request_method=POST request_uri=/checkout/pay status=504 duration_ms=5011
+2026-11-14T02:13:19Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:21Z INFO gateway.http request_method=GET request_uri=/checkout/order/8871 status=504 duration_ms=5009
+2026-11-14T02:13:22Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:23Z ERROR gateway.upstream code=UPSTREAM_TIMEOUT upstream=payment-db pool=payment-db waited_ms=5000 active=200 idle=0
+2026-11-14T02:13:24Z INFO gateway.http request_method=POST request_uri=/checkout/confirm status=504 duration_ms=5010
