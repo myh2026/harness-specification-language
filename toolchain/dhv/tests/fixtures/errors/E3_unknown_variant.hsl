@@ -1,0 +1,15 @@
+// E-3：引用不存在的枚举变体（v0.2.73）—— 表达式位 Color::Purple 与模式位
+// Color::Blue（后者此前让 S-6 穷尽性被未知变体「凑满」）。
+// 双端诊断码集合恰为 {E-3}。
+enum Color { Red, Green }
+
+fn main() -> Result<(), String> {
+    let c = Color::Purple;
+    match c {
+        Color::Red => println!("r"),
+        Color::Green => println!("g"),
+        Color::Blue => println!("b"),
+    }
+    println!("{}", c as i64);
+    Ok(())
+}

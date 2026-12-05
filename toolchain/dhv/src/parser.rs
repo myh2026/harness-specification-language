@@ -254,12 +254,50 @@ fn localize_pest_error(variant: &ErrorVariant<Rule>) -> String {
 // ============================================================================
 
 fn sp(span: pest::Span<'_>, f: FileId) -> Span {
-    Span::new(f, span.start(), span.end())
+    let base = SPAN_BASE.with(|b| b.get());
+    Span::new(f, span.start() + base, span.end() + base)
 }
 
 fn pair_span(pair: &Pair<'_, Rule>, f: FileId) -> Span {
-    let s = pair.as_span();
-    Span::new(f, s.start(), s.end())
+    sp(pair.as_span(), f)
+}
+
+// v0.2.73：pest 位置 → 源文件偏移的附加基址。宏实参按「子串再解析」得到表达式
+// AST（parse_macro_arg_exprs），子串的 0 点不是源文件的 0 点 —— 基址让 span 直接
+// 指向源文件真实位置（诊断行号才正确）。解析器单线程同步递归：进入子串解析前
+// 保存、结束后恢复，嵌套宏（println!("{}", format!(..))）自然正确。
+thread_local! {
+    static SPAN_BASE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// v0.2.73：宏实参 → 表达式列表（与 dhv-ts checker.ts 的 macroExprs 同构）。
+///
+/// `args_text` = 源文件中宏实参定界符之间的原文（不含定界符）；`base` = 它在源文件
+/// 中的起始字节偏移。只有「逗号分隔的表达式列表」形态可解析（println! / format! /
+/// `vec![a, b]` 的实参）；`vec![x; n]`、模式宏（matches!）等 → None（调用方不检查）。
+/// 此前 dhv(Rust) 对宏实参只做标识符「已使用」标记，实参里的实参个数 / S-14 /
+/// S-19 / S-21 全部失明（dhv-ts 一直在检查）—— 双端分歧的存量来源。
+pub fn parse_macro_arg_exprs(file_id: FileId, args_text: &str, base: usize) -> Option<Vec<Expr>> {
+    let lead = args_text.len() - args_text.trim_start().len();
+    let text = args_text.trim();
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    // pest 对非 EOI 规则不保证吃完全部输入：自行核对末位
+    let mut pairs = HslParser::parse(Rule::call_args, text).ok()?;
+    let root = pairs.next()?;
+    if root.as_span().end() != text.len() {
+        return None;
+    }
+    let prev = SPAN_BASE.with(|b| b.replace(base + lead));
+    let mut sess = ParseSession { file_id, src: text, diags: Diagnostics::new() };
+    let out = root
+        .into_inner()
+        .filter(|p| p.as_rule() == Rule::expression)
+        .map(|p| expr(p, &mut sess))
+        .collect();
+    SPAN_BASE.with(|b| b.set(prev));
+    Some(out)
 }
 
 fn ident(pair: Pair<'_, Rule>, f: FileId) -> Ident {

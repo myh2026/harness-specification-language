@@ -1,3 +1,59 @@
+# CHANGELOG
+
+## 未发布（Unreleased）—— 字面量级类型闸门：S-21 注解符合性 + S-20 / E 族双引擎同码
+
+> 代码注释与文档里的「v0.2.73」标注指本节；正式版本号以维护者定版为准
+>（未改 `Cargo.toml` / `package.json` 的版本 —— main 上版本变更会触发自动打标发布）。
+
+**背景**：38 个「明显写错」的探针程序里，36 个在两个引擎上 `check` 都静默通过 ——
+`let n: i64 = "text"`、`fn f() -> i64 { "many" }`、`Color::Purple`（未知变体）、
+`add(1)`（实参个数）、循环外的 `break`、结构体定义里字段重名。interp / python / js
+后端静默放行或产生垃圾值，只有 rustc 后端在编译期拒绝 —— 跨后端漂移。
+
+- **S-21 注解符合性（字面量级，双引擎）**：类型注解与值的静态「形」都可判且不相容
+  即报错。覆盖 let / const / node、函数实参、结构体字段与变体命名字段、`Ok` / `Err` /
+  `Some` 载荷、注解绑定的重赋值、`return` 与函数 / graph 尾表达式。可判的值形：字面量、
+  `as` 目标、构造器、带返回注解的顶层调用、带注解或已知初始化器的变量中转、分支同形的
+  `if` / `match` 值、std 方法面的确定返回形。
+- **S-20 移植 dhv(Rust)**（此前整个缺失）：结构体 / 变体字面量与结构体模式的未知、
+  缺失、重复字段。dhv-ts 侧补模式位（`Point { x, z }` 的未知字段）。
+- **E 族（双引擎同码）**：E-1 定义内重名（结构体字段 / 枚举变体 / 变体字段）；
+  E-3 引用不存在（未知枚举变体 —— 表达式位与模式位、已知结构体上的未知字段、枚举
+  类型名作值）；E-4 实参与元数（顶层函数调用含 import 引入、元组变体构造与位置模式、
+  元组模式，`..` 剩余位豁免）；E-5 循环跳转位置（`break` / `continue` 必须在循环内，
+  标签必须指向可见循环；闭包 / async 块是循环深度边界）。
+- **graph node 入检查（dhv-ts）**：`node x: T = init` 与 `let` 同权 —— 此前节点初始化
+  表达式完全不入检查（S-14 / S-19 / E-2 / S-21 全部绕过），节点名也不入作用域（对非 mut
+  节点赋值漏报 S-4；dhv(Rust) 同源码报 S-4）。
+- **dhv(Rust) 配套**：宏实参按源码子串再解析为表达式入检查（`println!("{}", x.len())`
+  的实参此前完全不过检查器）；import 别名枚举参与 S-6 穷尽性（`import { Shape as S }`
+  后 `match` 只写 `S::Circle` 臂此前被当作非枚举 scrutinee 放行）；`--dump-values`
+  的 `for` 循环臂此前不可达（迭代器与模式的字面量未入 values 清单）。
+- **dhv-ts E-2 误报修复**：元组结构体构造 `Pair(1, 2)` 与常量闭包 `const f = |x| x;`
+  此前报「调用未定义的名字」。
+- **语料里被新规则揪出的真实错误**：
+  - `examples/nova/types/errors.hsl` 的 `describe()` 写了 6 处裸 `format(`（无 `!`）——
+    实际解析到同模块自己的 `fn format(lhs: String, rhs: String)`，多余实参被丢弃、
+    整型实参上调 `.as_str()` 运行期崩溃。改回 `format!(`。
+  - 3 个 conformance fixture 与 4 个 run-all 内联样本：graph 声明 `-> i32` 而尾表达式
+    写 `Ok(0)`。改回 `0`。
+- **⚠ check 收紧**：此前能通过 `check` 的程序现在可能报 S-20 / S-21 / E-1 / E-3 /
+  E-4 / E-5。这些都是目标语言编译器本来就会拒绝（或静默出错）的写法；按诊断改写即可。
+- **边界（诚实）**：S-21 只在注解与值的静态形**都可判**时才判 —— `let n: i64 = 无返回
+  注解的调用()`、方法链中间值、用户自定义类型上的未知方法、调用非函数值仍不判；
+  S-3（强制错误处理）与完整类型推导未实现。S-1 的字面量形态仍只在 dhv(Rust) 的 check 期
+  （dhv-ts 仅运行期强制），E-2 仍只在 dhv-ts。
+- **测试**：`run-all` 222 → 241（新组「类型闸门」19 例，含双引擎诊断码集合一致性的
+  对拍用例）；runner 支持 `HSL_TEST_GROUP=<组名子串>` 只跑一组。conformance
+  110 → 163（新增 `errors/` 22、`check/` 5、`modules/` 4 组）。回归：`cargo test` 全过、
+  conformance 163/163、ruff 门禁 8/8 车道、`run-all` 241/241。全仓 265 个 `.hsl`
+  双引擎快照：无新增分歧（36 → 34），剩余分歧均为既有的 dhv(Rust) 语法缺口与 warning
+  口径差。
+- **文档**：HSL-GUIDE 第十章 S 表补 S-13 ~ S-21 与 S-21 判定边界、已知限制 #1 改写并
+  新增 #71；BNF §5.1 / §5.8（`hsl-spec/BNF.md` 与 `guide/BNF-v1.5.0.md` md5 一致）；
+  COMPLIANCE 第七章与已知限制表按实现修订（Type Check 行改记 🟡，S-3 未实现如实标注）；
+  三份 README 的「类型注解不受校验」措辞同步。
+
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 
 - **根因**：win32 下 loadProgram 的模块键为 `path.resolve` 反斜杠形态（`D:\a\…`），
@@ -9,8 +65,6 @@
   与 abs 同形零副作用，win32 下即命中 linker 注册键。
 - 验证：本地 posix 行为逐项复核（check + 绝对路径 import 探针程序跑通）；win 行为面
   由 CI（windows runner）验证。
-
-# CHANGELOG
 
 ## v0.2.72.3（2026-10-03）—— H5 修复：`char::is_ascii_*` 谓词族（B-41）—— interp +11 谓词 + emit 六后端映射
 

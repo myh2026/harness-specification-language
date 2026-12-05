@@ -2928,7 +2928,8 @@ bun dhv-ts/src/main.ts <command> [entry.hsl] [flags]
 bun dhv-ts/src/main.ts check <entry.hsl>
 ```
 
-- 加载整个模块闭包（import 链），跑 S/G/P/N 规则检查；
+- 加载整个模块闭包（import 链），跑 S/E/G/P/N 规则检查（含 v0.2.73 的 S-21 类型注解
+  符合性与 E-3/E-4/E-5 结构解析；码表见第十章）；
 - 输出诊断（`error[码]: 消息` + `--> 文件:行:列`）与汇总行
   `dhv-ts check: N error(s), M warning(s)`；
 - 有 error 时退出码 1。
@@ -3072,6 +3073,21 @@ error[S-6]: match 不穷尽：Action 缺少变体 Stop
 | S-6 | error | match 穷尽性；graph 体内枚举 match 禁止 `_` 兜底 | 见下 | 补全所有变体 arm |
 | S-7 | error | 未使用的 let 绑定 / import / 捕获例外 | `let unused = 42;` | 删除或改名 `_unused` |
 | S-8 | error | 同作用域变量遮蔽 | `let x = 1; let x = 2;` | 换新名字（跨作用域遮蔽合法） |
+| S-13 | error | 整型域字面量：注解（或后缀）为 12 种整型之一时，整数字面量必须落在域内 | `let x: i8 = 300;` / `300u8` | 换更宽的类型，或显式 `as` 截断 |
+| S-14 | error | 二元运算两侧的静态字面量类型不相容 | `"abc" * 3`、`let n = 1; n + 1.5`、`1 == "1"` | 字符串用方法；数值混算先 `as` |
+| S-15 | error | 静态可证的整型域算术溢出 / 除零（折叠值 + 域已知） | `let a: u8 = 250; a + 250`、`x / 0` | 显式扩域 `as`；除数先判零 |
+| S-16 | error | 整数源字面量超出 i128 静态容量 | `let x = 170141183460469231731687303715884105728;` | 源码里不要写超 i128 的字面量 |
+| S-18 | warning | native 块产物进入含结构体/枚举族的注解绑定，且体内没有 `$host.make`（foreign 值：字段可读，方法/模式派发失效） | `let e: Entity = native typescript { return { kind: "x" }; };` | native 体内用 `$host.make("Entity", {...})` 构造 |
+| S-19 | error | 接收者静态类型可判（String/Vec/HashMap/Option/Result）而方法不在运行期方法面 | `"ab".substring(1, 2)` | 改用正牌方法（§3.2 / 附录 A） |
+| S-20 | error | 结构体 / 变体字面量与结构体模式的字段：未知 / 缺失 / 重复 | `Point { x: 1, z: 2 }` | 按定义补齐或改名；`..base` 可补齐缺失字段 |
+| S-21 | error | 类型注解符合性（字面量级）：注解与值的**静态形**都可判且不相容 —— let/const/node、函数实参、结构体字段、Ok·Err·Some 载荷、注解绑定的重赋值、`return` 与函数尾表达式 | `let n: i64 = "text";`、`fn f() -> i64 { "many" }`、`let x: f64 = 5;` | 换成相容的值；浮点注解写浮点字面量（`5.0`）；转换显式 `as` |
+
+S-21 的判定边界（零误报优先）：只有注解与值两侧的静态「形」都可判时才判。
+可判的值形：字面量、`as` 目标类型、`Some/Ok/Err/None`、`Vec::new`/`vec!`/`format!`、
+带返回注解的顶层函数调用、带注解或已知初始化器的变量中转、分支同形的 `if`/`match` 值、
+std 方法面的确定返回形（`len()`/`is_empty()`/`split()`…）。方法链中间值、无返回注解的
+调用、native 块、泛型形参一律不判。完整类型推导（方法返回类型、泛型例化、trait 求解）
+不在本层。
 
 S-6 的两种形态（真实报错）：
 
@@ -3087,8 +3103,9 @@ error[S-6]: graph AgentLoop 内的枚举 match 不允许 _ 通配兜底（必须
 v0.2.2 语义：普通函数内 `_ =>` 兜底视为穷尽（与 Rust 一致）；
 仅 AgentLoop 内拒绝通配。
 
-注意 S-3（强制错误处理）与 S-1（编译期类型检查）的完整形态由
-dhv Rust 编译器实现；dhv-ts 在运行期强制 S-1/S-4/S-6。
+注意 S-3（强制错误处理）与 S-1（编译期类型检查）的完整形态仍未实现；S-1 的字面量
+形态（`if 1 {}`）目前只有 dhv(Rust) 在 check 期报告，dhv-ts 在运行期强制 S-1/S-4/S-6。
+S-13 ~ S-21 由两个引擎同口径实现，conformance 对 `errors/` 语料逐条对拍诊断码集合。
 
 ## G 规则（拓扑）
 
@@ -3135,9 +3152,12 @@ error[P-4]: 静态资源 cfg 只能投射到 yaml/markdown/json/toml/ini/xml（�
 | 码 | 命令 | 含义 | 触发示例 | 修复 |
 |:---|:---|:---|:---|:---|
 | E-0 / L-0 | check/run | 链接失败：import 路径不存在 | `import { X } from "./no-such.hsl";` | 修路径 |
-| E-1 | check | 重复定义顶层项 | 两个 `fn dup()` | 改名 |
-| L-12 | check（词法层） | `\u{...}` 转义码点越域：非十六进制 / 超出 Unicode 标量值上限 0x10FFFF（v0.2.68 / issue #18：双端 lexer 层同码拦截，此前 dhv 报通用 E0001、dhv-ts 报 E-0） | `"\u{110000}"` | 用合法码点（≤ 0x10FFFF） |
+| E-1 | check | 重复定义：顶层项 / 结构体字段 / 枚举变体 / 变体字段 | 两个 `fn dup()`；`struct P { x: i64, x: i64 }` | 改名 |
 | E-2 | check | 调用未定义的函数 / std 导入名不存在（v0.2.51） | `sort_desc(...)`（漏 import） | 补 import 或修拼写；单段路径调用才检查，局部绑定与两段路径豁免 |
+| E-3 | check | 引用不存在：未知枚举变体（表达式位与模式位）、已知结构体上的未知字段、枚举类型名作值 | `Color::Purple`；`p.z`；`let c = Color;` | 改为已有变体 / 字段；值写 `Color::变体` |
+| E-4 | check | 实参 / 元数不符：顶层函数调用（含 import 引入）、元组变体构造与位置模式、元组模式 | `add(1)`（add 有 2 参）；`Shape::Rect(1.0, 2.0, 3.0)`；`let (a, b) = (1, 2, 3)` | 按签名 / 元数改；剩余位用 `..` |
+| E-5 | check | `break` / `continue` 不在循环内，或标签不指向可见的带标签循环 | fn 体内直接 `break;`；闭包体内的 `break` | 移入 loop/while/for；闭包里用 `return` |
+| L-12 | check（词法层） | `\u{...}` 转义码点越域：非十六进制 / 超出 Unicode 标量值上限 0x10FFFF（v0.2.68 / issue #18：双端 lexer 层同码拦截，此前 dhv 报通用 E0001、dhv-ts 报 E-0） | `"\u{110000}"` | 用合法码点（≤ 0x10FFFF） |
 | R-1 | run | 入口文件没有 fn main | 只有 `fn not_main()` | 补 `fn main()` |
 
 真实报错：
@@ -3731,7 +3751,7 @@ AGENTS.md 是给「读仓库的 agent」看的行为说明文件（目录纪律�
 
 | # | 限制 | 影响与规避 |
 |:---|:---|:---|
-| 1 | **dhv-ts 无完整类型推导**：类型注解在解释期基本忽略；S-1/S-3 的编译期完整形态、泛型单态化由 dhv Rust 编译器负责 | 写显式类型注解；把 check 的结构级铁律当作安全网而非完整类型系统 |
+| 1 | **两个引擎都无完整类型推导**：类型注解在解释期基本忽略；check 期的类型纪律是**字面量级**的（S-13/S-14/S-15 字面量域与运算 + S-21 注解符合性）。方法返回类型、泛型例化、trait 求解不做静态判定；S-1 的编译期形态只在 dhv(Rust)，S-3（强制错误处理）未实现 | 写显式类型注解；把 check 当作安全网而非完整类型系统；需要强类型时靠目标语言编译器兜底 |
 | 2 | ~~`?` 的 From 转换运行期未接线~~ **v0.2.1 已修复**：`impl From<E1> for E2` 经 `?` 真实转换（见 §3.11 与 tests/hsl From 回归用例） | 已无此限制 |
 | 3 | **contract 后端函数体不翻译**：Go（v0.2.17 升级为 logic 后端，含真实函数体骨架）与 rust/go/cpp 之外的 26 种语言只翻译类型与签名，函数体是围栏 + NotImplementedError | 用 manifest.json 的 tier 字段决定哪些后端可「拿来即用」；函数体落地需 full/logic 语言或人工接管 |
 | 4 | **logic 翻译器是语句子集**：rust/go/cpp 遇到不支持构件回退 contract（如实测中 `content.lines()` 迭代使 stats_of 回退） | 把回退当特性：围栏里有完整 HSL 原文，接手的人有据可依 |
@@ -3802,6 +3822,7 @@ AGENTS.md 是给「读仓库的 agent」看的行为说明文件（目录纪律�
 | 68 | **cast 域折叠（truncation-aware）已进静态检查**（v0.2.56 S-17）：`300 as u8 + 300`（环绕折叠后 344 越域）此前静态漏报（intValOf 不穿 cast）；现 cast 到整型域 = 显式截断投射（与 interp castValue / rust as 同构环绕），cast 到 float/String/bool/char 不折叠。合法族（`300 as u8 + 200` = 244 域内）零误报 | 折叠域外表达式（动态值）仍留运行期参考语义 |
 | 69 | **emit 生成物行为级一致性已建机器护栏**（v0.2.55 第七轮）：前六轮对拍锁在 parse/check 层，emit 的「语法校验绿灯」对**行为为空**完全失明—— L-15：投射 `fn main` 到 python/js/ts 只生成函数定义、无入口调用，生成物运行「成功」（exit 0）但零输出零副作用（rust 后端 L-6 已有入口语义，三个 full 活体后端从未对齐）。修复：入口守卫（python `globals().get('__name__') == '__main__'` —— exec 消费形态惰性；js/ts `import.meta.url` 与 argv[1] 比对）+ 退出码 = 返回值。同轮七连发：**L-16** 未投射依赖静默漏接（新增 X-5 emit 期告警）；**L-17** python `//` floor ≠ interp 截断除（-7/2: -4 vs -3）→ `_dhv_idiv/_dhv_imod/_dhv_div`（含 unknown 运行期类型分流）；**L-18** js `/` 浮点除（7/2=3.5）→ `_dhvIdiv/_dhvDiv`；**L-19** 显示规范三端漂移（python `True`/`3.0`/对象 repr、js `[object Object]`）→ `_dhv_str`/`_dhvStr` 显示层 + 枚举/struct `__str__`/`toString()` 烘焙（python `_dhv_float_str` 完整复刻 ECMAScript Number::toString）；**L-20** js 标识符约定三连错配（structLit `lowerFirst` vs camel 工厂导出 / 类型名 import 引用不存在导出 / 单元变体原名 vs snakeUpper 导出）→ camel 镜像 + kind 过滤 + 双注册判据；**L-21** 整值浮点字面量 `3.0` 发射为 `3`（宿主 String() 渗漏，rust i32 推断/整除语义全错）→ 整值补 `.0`。**行为级对拍**：`bun tests/run_emit_conformance.ts`（fixtures/emit 6 类语料：arith/values/enum/struct/vec/bigint_py；interp run ↔ emit→python3/bun 真实运行，`emit::` 标记行逐行全等；语料自带投射矩阵，>2^53 只投 python 防 L-9c 已声明漂移污染判据）；RED 注入实证：守卫失效 → 8 组立即转红（「interp N vs 生成物 0 行」= L-15 签名）。已并入 run_conformance.sh 第 5 段 | 残留：Option::Some 在生成端是透明值（`Some(5)` 显示为 `5`）；emit 不做 check 前置门（check 错误程序仍可投射）。新增行为场景时在 fixtures/emit 加语料即可 |
 | 70 | **native 值模型断层（#L-22）→ $host.make 构造通道 + S-18 预警**（v0.2.56 第九轮）：native 块返回的 plain object / plain array 不带运行时 `__struct`/`__enum` 标记 → **foreign 值**（字段直通可用，`.clone()`/方法派发/match 模式匹配全失效 —— Curator 实录 `entities.clone()` 运行期 panic「foreign 没有方法 clone」，此前唯一出路是「native 拍平字符串 + HSL 侧 split_once 逐字段重建」的 12 行定式）。**修复**：(a) `$host.make` 官方构造通道 —— `$host.make("Entity", { kind, value, confidence })` 产出带标记的合法结构体（字段完备性/多余性校验与结构体字面量同规则）；`$host.make("Status::Pair", { a, b })` 构造命名字段变体；元组变体走数组 payload（`"Carrier::Boxed", [8, 9]`）；单元变体无 payload；prelude 族（`Result::Ok/Err`、`Option::Some/None`）显式镜像。实现位于 interp.linkProgram（结构体/枚举注册表就绪后幂等注入 hostApi）；字段校验失败可观测报错（缺字段/未知类型/多余字段/元组长度）。(b) **S-18 静态预警**（dhv-ts checker + dhv typecheck 双端同口径）：`let <含 struct/enum 族名的注解> = native <...>` 且 native 体无 `$host.make` → 警告「产物为 foreign 值」（只判同现场 let 注解 + 初始化器，零误报面窄；fn 返回值经变量中转不判 —— S-14 v3 的追踪不覆盖运行期值标记）。**conformance 第 6 段锁定预警对等**（退出码对拍看不见警告是否产出 —— warn fixture 双端必须告警、legal fixture 双端必须零告警）| native python 块无 $host 注入（JSON 编组进出，构造通道仅 typescript/javascript 后端可用）；emit 投射不翻译 $host.make（contract 后端围栏语义） |
+| 71 | ~~类型注解完全不受校验~~ **v0.2.73 起有字面量级闸门（S-21）**：此前 38 个「明显写错」的探针里 36 个双端 check 静默放行 —— `let n: i64 = "text"`、`fn f() -> i64 { "many" }`、`Color::Purple`（未知变体）、`add(1)`（实参个数）、循环外 `break`、结构体定义里字段重名，以及 S-20 在 dhv(Rust) 整个缺失。**现状**：S-21（注解符合性）+ S-20 移植 dhv(Rust) + E-3 / E-4 / E-5 / E-1（定义内重名）双端同口径实现，conformance 对 errors/ 语料逐条对拍诊断码集合。**边界（诚实）**：S-21 只在注解与值的静态形**都可判**时才判（`let n: i64 = 无返回注解的调用()` 不判）；用户类型上的未知方法不判（trait 默认方法无法静态穷举）；浮点注解 + 整数字面量报错（与 Rust 一致：写 `5.0`）。**这是 check 收紧**：升级后此前通过的旧代码可能新增 S-20/S-21/E-3/E-4/E-5 诊断 —— 首次全仓扫描即在 nova 的 `NovaError::describe()` 抓到 6 处 `format(...)` 误调用同名 2 参辅助函数的真 bug（多出实参被静默丢弃、rhs 拿到整数后运行期崩溃） | 升级后跑一遍 check 逐条处理新诊断；不可判位置需要强类型时靠目标语言编译器兜底 |
 
 ---
 
@@ -4130,9 +4151,10 @@ python3 -m py_compile，TS/JS 用 Bun.Transpiler，bash 用 bash -n，
 
 **Q18：检查器能代替类型系统吗？**
 
-不能也不打算。dhv-ts check 是结构级铁律（S2/S4/S6/S7/S8 + G/P/N
-子集）；完整类型推导、泛型单态化、S-1/S-3 编译期形态是 dhv Rust
-编译器的职责。写显式类型注解是当前的纪律。
+不能也不打算。check 期（两个引擎同口径）是结构级铁律（S-2/S-4/S-6/S-7/S-8 + E 族
++ G/P/N 子集）加上**字面量级**的类型纪律（S-13 ~ S-16 字面量域与运算、S-19 内建方法面、
+S-20 字段存在性、S-21 注解符合性）；完整类型推导、泛型单态化、S-1/S-3 编译期形态不在
+check 里。写显式类型注解是当前的纪律。
 
 ---
 

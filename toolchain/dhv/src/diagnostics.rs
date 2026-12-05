@@ -42,6 +42,9 @@ pub enum DiagCode {
     /// E-1 重复定义族（guide 第十章 L/E/R 码表；issue #18 对齐：此前误用
     /// NameResolution("E1") 拼接出 M-E1，与 dhv-ts 的 E-1 跨端不同构）
     Duplicate(&'static str),
+    /// E-3 / E-4 / E-5 引用与调用结构（v0.2.73，与 dhv-ts 同码）：未知枚举
+    /// 变体 / 未知结构体字段、实参·元数不符、循环外 break·continue
+    Reference(&'static str),
     /// 词法域字面量校验（L-12：\u{...} 码点越域等；issue #18 —— 双端 lexer 层同码）
     LexLiteral(&'static str),
     /// 类型检查（通用）
@@ -63,6 +66,7 @@ impl DiagCode {
             DiagCode::NativeSafety(id) => format!("N-{id}"),
             DiagCode::NameResolution(id) => format!("M-{id}"),
             DiagCode::Duplicate(id) => format!("E-{id}"),
+            DiagCode::Reference(id) => format!("E-{id}"),
             DiagCode::LexLiteral(id) => format!("L-{id}"),
             DiagCode::Type => "E0100".into(),
             DiagCode::Lint(id) => format!("L-{id}"),

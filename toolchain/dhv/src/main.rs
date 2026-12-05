@@ -496,7 +496,10 @@ fn walk_expr_lits(
             }
         }
         Block(b) | AsyncBlock { body: b, .. } => walk_block_lits(b, push, out),
-        Loop { body, .. } | While { body, .. } | For { body, .. } => {
+        // v0.2.73：`For` 从本臂移出 —— 此前这里已匹配 `For { body, .. }`，下方带
+        // pattern/iter 的 For 臂永不可达：for 循环 iter / 模式里的字面量从不进
+        // --dump-values（dhv-ts run_value_conformance.ts 的 'for' 分支一直在走）
+        Loop { body, .. } | While { body, .. } => {
             walk_block_lits(body, push, out);
         }
         WhileLet { pattern, expr, body, .. } => {

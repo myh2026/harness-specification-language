@@ -22,6 +22,6 @@ graph G(x: i32, y: i32) -> i32 {
             _ => break,
         }
     }
-    Ok(0)
+    0
 }
 fn main() -> i32 { 0 }

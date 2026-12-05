@@ -1,0 +1,13 @@
+// S-20：枚举命名字段变体的字面量 —— 未知字段 / 缺字段（v0.2.73 双端对齐）。
+// 模式位的部分匹配（Shape::Rect { w, .. }）合法。双端诊断码集合恰为 {S-20}。
+enum Shape { Rect { w: i64, h: i64 } }
+
+fn main() -> Result<(), String> {
+    let a = Shape::Rect { w: 1, h: 2, depth: 3 };
+    let b = Shape::Rect { w: 1 };
+    match a {
+        Shape::Rect { w, .. } => println!("{}", w),
+    }
+    let _ = b;
+    Ok(())
+}

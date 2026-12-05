@@ -1,0 +1,12 @@
+// E-5：带标签的 break / continue 必须指向可见的带标签循环（v0.2.73）。
+// 双端诊断码集合恰为 {E-5}。
+fn main() -> Result<(), String> {
+    let mut n = 0;
+    loop {
+        n += 1;
+        if n > 2 { break 'missing; }
+        continue 'gone;
+    }
+    println!("{}", n);
+    Ok(())
+}

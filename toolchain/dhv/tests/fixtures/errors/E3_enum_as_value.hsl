@@ -1,0 +1,10 @@
+// E-3：枚举类型名作值使用（v0.2.73）—— `Color` 是类型，值要写 Color::变体。
+// 双端诊断码集合恰为 {E-3}。
+enum Color { Red, Green }
+
+fn main() -> Result<(), String> {
+    let c = Color;
+    let _ = c;
+    println!("{}", Color::Red as i64);
+    Ok(())
+}

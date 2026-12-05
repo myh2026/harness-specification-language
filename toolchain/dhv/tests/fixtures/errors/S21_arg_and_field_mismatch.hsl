@@ -1,0 +1,11 @@
+// S-21：调用实参与形参注解不符、结构体字面量字段值与字段类型不符（v0.2.73）。
+// 双端诊断码集合恰为 {S-21}。
+struct Config { name: String, retries: i64 }
+
+fn greet(name: String) -> String { name }
+
+fn main() -> Result<(), String> {
+    let c = Config { name: 7, retries: "many" };
+    println!("{} {}", greet(42), c.name);
+    Ok(())
+}

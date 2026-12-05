@@ -70,6 +70,11 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
 
     // 3. TypeCheck（严格性 + 拓扑 + 投射）
     let mut tc = typecheck::TypeChecker::new();
+    // v0.2.73：各文件源码入检查器（宏实参按源码子串再解析为表达式入检查）
+    tc.set_source(0, src);
+    for (i, (_, msrc)) in linked.module_sources.iter().enumerate() {
+        tc.set_source((i + 1) as ast::FileId, msrc);
+    }
     // v0.2.67 S-19（#13）：根文件 + 全部依赖模块的顶层 impl 方法名先于任何
     // 体级检查收集（运行期 registerItem 在模块加载时注册、跨文件可见 ——
     // check 侧同序预收集，Option/Result 的用户 impl 方法豁免才能双端同源）

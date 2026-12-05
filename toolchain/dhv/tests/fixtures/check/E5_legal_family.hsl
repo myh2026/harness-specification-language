@@ -1,0 +1,30 @@
+// E-5 正面语料（v0.2.73）：break / continue 的全部合法位置 —— 三种循环体内、嵌套
+// 循环、match 臂内、带标签的跨层 break / continue、循环体内的块级作用域。
+// 双端必须都通过。
+fn main() -> Result<(), String> {
+    let mut total = 0;
+    'outer: loop {
+        let mut k = 0;
+        while k < 5 {
+            k += 1;
+            if k == 2 { continue; }
+            if k == 4 { break 'outer; }
+            for i in 0..k {
+                total += i;
+                if i == 3 { break; }
+            }
+        }
+        break;
+    }
+    loop {
+        match total {
+            0 => break,
+            _ => {
+                total -= 1;
+                continue;
+            }
+        }
+    }
+    println!("{}", total);
+    Ok(())
+}

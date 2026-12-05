@@ -4419,7 +4419,9 @@ test('v0.2.62 回归', 'G-8：同端点两条不同 expr 守卫 = 合法并行�
     '    edge a -> b on x > 1;',
     '    edge a -> b on x < 0;',
     '    loop { match x { 0 => break, _ => { x = x - 1; } } }',
-    '    Ok(0)',
+    // v0.2.73：尾表达式改 `0` —— graph 声明 `-> i32`，尾写 `Ok(0)` 是注解与值形不符
+    // （S-21 静态闸门此前不存在；rustc 后端编译期本就拒绝）。
+    '    0',
     '}',
     'fn main() -> i32 { 0 }',
     '',
@@ -4438,7 +4440,7 @@ test('v0.2.62 回归', 'G-8：同端点同结构 expr 守卫复制粘贴 = 重�
     '    edge a -> b on x > 1;',
     '    edge a -> b on x > 1;',
     '    loop { match x { 0 => break, _ => { x = x - 1; } } }',
-    '    Ok(0)',
+    '    0', // v0.2.73：声明 `-> i32`，尾不再写 `Ok(0)`（否则额外触发 S-21，污染本用例的 G-8 断言面）
     '}',
     'fn main() -> i32 { 0 }',
     '',
@@ -4542,7 +4544,7 @@ test('v0.2.63 回归', 'S-4：graph 非 mut 参数被赋值 = 报错（对齐 dh
     'graph G(x: i32) -> i32 {',
     '    x = 5;',
     '    loop { match x { 0 => break, _ => {} } }',
-    '    Ok(0)',
+    '    0', // v0.2.73：同上，尾不再写 `Ok(0)`（本用例只断言 S-4）
     '}',
     'fn main() -> i32 { 0 }',
     '',
@@ -4558,7 +4560,8 @@ test('v0.2.63 回归', 'S-4：graph mut 参数被赋值 = 合法（显式 mut �
     'graph G(mut x: i32) -> i32 {',
     '    x = 5;',
     '    loop { match x { 0 => break, _ => {} } }',
-    '    Ok(0)',
+    // v0.2.73：尾表达式改 `0`（声明 `-> i32`，尾写 `Ok(0)` 触 S-21）。
+    '    0',
     '}',
     'fn main() -> i32 { 0 }',
     '',
@@ -5099,13 +5102,264 @@ test('修复批次', 'emit 校验标签如实分级（括号平衡 / 未校验 �
 });
 
 // ---------------------------------------------------------------------------
+// 9. 类型闸门回归（v0.2.73：S-21 注解符合性 / S-20 移植 / E-1 / E-3 / E-4 / E-5）
+//    背景：38 个「明显写错」的探针里 36 个此前双端 check 静默放行（`let n: i64 = "text"`、
+//    `Color::Purple`、`add(1)`、循环外 break、S-20 在 dhv(Rust) 整个缺失…）。
+//    E-4 首次全仓扫描即在 nova 的 describe() 抓到 6 处 `format(...)` 误调用同名
+//    2 参辅助函数的真 bug（多出实参被静默丢弃、rhs 拿到整数后运行期崩溃）。
+// ---------------------------------------------------------------------------
+test('类型闸门', 'S-21 注解与初始化器不符：str→i64 / int→f64 / 标量→容器', () => {
+  const out = checkSrc(`fn main() -> Result<(), String> {
+    let n: i64 = "text";
+    let f: f64 = 5;
+    let v: Vec<i64> = 3;
+    println!("{} {} {}", n, f, v.len());
+    Ok(())
+}`);
+  assert((out.match(/error\[S-21\]/g) ?? []).length === 3, `应报 3 条 S-21：${out.slice(0, 400)}`);
+  assert(out.includes('绑定 "n"的类型注解为 i64') && out.includes('"f"的类型注解为 f64') && out.includes('"v"的类型注解为 Vec<i64>'), `诊断应点名绑定与注解：${out.slice(0, 500)}`);
+});
+test('类型闸门', 'S-21 绑定中转与常量注解（let s = "abc"; let n: i64 = s）', () => {
+  const out = checkSrc(`const LIMIT: i64 = "unlimited";\nfn main() -> Result<(), String> {\n    let s = "abc";\n    let n: i64 = s;\n    println!("{} {}", n, LIMIT);\n    Ok(())\n}`);
+  assert((out.match(/error\[S-21\]/g) ?? []).length === 2, `中转与常量各报 1 条：${out.slice(0, 400)}`);
+});
+test('类型闸门', 'S-21 函数返回值：return 语句与尾表达式两处', () => {
+  const out = checkSrc(`fn count() -> i64 { return "many"; }\nfn label() -> String { 42 }\nfn main() -> Result<(), String> { println!("{} {}", count(), label()); Ok(()) }`);
+  assert((out.match(/error\[S-21\]/g) ?? []).length === 2 && out.includes('返回值的类型注解为 i64') && out.includes('返回值的类型注解为 String'), `return 与尾表达式应各报 1 条：${out.slice(0, 400)}`);
+});
+test('类型闸门', 'S-21 实参 / 结构体字段 / Ok·Err·Some 载荷', () => {
+  const out = checkSrc(`struct Config { name: String, retries: i64 }\nfn greet(name: String) -> String { name }\nfn main() -> Result<(), String> {
+    let c = Config { name: 7, retries: "many" };
+    let r: Result<i64, String> = Ok("oops");
+    let e: Result<i64, String> = Err(5);
+    let o: Option<String> = Some(5);
+    println!("{} {:?} {:?} {:?}", greet(42), r.is_ok(), e.is_err(), o.is_some());
+    let _ = c.name;
+    Ok(())
+}`);
+  assert((out.match(/error\[S-21\]/g) ?? []).length === 6, `字段×2 + 实参×1 + 载荷×3 = 6 条：${out.slice(0, 600)}`);
+  assert(out.includes('"greet" 的实参 1（形参 "name"）') && out.includes('的 Ok 载荷') && out.includes('的 Err 载荷') && out.includes('的 Some 载荷'), `诊断应标明位置种类：${out.slice(0, 900)}`);
+});
+test('类型闸门', 'S-21 注解绑定重赋值违约报错；无注解绑定换类型不报', () => {
+  const out = checkSrc(`fn main() -> Result<(), String> {
+    let mut n: i64 = 1;
+    n = "text";
+    let mut free = 1;
+    free = "any";
+    println!("{} {}", n, free);
+    Ok(())
+}`);
+  assert((out.match(/error\[S-21\]/g) ?? []).length === 1 && out.includes('绑定 "n"'), `只有注解绑定的违约重赋值报：${out.slice(0, 400)}`);
+});
+test('类型闸门', 'S-21 零误报：相容的常见形态全放行', () => {
+  const out = checkSrc(`struct Point { x: i64, y: i64 }
+enum Color { Red, Green, Blue }
+const MAX: i64 = 5;
+fn count(items: Vec<i64>) -> i64 { items.len() }
+fn pick(c: Color) -> i64 { match c { Color::Red => 1, Color::Green => 2, Color::Blue => 3 } }
+graph G(mut fuel: i64) -> Result<i64, String> {
+    node budget: i64 = fuel;
+    node out: i64 = budget;
+    edge budget -> out;
+    loop { match fuel { 0 => break, _ => fuel -= 1 } }
+    Ok(fuel)
+}
+fn main() -> Result<(), String> {
+    let n: i64 = 42;
+    let neg: i64 = -n;
+    let ratio: f64 = 3.14;
+    let casted: f64 = n as f64 / 2.0;
+    let flag: bool = n > 0;
+    let text: String = String::from("hello");
+    let ch: char = 'H';
+    let one: char = "x";
+    let v: Vec<i64> = vec![1, 2, 3];
+    let names: Vec<String> = text.split(',').map(|s| s.to_string()).collect();
+    let mut m: HashMap<String, i64> = HashMap::new();
+    let some: Option<i64> = Some(n);
+    let none: Option<i64> = None;
+    let unit: Result<(), String> = Ok(());
+    let pair: (i64, String) = (n, text.clone());
+    let arr: [i64; 3] = [1, 2, 3];
+    let pt: Point = Point { x: 1, y: 2 };
+    let color: Color = Color::Green;
+    let mut total: i64 = count(v.clone());
+    total = total + neg;
+    let closure = |a: i64| -> i64 { a * 2 };
+    let doubled: i64 = closure(3);
+    let budget: i64 = if flag { 10 } else { 20 };
+    let rank: i64 = match color { Color::Red => 1, Color::Green => 2, Color::Blue => 3 };
+    m.insert(String::from("k"), 1);
+    let outcome = G::run(3)?;
+    println!("{} {} {} {} {} {} {} {} {}", n, neg, ratio, casted, flag, text, ch, one);
+    println!("{} {} {} {} {} {} {} {}", names.len(), m.len(), some.is_some(), none.is_none(), unit.is_ok(), pair.0, arr[0]);
+    println!("{} {} {} {} {} {} {} {} {}", pt.x, color as i64, total, doubled, budget, rank, pick(Color::Blue), outcome);
+    println!("{}", MAX);
+    Ok(())
+}`);
+  assert(out.includes('0 error'), `相容形态不应报任何 error：${out.slice(0, 700)}`);
+});
+test('类型闸门', 'S-21 不可判值不判（无返回注解的调用 / collect / native / 泛型参数）', () => {
+  const out = checkSrc(`fn dynamic() { 1 }\nfn generic<T>(v: T) -> T { v }\nfn main() -> Result<(), String> {
+    let a: i64 = dynamic();
+    let b: Vec<String> = "x".split(',').map(|s| s.to_string()).collect();
+    let c: i64 = native typescript { return 1 + 1; };
+    let d = generic(5);
+    println!("{} {} {} {}", a, b.len(), c, d);
+    Ok(())
+}`);
+  assert(!out.includes('S-21'), `静态不可判的值应保守放行：${out.slice(0, 500)}`);
+});
+test('类型闸门', 'node 入检查：注解与 init 不符报 S-21；非 mut 节点被赋值报 S-4', () => {
+  const out = checkSrc(`graph G { node x: i64 = "s"; node y: i64 = 0; edge x -> y; loop { y = 1; match y { 0 => break, _ => break } } }\nfn main() {}`);
+  assert(out.includes('S-21') && out.includes('节点 "x"'), `node init 应参与 S-21：${out.slice(0, 400)}`);
+  assert(out.includes('S-4'), `非 mut 节点被赋值应报 S-4（与 dhv(Rust) 一致）：${out.slice(0, 400)}`);
+});
+test('类型闸门', 'E-3 未知枚举变体（表达式位 + 模式位）', () => {
+  const out = checkSrc(`enum Color { Red, Green }\nfn main() -> Result<(), String> {
+    let c = Color::Purple;
+    match c { Color::Red => println!("r"), Color::Green => println!("g"), Color::Blue => println!("b") }
+    println!("{}", c as i64);
+    Ok(())
+}`);
+  assert((out.match(/error\[E-3\]/g) ?? []).length === 2 && out.includes('已有变体：Red、Green'), `表达式位与模式位各报 1 条 E-3：${out.slice(0, 500)}`);
+});
+test('类型闸门', 'E-3 未知字段访问 + 枚举类型名作值', () => {
+  const out = checkSrc(`struct Point { x: i64, y: i64 }\nenum Color { Red }\nfn main() -> Result<(), String> {
+    let p = Point { x: 1, y: 2 };
+    let q: Point = p.clone();
+    let c = Color;
+    let _ = c;
+    println!("{} {}", p.z, q.w);
+    Ok(())
+}`);
+  assert((out.match(/error\[E-3\]/g) ?? []).length === 3, `p.z / q.w / 裸 Color 共 3 条：${out.slice(0, 500)}`);
+  assert(out.includes('结构体 Point 没有字段 "z"') && out.includes('是枚举类型名'), `诊断文案：${out.slice(0, 500)}`);
+});
+test('类型闸门', 'E-3 合法引用不误报（impl 关联函数 / or 模式 / 变体路径）', () => {
+  const out = checkSrc(`enum Color { Red, Green, Blue }\nimpl Color { fn is_warm(self) -> bool { match self { Color::Red => true, _ => false } } }\nfn main() -> Result<(), String> {
+    let c = Color::Green;
+    match c { Color::Red => println!("r"), Color::Green | Color::Blue => println!("cool") }
+    println!("{} {}", c as i64, c.is_warm());
+    Ok(())
+}`);
+  assert(!out.includes('E-3'), `合法枚举引用不应报 E-3：${out.slice(0, 400)}`);
+});
+test('类型闸门', 'E-4 函数实参个数（缺 / 多）', () => {
+  const out = checkSrc(`fn add(a: i64, b: i64) -> i64 { a + b }\nfn main() -> Result<(), String> { let x = add(1); let y = add(1, 2, 3); println!("{} {}", x, y); Ok(()) }`);
+  assert((out.match(/error\[E-4\]/g) ?? []).length === 2, `缺参与多参各报 1 条：${out.slice(0, 400)}`);
+  assert(out.includes('函数 "add" 需要 2 个实参，这里给了 1') && out.includes('这里给了 3'), `诊断文案：${out.slice(0, 400)}`);
+});
+test('类型闸门', 'E-4 元组变体构造 / 模式元数与元组模式元数（.. 豁免）', () => {
+  const out = checkSrc(`enum Shape { Rect(f64, f64), Unit }\nfn triple() -> (i64, i64, i64) { (1, 2, 3) }\nfn main() -> Result<(), String> {
+    let s = Shape::Rect(1.0, 2.0, 3.0);
+    let u = Shape::Unit(4.0);
+    match s { Shape::Rect(a, b, c) => println!("{} {} {}", a, b, c), Shape::Unit => println!("unit") }
+    let (d, e) = triple();
+    let (f, ..) = triple();
+    let _ = u;
+    println!("{} {} {}", d, e, f);
+    Ok(())
+}`);
+  assert((out.match(/error\[E-4\]/g) ?? []).length === 4, `构造多参 / 单元变体给参 / 模式多元素 / 元组模式少元素 = 4 条（带 .. 的豁免）：${out.slice(0, 600)}`);
+  assert(out.includes('是 2 元元组变体，这里给了 3 个实参') && out.includes('模式有 3 个元素') && out.includes('元组模式有 2 个元素，但右侧是 3 元元组'), `诊断文案：${out.slice(0, 700)}`);
+});
+test('类型闸门', 'E-4 / E-2 合法调用不误报（元组结构体构造 / 同名局部闭包 / 导入函数）', () => {
+  const dir = path.join(TMP, 'arity-legal');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'lib.hsl'), `export struct Pair(i64, i64);\nexport fn add(a: i64, b: i64) -> i64 { a + b }\n`, 'utf-8');
+  const p = path.join(dir, 'root.hsl');
+  fs.writeFileSync(p, `import { Pair, add } from "./lib.hsl";\nfn main() -> Result<(), String> {\n    let pr = Pair(1, 2);\n    let sum = add(1, 2);\n    let add = |v: i64| v + 100;\n    println!("{} {} {}", pr.0 + pr.1, sum, add(4));\n    Ok(())\n}\n`, 'utf-8');
+  const r = run(['check', p]);
+  const out = r.stdout + r.stderr;
+  assert(!out.includes('E-4') && !out.includes('E-2'), `合法调用不应报 E-4/E-2（Pair(1, 2) 曾被 E-2 误报）：${out.slice(0, 500)}`);
+});
+test('类型闸门', 'E-1 定义内重名：结构体字段 / 枚举变体', () => {
+  const out = checkSrc(`struct Point { x: i64, x: i64 }\nenum Color { Red, Green, Red }\nfn main() -> Result<(), String> { let p = Point { x: 1 }; let c = Color::Green; println!("{} {}", p.x, c as i64); Ok(()) }`);
+  assert((out.match(/error\[E-1\]/g) ?? []).length === 2 && out.includes('结构体 Point 的字段 "x" 重复') && out.includes('枚举 Color 的变体 "Red" 重复'), `字段与变体重名各报 1 条：${out.slice(0, 500)}`);
+});
+test('类型闸门', 'E-5 循环外 break / continue、闭包内 break、未知标签', () => {
+  const out = checkSrc(`fn a() -> Result<(), String> { break; continue; Ok(()) }\nfn b() -> Result<(), String> {
+    let mut hits = 0;
+    loop {
+        let probe = |n: i64| { if n > 3 { break; } n };
+        hits = probe(5);
+        break;
+    }
+    println!("{}", hits);
+    Ok(())
+}\nfn c() -> Result<(), String> { loop { break 'missing; } Ok(()) }`);
+  assert((out.match(/error\[E-5\]/g) ?? []).length === 4, `循环外×2 + 闭包内×1 + 未知标签×1 = 4 条：${out.slice(0, 600)}`);
+});
+test('类型闸门', 'E-5 零误报：三种循环 / 嵌套 / match 臂 / 标签跳转', () => {
+  const out = checkSrc(`fn main() -> Result<(), String> {
+    let mut total = 0;
+    'outer: loop {
+        let mut k = 0;
+        while k < 5 {
+            k += 1;
+            if k == 2 { continue; }
+            if k == 4 { break 'outer; }
+            for i in 0..k { total += i; if i == 3 { break; } }
+        }
+        break;
+    }
+    loop { match total { 0 => break, _ => { total -= 1; continue } } }
+    println!("{}", total);
+    Ok(())
+}`);
+  assert(!out.includes('E-5') && out.includes('0 error'), `合法 break/continue 不应报：${out.slice(0, 500)}`);
+});
+test('类型闸门', 'S-20 结构体模式的未知字段（模式位；省略字段仍合法）', () => {
+  const out = checkSrc(`struct Point { x: i64, y: i64 }\nfn main() -> Result<(), String> {
+    let p = Point { x: 1, y: 2 };
+    match p { Point { x, z } => println!("{}", x) }
+    let Point { x: a, .. } = p;
+    println!("{}", a);
+    Ok(())
+}`);
+  assert((out.match(/error\[S-20\]/g) ?? []).length === 1 && out.includes('结构体 Point 没有字段 "z"'), `只有未知字段报 1 条（部分匹配合法）：${out.slice(0, 400)}`);
+});
+// 双端码集合对拍（dhv(Rust) 二进制存在时在环；缺席则跳过 —— conformance §7 是权威）
+const DHV_RUST = path.join(ROOT, 'dhv/target/release', process.platform === 'win32' ? 'dhv.exe' : 'dhv');
+function diagCodes(out: string): string[] {
+  return [...new Set([...out.matchAll(/(?:ERROR|WARNING|error|warning)\[([A-Z0-9-]+)\]/g)].map((m) => m[1]!.replace(/^([A-Z])-\1(?=[0-9])/, '$1-')))].sort();
+}
+test('类型闸门', '双端码集合一致：新规则的错误样本在 dhv(Rust) 与 dhv-ts 上出同一组码', () => {
+  if (!fs.existsSync(DHV_RUST)) return; // 本地未构建：结论级对拍见 tests/run_conformance.sh
+  const samples: [string, string][] = [
+    ['s21', `fn main() -> Result<(), String> { let n: i64 = "text"; println!("{}", n); Ok(()) }`],
+    ['ret', `fn count() -> i64 { return "many"; }\nfn main() -> Result<(), String> { println!("{}", count()); Ok(()) }`],
+    ['payload', `fn main() -> Result<(), String> { let r: Result<i64, String> = Ok("x"); println!("{:?}", r.is_ok()); Ok(()) }`],
+    ['e3', `enum Color { Red }\nfn main() -> Result<(), String> { let c = Color::Blue; println!("{}", c as i64); Ok(()) }`],
+    ['e4', `fn add(a: i64, b: i64) -> i64 { a + b }\nfn main() -> Result<(), String> { println!("{}", add(1)); Ok(()) }`],
+    ['e5', `fn main() -> Result<(), String> { break; Ok(()) }`],
+    ['s20', `struct Point { x: i64 }\nfn main() -> Result<(), String> { let p = Point { x: 1, z: 2 }; println!("{}", p.x); Ok(()) }`],
+    ['macro', `fn add(a: i64, b: i64) -> i64 { a + b }\nfn main() -> Result<(), String> { println!("{}", add(1, 2, 3)); Ok(()) }`],
+  ];
+  const dir = path.join(TMP, 'parity');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [name, src] of samples) {
+    const p = path.join(dir, `${name}.hsl`);
+    fs.writeFileSync(p, src, 'utf-8');
+    const ts = diagCodes(checkSrc(src));
+    const r = Bun.spawnSync([DHV_RUST, 'check', p], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
+    const rust = diagCodes(r.stdout.toString() + r.stderr.toString());
+    assert(ts.length > 0, `[${name}] dhv-ts 应报错（对拍前提）`);
+    assertEq(rust.join(' '), ts.join(' '), `[${name}] 双端码集合`);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // runner
 // ---------------------------------------------------------------------------
 async function main(): Promise<number> {
   console.log(`\n╔══════════════════════════════════════════════════════════════╗`);
   console.log(`║  HSL / DHV 严格测试套件 · ${cases.length} 个用例                       ║`);
   console.log(`╚══════════════════════════════════════════════════════════════╝\n`);
-  const groups = [...new Set(cases.map((c) => c.group))];
+  // HSL_TEST_GROUP=<组名子串>：只跑匹配的组（本地迭代用；CI 不设 = 全量）
+  const want = process.env.HSL_TEST_GROUP;
+  const groups = [...new Set(cases.map((c) => c.group))].filter((g) => !want || g.includes(want));
   const t0 = Date.now();
   for (const group of groups) {
     console.log(`── ${group} ${'─'.repeat(Math.max(1, 58 - group.length))}`);

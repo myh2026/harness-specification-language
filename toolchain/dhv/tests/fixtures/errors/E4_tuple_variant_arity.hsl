@@ -1,0 +1,14 @@
+// E-4：枚举变体的构造 / 模式元数（v0.2.73）—— 元组变体多给实参、单元变体
+// 给位置实参、位置模式多写元素。双端诊断码集合恰为 {E-4}。
+enum Shape { Rect(f64, f64), Unit }
+
+fn main() -> Result<(), String> {
+    let s = Shape::Rect(1.0, 2.0, 3.0);
+    let u = Shape::Unit(4.0);
+    match s {
+        Shape::Rect(a, b, c) => println!("{} {} {}", a, b, c),
+        Shape::Unit => println!("unit"),
+    }
+    let _ = u;
+    Ok(())
+}

@@ -1,0 +1,8 @@
+// E-1：定义内重名 —— 枚举变体（v0.2.73）。双端诊断码集合恰为 {E-1}。
+enum Color { Red, Green, Red }
+
+fn main() -> Result<(), String> {
+    let c = Color::Green;
+    println!("{}", c as i64);
+    Ok(())
+}

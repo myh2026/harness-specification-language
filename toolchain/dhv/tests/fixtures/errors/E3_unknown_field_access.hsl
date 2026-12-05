@@ -1,0 +1,10 @@
+// E-3：已知结构体上的未知字段（v0.2.73）—— 接收者是结构体字面量绑定时（p.z）
+// 与带结构体注解的绑定时（q.w）。双端诊断码集合恰为 {E-3}。
+struct Point { x: i64, y: i64 }
+
+fn main() -> Result<(), String> {
+    let p = Point { x: 1, y: 2 };
+    let q: Point = p.clone();
+    println!("{} {}", p.z, q.w);
+    Ok(())
+}

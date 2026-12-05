@@ -1,0 +1,9 @@
+// E-1：定义内重名 —— 结构体字段（v0.2.73；此前双端 check 均放行）。
+// 双端诊断码集合恰为 {E-1}。
+struct Point { x: i64, x: i64 }
+
+fn main() -> Result<(), String> {
+    let p = Point { x: 1 };
+    println!("{}", p.x);
+    Ok(())
+}

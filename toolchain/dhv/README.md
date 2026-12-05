@@ -12,7 +12,7 @@ dhv/
 │   ├── hsl.pest          # P0 — PEG 文法（与 hsl-spec/BNF.md 逐条对应）
 │   ├── ast.rs            # P1 — AST 类型定义（全部语法节点 + Span）
 │   ├── parser.rs         # P2 — pest Pair 树 → 强类型 AST
-│   ├── typecheck.rs      # 严格性 S1-S8 / 拓扑 G1、G2、G3、G4、G8 / 投射 P1-P7 校验（字面量级 + 符号表 lint，无表达式类型推导）
+│   ├── typecheck.rs      # 严格性 S1/S2/S4/S6/S7/S8/S13-S21 / 引用与调用结构 E-1/E-3/E-4/E-5 / 拓扑 G1、G2、G3、G4、G8 / 投射 P1-P7 校验（字面量级 + 符号表 lint，无表达式类型推导）
 │   ├── codegen/
 │   │   ├── mod.rs        # CodegenBackend trait + 投射驱动
 │   │   ├── rust_backend.rs   # P3 — Rust 后端
@@ -76,7 +76,7 @@ Physical Writer + SourceMap（每个文件注入 @dhv:source-map 围栏）
 | P0 PEG 文法 | ✅ 完成（hsl.pest，与 BNF.md 对齐） |
 | P1 AST 类型定义 | ✅ 完成（ast.rs 全量节点） |
 | P2 Parser | ✅ 核心完成（项/类型/模式/表达式/graph/block/native/project/宏） |
-| Type Check 严格性 | ✅ S1/S2/S4/S6/S7/S8 落地（S3 强制错误处理待类型推导；S1 仅判字面量条件、S14 仅判字面量二元运算）；G1/G2/G3/G4/G8 + P2/P3/P4 + N-6（#23 空分组拦截）；**无表达式类型推导** —— 类型注解本身不受校验 |
+| Type Check 严格性 | ✅ S1/S2/S4/S6/S7/S8 + S13 ~ S21 落地（S3 强制错误处理待类型推导；S1 仅判字面量条件）；E-1/E-3/E-4/E-5；G1/G2/G3/G4/G8 + P2/P3/P4 + N-6（#23 空分组拦截）；**无表达式类型推导** —— 类型注解有字面量级闸门（S-21：注解与值的静态形都可判且不相容即报错），方法返回类型 / 泛型 / trait 求解不判 |
 | P3 Rust Codegen | ✅ full 级（v0.2.66 图灵语料对拍：rustc 真实编译运行输出一致） |
 | P4 YAML/MD/JSON | ✅ 静态资源转译完整可用 |
 | P5 Python Codegen | ✅ full 级（v0.2.64 python 产物 ruff 全绿，默认全规则 0.16） |
@@ -102,6 +102,14 @@ Physical Writer + SourceMap（每个文件注入 @dhv:source-map 围栏）
 
 另修复：project{} 对 graph/struct/enum/import 投射目标的 P3 误报；
 native 块按 N1 变量捕获语义标记外层符号使用。
+
+v0.2.73 追加（与 dhv-ts 同码，conformance 对 `errors/` 语料逐条对拍诊断码集合）：
+S13 ~ S16 字面量域 / 运算 / 容量（S-17 cast 域折叠以 S-15 码报告）、S18 native 值模型警告、S19 内建方法面、S20 字段存在性
+（结构体 / 变体字面量与结构体模式的未知、缺失、重复字段）、S21 注解符合性（字面量级：
+let / const / node、函数实参、结构体字段、Ok·Err·Some 载荷、注解绑定的重赋值、return 与
+函数尾表达式；只在注解与值的静态形都可判时才判），以及 E-1（定义内重名）/ E-3（未知变体、
+未知字段、枚举名作值）/ E-4（实参个数与元数）/ E-5（`break` / `continue` 位置）。
+其中 S20 与 E 族此前在 dhv(Rust) 整个缺失。
 
 ## 已知限制（pest 实现取舍）
 

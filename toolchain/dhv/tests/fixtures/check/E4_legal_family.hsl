@@ -1,0 +1,21 @@
+// E-4 / E-2 正面语料（v0.2.73）：合法的调用形态 —— 实参个数与签名一致、元组模式
+// 元数一致（字面量 / 函数返回注解 / 带剩余位）、与顶层函数同名的局部绑定（闭包值
+// 优先，不做实参个数判定）、元组结构体构造 Pair(1, 2) 不是函数调用。
+// 双端必须都通过。
+struct Pair(i64, i64);
+
+fn add(a: i64, b: i64) -> i64 { a + b }
+fn pair() -> (i64, String) { (1, String::from("one")) }
+fn triple() -> (i64, i64, i64) { (1, 2, 3) }
+
+fn main() -> Result<(), String> {
+    let sum = add(1, 2);
+    let (n, s) = pair();
+    let (a, _, _) = triple();
+    let (t, ..) = triple();
+    let double = |v: i64| v * 2;
+    let add = |v: i64| v + 100;
+    let pr = Pair(1, 2);
+    println!("{} {} {} {} {} {} {} {}", sum, n, s, a, t, double(3), add(4), pr.0 + pr.1);
+    Ok(())
+}

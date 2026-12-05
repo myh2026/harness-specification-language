@@ -1,0 +1,6 @@
+// E-5：break / continue 不在循环内（v0.2.73）。双端诊断码集合恰为 {E-5}。
+fn main() -> Result<(), String> {
+    break;
+    continue;
+    Ok(())
+}

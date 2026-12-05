@@ -70,14 +70,18 @@ impl NovaError {
     }
 
     /// 日志友好的单行描述（投射为各后端日志）。
+    ///
+    /// 必须用 `format!` 宏：本模块末尾有同名辅助函数 `fn format(lhs, rhs)`，
+    /// 不带 `!` 的 `format("…{}", a, b)` 会解析成对它的调用 —— 多出的实参被
+    /// 静默丢弃、`rhs` 拿到整数后 `.as_str()` 运行期崩溃（E-4 实参个数检查锁定）。
     fn describe(self) -> String {
         match self {
-            NovaError::Provider(e) => format("provider {}: {}", e.code, e.message),
-            NovaError::Tool(e) => format("tool {} failed: {}", e.tool, e.message),
-            NovaError::Policy(e) => format("policy violation [{}]: {}", e.capability, e.detail),
-            NovaError::BudgetExhausted { phase } => format("budget exhausted at {}", phase),
-            NovaError::TaskNotFound { task_id } => format("task {} not found", task_id),
-            NovaError::RetryLimitReached { attempts, last } => format(
+            NovaError::Provider(e) => format!("provider {}: {}", e.code, e.message),
+            NovaError::Tool(e) => format!("tool {} failed: {}", e.tool, e.message),
+            NovaError::Policy(e) => format!("policy violation [{}]: {}", e.capability, e.detail),
+            NovaError::BudgetExhausted { phase } => format!("budget exhausted at {}", phase),
+            NovaError::TaskNotFound { task_id } => format!("task {} not found", task_id),
+            NovaError::RetryLimitReached { attempts, last } => format!(
                 "retry limit {} reached, last error: {}",
                 attempts,
                 last,
