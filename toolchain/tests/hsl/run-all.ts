@@ -5210,6 +5210,37 @@ test('类型闸门', 'S-21 不可判值不判（无返回注解的调用 / colle
 }`);
   assert(!out.includes('S-21'), `静态不可判的值应保守放行：${out.slice(0, 500)}`);
 });
+test('类型闸门', 'S-21 零误报：用户类型上与 std 同名的方法（get / len / parse / first / next）不被内建表误判', () => {
+  // v0.2.73 回归锁定：内建方法返回形表曾只按方法名判定 —— `P::new(5).get()`（用户
+  // `fn get(self) -> i64`）被当成 `Vec::get` 报「值是 Option」。内建表只对接收者形可判
+  // 且属于 std 族的调用生效（接收者不可判 / 用户 struct·enum → 不判）。
+  const out = checkSrc(`struct P { x: i64 }
+impl P {
+    fn new(x: i64) -> Self { Self { x } }
+    fn get(self) -> i64 { self.x }
+    fn len(self) -> String { String::from("n") }
+    fn parse(self) -> i64 { self.x + 1 }
+}
+enum E { A, B }
+impl E {
+    fn first(self) -> i64 { 1 }
+    fn next(self) -> i64 { 2 }
+}
+fn make() -> P { P { x: 9 } }
+fn main() -> Result<(), String> {
+    let a: i64 = P::new(5).get();
+    let s: String = P::new(1).len();
+    let b: i64 = P::new(2).parse();
+    let c: i64 = E::A.first();
+    let d: i64 = E::B.next();
+    let o = native typescript { return { len: 3 }; };
+    let e: i64 = o.len();
+    let f: i64 = make().get();
+    println!("{} {} {} {} {} {} {}", a, s, b, c, d, e, f);
+    Ok(())
+}`);
+  assert(out.includes('0 error'), `用户方法 / 不可判接收者不应套内建方法表：${out.slice(0, 700)}`);
+});
 test('类型闸门', 'node 入检查：注解与 init 不符报 S-21；非 mut 节点被赋值报 S-4', () => {
   const out = checkSrc(`graph G { node x: i64 = "s"; node y: i64 = 0; edge x -> y; loop { y = 1; match y { 0 => break, _ => break } } }\nfn main() {}`);
   assert(out.includes('S-21') && out.includes('节点 "x"'), `node init 应参与 S-21：${out.slice(0, 400)}`);

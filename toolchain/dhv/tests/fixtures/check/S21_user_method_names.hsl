@@ -1,0 +1,26 @@
+// v0.2.73 回归（零误报）：用户类型上与 std 同名的方法不被内建方法返回形表误判。
+// 内建表只对「接收者形可判且属于 std 族」的调用生效 —— 接收者是用户 struct / enum，
+// 或形不可判（native 产物、无返回注解的调用）时一律不判。此前 `P::new(5).get()` 被按
+// `Vec::get` 报 S-21「值是 Option」（用户 `fn get(self) -> i64` 与 Vec::get 同名是常态）。
+struct P { x: i64 }
+impl P {
+    fn new(x: i64) -> Self { Self { x } }
+    fn get(self) -> i64 { self.x }
+    fn len(self) -> String { String::from("n") }
+    fn parse(self) -> i64 { self.x + 1 }
+}
+enum E { A, B }
+impl E {
+    fn first(self) -> i64 { 1 }
+    fn next(self) -> i64 { 2 }
+}
+
+fn main() -> Result<(), String> {
+    let a: i64 = P::new(5).get();
+    let s: String = P::new(1).len();
+    let b: i64 = P::new(2).parse();
+    let c: i64 = E::A.first();
+    let d: i64 = E::B.next();
+    println!("{} {} {} {} {}", a, s, b, c, d);
+    Ok(())
+}

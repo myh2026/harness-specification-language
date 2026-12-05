@@ -2179,7 +2179,7 @@ impl TypeChecker {
                 }
             }
             ExprKind::MethodCall { receiver, method, .. } => {
-                method_shape(&method.name, se(receiver))
+                method_shape(&method.name, se(receiver).as_ref())
             }
             ExprKind::Cast { ty, .. } => self.shape_of_type(ty),
             ExprKind::Binary { op, lhs, rhs } => {
@@ -4125,25 +4125,93 @@ fn lit_ty_name(t: crate::typecheck::SymbolLitTy) -> &'static str {
 // typeDisplay / shapeDisplay 同构）
 // ============================================================================
 
-/// std 方法面的确定返回形（builtins.ts 的静态镜像；不在表内 → None）
-fn method_shape(name: &str, recv: Option<Shape>) -> Option<Shape> {
-    if name.starts_with("is_")
-        || matches!(name, "contains" | "starts_with" | "ends_with" | "any" | "all" | "eq" | "ne")
-    {
+/// std 方法面的确定返回形（builtins.ts 的静态镜像；不在表内 → None）。
+///
+/// 接收者形必须可判且属于 std 族才判（零误报优先，与 dhv-ts methodShape 同构）：
+///   - 接收者形不可判（native 产物 / 无注解闭包参数 / 迭代器中间值）→ None。
+///   - 接收者是用户类型（struct / enum / 元组 / 闭包）→ None。`fn get(self) -> i64`
+///     这样的用户方法与 `Vec::get` 同名是常态（v0.2.73 回归锁定：`P::new(5).get()`
+///     曾被按 `get → option` 误报 S-21）。
+///   - 方法名限定到确实拥有它的 std 族：`get` 只在 vec / map，`pop` / `first` / `last`
+///     只在 vec，`parse` / `split*` 只在 str ……
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StdFamily {
+    Num,
+    Bool,
+    Str,
+    Vec,
+    Map,
+    Set,
+    Opt,
+    Res,
+}
+
+fn std_family(recv: Option<&Shape>) -> Option<StdFamily> {
+    use Shape::*;
+    match recv? {
+        Int | Float => Some(StdFamily::Num),
+        Bool => Some(StdFamily::Bool),
+        Str | Char => Some(StdFamily::Str),
+        Shape::Vec(_) | Shape::Arr(_) => Some(StdFamily::Vec),
+        Map => Some(StdFamily::Map),
+        Set => Some(StdFamily::Set),
+        Option_ => Some(StdFamily::Opt),
+        Result_ => Some(StdFamily::Res),
+        Closure | Unit | Tuple(_) | Struct(_) | Enum(_) => None,
+    }
+}
+
+const SEQ: &[StdFamily] = &[StdFamily::Str, StdFamily::Vec, StdFamily::Map, StdFamily::Set];
+const ANY_STD: &[StdFamily] = &[
+    StdFamily::Num,
+    StdFamily::Bool,
+    StdFamily::Str,
+    StdFamily::Vec,
+    StdFamily::Map,
+    StdFamily::Set,
+    StdFamily::Opt,
+    StdFamily::Res,
+];
+/// 方法名 → (拥有该方法的接收者族, 返回形)；返回形 None = 与接收者同形
+fn method_table(name: &str) -> Option<(&'static [StdFamily], Option<Shape>)> {
+    use Shape::*;
+    Some(match name {
+        "is_empty" => (SEQ, Some(Bool)),
+        "is_some" | "is_none" => (&[StdFamily::Opt], Some(Bool)),
+        "is_ok" | "is_err" => (&[StdFamily::Res], Some(Bool)),
+        "contains" => (SEQ, Some(Bool)),
+        "starts_with" | "ends_with" => (&[StdFamily::Str], Some(Bool)),
+        "len" => (SEQ, Some(Int)),
+        "char_count" => (&[StdFamily::Str], Some(Int)),
+        "capacity" => (&[StdFamily::Vec], Some(Int)),
+        "to_string" => (ANY_STD, Some(Str)),
+        "as_str" => (&[StdFamily::Str], Some(Str)),
+        "parse" => (&[StdFamily::Str], Some(Result_)),
+        "split" | "split_whitespace" | "lines" | "chars" => (&[StdFamily::Str], Some(Shape::Vec(None))),
+        "keys" | "values" => (&[StdFamily::Map], Some(Shape::Vec(None))),
+        "to_vec" => (&[StdFamily::Vec], Some(Shape::Vec(None))),
+        "strip_prefix" | "strip_suffix" | "find" | "split_once" | "rsplit_once" => {
+            (&[StdFamily::Str], Some(Option_))
+        }
+        "pop" | "first" | "last" => (&[StdFamily::Vec], Some(Option_)),
+        "get" => (&[StdFamily::Vec, StdFamily::Map], Some(Option_)),
+        "ok" | "err" => (&[StdFamily::Res], Some(Option_)),
+        "clone" => (ANY_STD, None),
+        _ => return None,
+    })
+}
+
+fn method_shape(name: &str, recv: Option<&Shape>) -> Option<Shape> {
+    let fam = std_family(recv)?;
+    // is_* 谓词族（is_ascii_digit / is_alphabetic / is_numeric …）：std 族接收者上一律 bool
+    if name.starts_with("is_") {
         return Some(Shape::Bool);
     }
-    match name {
-        "len" | "char_count" | "count" | "capacity" => Some(Shape::Int),
-        "to_string" => Some(Shape::Str),
-        "clone" | "as_str" | "cloned" => recv,
-        "parse" => Some(Shape::Result_),
-        "split" | "split_whitespace" | "lines" | "chars" | "keys" | "values" | "to_vec" => {
-            Some(Shape::Vec(None))
-        }
-        "strip_prefix" | "strip_suffix" | "find" | "split_once" | "rsplit_once" | "pop"
-        | "first" | "last" | "get" | "next" | "ok" => Some(Shape::Option_),
-        _ => None,
+    let (fams, ret) = method_table(name)?;
+    if !fams.contains(&fam) {
+        return None;
     }
+    Some(ret.unwrap_or_else(|| recv.cloned().expect("std 族接收者必有形")))
 }
 
 /// 值形与注解形是否相容（ann 是 shape_of_type 的非空结果）

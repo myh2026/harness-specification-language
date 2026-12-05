@@ -1250,20 +1250,77 @@ function shapeOfTy(ty: A.HType | undefined): Shape | null {
   }
 }
 
-/** std 方法面的确定返回形（builtins.ts 的静态镜像；不在表内 → null） */
-function methodShape(name: string, recv: Shape | null): Shape | null {
-  if (name.startsWith('is_') || name === 'contains' || name === 'starts_with' || name === 'ends_with'
-    || name === 'any' || name === 'all' || name === 'eq' || name === 'ne') return 'bool';
-  if (name === 'len' || name === 'char_count' || name === 'count' || name === 'capacity') return 'int';
-  if (name === 'to_string') return 'str';
-  if (name === 'clone' || name === 'as_str' || name === 'cloned') return recv;
-  if (name === 'parse') return 'result';
-  if (name === 'split' || name === 'split_whitespace' || name === 'lines' || name === 'chars'
-    || name === 'keys' || name === 'values' || name === 'to_vec') return 'vec';
-  if (name === 'strip_prefix' || name === 'strip_suffix' || name === 'find' || name === 'split_once'
-    || name === 'rsplit_once' || name === 'pop' || name === 'first' || name === 'last' || name === 'get'
-    || name === 'next' || name === 'ok') return 'option';
+/**
+ * std 方法面的确定返回形（builtins.ts 的静态镜像；不在表内 → null）。
+ *
+ * 接收者形必须可判且属于 std 族才判（零误报优先）：
+ *   - 接收者形不可判（native 产物 / 无注解闭包参数 / 迭代器中间值 / 无返回注解的调用）
+ *     → null。主机对象的同名方法返回什么不由内建表决定。
+ *   - 接收者是用户类型（struct / enum / 元组 / 闭包）→ null。`fn get(self) -> i64`
+ *     这样的用户方法与 `Vec::get` 同名不是巧合而是常态（v0.2.73 回归锁定：`P::new(5).get()`
+ *     曾被按 `get → option` 误报 S-21）。
+ *   - 方法名限定到确实拥有它的 std 族：`get` 只在 vec / map，`pop` / `first` / `last`
+ *     只在 vec，`parse` / `split*` 只在 str ……
+ */
+type StdFamily = 'num' | 'bool' | 'str' | 'vec' | 'map' | 'set' | 'opt' | 'res';
+function stdFamily(recv: Shape | null): StdFamily | null {
+  if (recv === null) return null;
+  if (recv === 'int' || recv === 'float') return 'num';
+  if (recv === 'bool') return 'bool';
+  if (recv === 'str' || recv === 'char') return 'str';
+  if (recv === 'vec' || recv.startsWith('vec:') || recv.startsWith('arr:')) return 'vec';
+  if (recv === 'map') return 'map';
+  if (recv === 'set') return 'set';
+  if (recv === 'option') return 'opt';
+  if (recv === 'result') return 'res';
   return null;
+}
+const SEQ: StdFamily[] = ['str', 'vec', 'map', 'set'];
+const ANY_STD: StdFamily[] = ['num', 'bool', 'str', 'vec', 'map', 'set', 'opt', 'res'];
+/** [方法名, 拥有该方法的接收者族, 返回形]（'recv' = 与接收者同形） */
+const METHOD_SHAPE: Array<[string, StdFamily[], Shape]> = [
+  ['is_empty', SEQ, 'bool'],
+  ['is_some', ['opt'], 'bool'],
+  ['is_none', ['opt'], 'bool'],
+  ['is_ok', ['res'], 'bool'],
+  ['is_err', ['res'], 'bool'],
+  ['contains', SEQ, 'bool'],
+  ['starts_with', ['str'], 'bool'],
+  ['ends_with', ['str'], 'bool'],
+  ['len', SEQ, 'int'],
+  ['char_count', ['str'], 'int'],
+  ['capacity', ['vec'], 'int'],
+  ['to_string', ANY_STD, 'str'],
+  ['as_str', ['str'], 'str'],
+  ['parse', ['str'], 'result'],
+  ['split', ['str'], 'vec'],
+  ['split_whitespace', ['str'], 'vec'],
+  ['lines', ['str'], 'vec'],
+  ['chars', ['str'], 'vec'],
+  ['keys', ['map'], 'vec'],
+  ['values', ['map'], 'vec'],
+  ['to_vec', ['vec'], 'vec'],
+  ['strip_prefix', ['str'], 'option'],
+  ['strip_suffix', ['str'], 'option'],
+  ['find', ['str'], 'option'],
+  ['split_once', ['str'], 'option'],
+  ['rsplit_once', ['str'], 'option'],
+  ['pop', ['vec'], 'option'],
+  ['first', ['vec'], 'option'],
+  ['last', ['vec'], 'option'],
+  ['get', ['vec', 'map'], 'option'],
+  ['ok', ['res'], 'option'],
+  ['err', ['res'], 'option'],
+  ['clone', ANY_STD, 'recv'],
+];
+function methodShape(name: string, recv: Shape | null): Shape | null {
+  const fam = stdFamily(recv);
+  if (fam === null) return null;
+  // is_* 谓词族（is_ascii_digit / is_alphabetic / is_numeric …）：std 族接收者上一律 bool
+  if (name.startsWith('is_')) return 'bool';
+  const row = METHOD_SHAPE.find(([n]) => n === name);
+  if (!row || !row[1].includes(fam)) return null;
+  return row[2] === 'recv' ? recv : row[2];
 }
 
 /** 表达式 → 形（不可判 → null） */
