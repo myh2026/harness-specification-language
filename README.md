@@ -10,7 +10,6 @@
 [![BNF](https://img.shields.io/badge/BNF-v1.5.0-blue.svg)](toolchain/hsl-spec/BNF.md)
 [![Backend](https://img.shields.io/badge/backends-38-orange.svg)](toolchain/hsl-spec/BNF.md)
 [![CI](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml)
-[![Quarter Tests](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml)
 
 
 </div>
