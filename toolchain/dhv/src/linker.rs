@@ -74,7 +74,10 @@ pub fn link(root_name: &str, root: &SourceFile) -> LinkedProject {
                 continue;
             }
         };
-        let ast = match parser::parse(0, &src) {
+        // 模块 FileId = 1..n（与 module_sources 同序；根文件在上层以 0 解析）。
+        // 此前所有模块都用 0 解析 —— 围栏里无法定位到真实模块文件与行号（恒为入口文件第 1 行）。
+        let file_id = (project.modules.len() + 1) as crate::ast::FileId;
+        let ast = match parser::parse(file_id, &src) {
             Ok(f) => f,
             Err(ds) => {
                 let first = ds

@@ -357,12 +357,12 @@ bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/backends
 投射模式：scale = microkernel · 入口 agent.hsl
   gen/python/prompt.py               python       full          893 B  ← Prompt · 语法✓ python3 -m py_compile
   gen/typescript/prompt.ts           typescript   full          924 B  ← Prompt · 语法✓ bun transpiler (ts)
-  gen/rust/prompt.rs                 rust         logic         694 B  ← Prompt · 语法✓ heuristic:balanced
-  gen/go/prompt.go                   go           logic         715 B  ← Prompt · 语法✓ heuristic:balanced
-  gen/java/Prompt.java               java         contract      604 B  ← Prompt · 语法✓ heuristic:balanced
-  gen/swift/Prompt.swift             swift        contract      620 B  ← Prompt · 语法✓ heuristic:balanced
-  gen/haskell/Prompt.hs              haskell      contract      647 B  ← Prompt · 语法✓ heuristic:balanced
-  gen/vb/Prompt.vb                   vb           contract      632 B  ← Prompt · 语法✓ heuristic:balanced
+  gen/rust/prompt.rs                 rust         logic         694 B  ← Prompt · 括号平衡✓（未做语法校验）
+  gen/go/prompt.go                   go           logic         715 B  ← Prompt · 括号平衡✓（未做语法校验）
+  gen/java/Prompt.java               java         contract      604 B  ← Prompt · 括号平衡✓（未做语法校验）
+  gen/swift/Prompt.swift             swift        contract      620 B  ← Prompt · 括号平衡✓（未做语法校验）
+  gen/haskell/Prompt.hs              haskell      contract      647 B  ← Prompt · 括号平衡✓（未做语法校验）
+  gen/vb/Prompt.vb                   vb           contract      632 B  ← Prompt · 括号平衡✓（未做语法校验）
   config/agent.yml                   yaml         static         94 B  ← agent_config · 语法✓ embedded
   ...
 ✓ emit 完成：182 个文件（182 个通过语法校验）+ manifest.json → /tmp/backends-demo
@@ -3625,8 +3625,8 @@ bun dhv-ts/src/main.ts emit stats-agent/main.hsl --out /tmp/stats-gen
 投射模式：scale = microkernel · 入口 main.hsl
   src/types.py                       python       full          929 B  ← FileStats · 语法✓ python3 -m py_compile
   src/action.ts                      typescript   full         1016 B  ← Action · 语法✓ bun transpiler (ts)
-  src/lang.go                        go           logic        1842 B  ← lang_of · 语法✓ heuristic:balanced
-  src/stats.rs                       rust         logic        1550 B  ← stats_of · 语法✓ heuristic:balanced
+  src/lang.go                        go           logic        1842 B  ← lang_of · 括号平衡✓（未做语法校验）
+  src/stats.rs                       rust         logic        1550 B  ← stats_of · 括号平衡✓（未做语法校验）
   src/agent.py                       python       full         3077 B  ← StatsAgent · 语法✓ python3 -m py_compile
   src/main.py                        python       full         1933 B  ← main · 语法✓ python3 -m py_compile
 
@@ -4122,10 +4122,11 @@ watch 为速度牺牲了交叉语法校验（emit 时 validate: false）；check
 
 **Q17：怎么确认生成代码语法真的合法？**
 
-emit 默认做交叉校验并在每行输出 `语法✓ 工具`；manifest.json 的
+emit 默认做交叉校验并在每行输出校验结论：经宿主工具链真实校验的标 `语法✓ 工具`，
+括号平衡启发式的标 `括号平衡✓（未做语法校验）`，静态格式标 `未校验`。manifest.json 的
 `syntax_check` / `syntax_tool` 字段可机读断言。python 用
 python3 -m py_compile，TS/JS 用 Bun.Transpiler，bash 用 bash -n，
-其余语言用括号平衡启发式（heuristic:balanced）。
+其余语言用括号平衡启发式（`syntax_tool` 记为 `heuristic:balanced`）。
 
 **Q18：检查器能代替类型系统吗？**
 

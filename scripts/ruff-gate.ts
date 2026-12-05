@@ -4,7 +4,7 @@
 // 「所有产物 ruff 检测均可通过」的可执行门禁（与 ORG v0.5.4 同源设计）：
 //   1. 把语料 emit 成 Python 工程（kernel-tour 全特性 + pattern-tour
 //      模式族 + backends-demo/agent 真实 harness 规格 + dsh）；
-//   2. 逐目录跑 ruff check（ruff 0.16 默认全规则集）；
+//   2. 逐目录跑 ruff check（显式钉住规则集：E4,E7,E9,F,I001,PLR0124）；
 //   3. 任何失败 → exit 1 + 逐条列出（生成器回归当场可见）。
 //
 // v0.2.65 起按工具链分车道：
@@ -31,7 +31,10 @@ import * as path from "node:path";
 const ROOT = path.resolve(import.meta.dir, "..");
 const TOOLCHAIN = path.join(ROOT, "toolchain");
 const DHV_TS = "dhv-ts/src/main.ts"; // 相对 toolchain（spawn cwd）
-const DHV_RUST = path.join(TOOLCHAIN, "dhv", "target", "release", "dhv");
+const DHV_RUST = path.join(TOOLCHAIN, "dhv", "target", "release", process.platform === "win32" ? "dhv.exe" : "dhv");
+
+/** 门禁规则集（显式钉住，见 gateOne 注释） */
+const RUFF_RULES = "E4,E7,E9,F,I001,PLR0124";
 
 /** 语料：全特性巡览 + 模式族 + 真实 harness 规格（三层覆盖面）。 */
 const CORPUS: Array<{ hsl: string; note: string }> = [
@@ -42,12 +45,19 @@ const CORPUS: Array<{ hsl: string; note: string }> = [
 ];
 
 function findRuff(): string {
+  // win32 上可执行文件是 ruff.exe（uv tool install ruff 的落点）—— 只查不带扩展名的
+  // ruff 在 Windows 上永远落空，装了 ruff 也报「找不到 ruff」。
+  const names = process.platform === 'win32' ? ['ruff.exe', 'ruff'] : ['ruff'];
   for (const c of process.env.PATH?.split(path.delimiter) ?? []) {
-    const p = path.join(c, "ruff");
-    if (fs.existsSync(p)) return p;
+    for (const name of names) {
+      const p = path.join(c, name);
+      if (fs.existsSync(p)) return p;
+    }
   }
-  const fallback = path.join(os.homedir(), ".local", "bin", "ruff");
-  if (fs.existsSync(fallback)) return fallback;
+  for (const name of names) {
+    const fallback = path.join(os.homedir(), ".local", "bin", name);
+    if (fs.existsSync(fallback)) return fallback;
+  }
   console.error("✗ 找不到 ruff。安装：uv tool install ruff（或 pip install ruff）");
   process.exit(2);
 }
@@ -132,8 +142,9 @@ function gateOne(lane: string, hsl: string, note: string, emitCmd: string[]): bo
     console.log(`  ⏭ [${lane}] ${hsl}（无 python 目标，跳过）`);
     return true;
   }
-  // ruff check（ruff 0.16 默认全规则集：E4/E7/E9/F/I001/PLR0124…）
-  const res = Bun.spawnSync([ruff, "check", "--output-format", "concise", dir], {
+  // ruff check（显式规则集：不同 ruff 版本的默认集不同 —— 0.16 是 E4/E7/E9/F，
+  // 0.17 起默认集大幅扩张到 FURB/BLE/RUF/TRY 等；钉住规则集才能跨版本可复现）
+  const res = Bun.spawnSync([ruff, "check", "--select", RUFF_RULES, "--output-format", "concise", dir], {
     cwd: TOOLCHAIN, stdout: "pipe", stderr: "pipe",
   });
   const outText = (res.stdout.toString() + res.stderr.toString()).trim();
@@ -167,4 +178,4 @@ if (failed > 0) {
   console.error(`\n✗ ruff gate 失败（${failed} 份语料·车道）—— python 生成器回归，见上`);
   process.exit(1);
 }
-console.log(`\n✓ ruff gate 全绿（${lanes} 份语料·车道 · ${ruffVersion} 默认全规则）`);
+console.log(`\n✓ ruff gate 全绿（${lanes} 份语料·车道 · ${ruffVersion} · 规则 ${RUFF_RULES}）`);

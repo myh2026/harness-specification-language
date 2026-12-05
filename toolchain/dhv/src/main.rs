@@ -164,6 +164,71 @@ fn cmd_emit(path: &Path, out: &Path) -> Result<(), String> {
         println!("✓ {} -> {}", f.lang, target.display());
     }
     println!("\n完成: {} 个文件（已注入 @dhv:source-map 围栏，逻辑层可自由修改并实时回写）", result.files.len());
+    write_manifest(out, &name, &result.files)?;
+    Ok(())
+}
+
+/// JSON 字符串转义（项目零依赖：手写，覆盖控制字符与引号/反斜杠）
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 写 manifest.json：与 dhv-ts 的 emit 产物同形（path / lang / items + 围栏协议）。
+/// Rust 版此前不产出 manifest —— CI 与下游脚本无法机读本工具链投射了什么。
+fn write_manifest(out: &Path, entry: &str, files: &[dhv::codegen::GeneratedFile]) -> Result<(), String> {
+    let mut sorted: Vec<&dhv::codegen::GeneratedFile> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut rows = Vec::with_capacity(sorted.len());
+    for f in &sorted {
+        let items: Vec<String> = f.items.iter().map(|i| json_str(i)).collect();
+        rows.push(format!(
+            "    {{ \"path\": {}, \"lang\": {}, \"bytes\": {}, \"items\": [{}], \"generated_kernel\": {} }}",
+            json_str(&f.path),
+            json_str(&f.lang),
+            f.content.len(),
+            items.join(", "),
+            f.is_generated_kernel
+        ));
+    }
+    let generated_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let manifest = format!(
+        concat!(
+            "{{\n",
+            "  \"dhv\": {},\n",
+            "  \"entry\": {},\n",
+            "  \"generated_at_epoch\": {},\n",
+            "  \"files\": [\n{}\n  ],\n",
+            "  \"protocol\": {{\n",
+            "    \"fence\": \"@dhv:source-map / @dhv:hsl-mirror / @dhv:end-source-map\",\n",
+            "    \"sync\": \"编辑围栏内 HSL 镜像 → dhv 反编译回写 .hsl → dhv emit 重新生成\"\n",
+            "  }}\n",
+            "}}\n"
+        ),
+        json_str(concat!("dhv ", env!("CARGO_PKG_VERSION"))),
+        json_str(entry),
+        generated_at,
+        rows.join(",\n")
+    );
+    let target = out.join("manifest.json");
+    fs::write(&target, manifest).map_err(|e| format!("写入 {} 失败: {e}", target.display()))?;
+    println!("✓ manifest -> {}", target.display());
     Ok(())
 }
 

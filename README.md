@@ -28,11 +28,16 @@
 
 - **编译期铁律，而不是运行时惊喜** —— S1–S8 严格性规则（零隐式转换、不可变优先、穷尽 match、未使用即错误……）
   在 `check` 阶段处决问题，这与把 bug 留到线上第 17 轮循环才爆炸是完全不同的工程体验；
-- **编排即拓扑** —— `graph` 里 `node` 是物理依赖、`edge` 是带守卫的消息通道，编译器做 G1–G6 拓扑校验
-  （无条件环、AgentLoop 穷尽性、边事件追踪），编排图不是画给人看的示意图，而是被验证过的程序结构；
+  **边界**：静态检查是字面量级规则 + 符号表 lint，两个引擎都**不做表达式类型推导** ——
+  `let n: i64 = "text"`、给 `i64` 形参传字符串都能通过 check（S1 只拦字面量条件，且仅 dhv 端）；
+- **编排即拓扑** —— `graph` 里 `node` 是物理依赖、`edge` 是带守卫的消息通道，编译器做 G1–G4、G8 拓扑校验
+  （无条件环、端点已声明、孤岛节点、重复边；G5 未实现，G6 是运行期边事件观测）。被校验的是拓扑声明
+  自身的形状；`loop` 体是普通命令式代码，`edge` 在执行时不传递控制流或数据，循环体与边的对应关系不在校验范围内；
 - **产出是工程，不是黑盒** —— `project {}` 把同一份逻辑投射到 38 个后端
   （32 编程语言 + 6 静态格式）的真实源文件，生成物带 `@dhv:source-map` 围栏、可 `sync` 回写，
-  人可以继续在生成代码上工作；
+  人可以继续在生成代码上工作。**能力分级**：函数体真实翻译（full）3 门 —— Python / TypeScript / JavaScript；
+  语句子集（logic）3 门 —— Rust / Go / C++；其余 26 门只产出类型契约（签名 + 抛「未翻译」的桩），
+  `bun dhv-ts/src/main.ts targets` 逐门列出；
 - **一源两引擎，结论互证** —— dhv（Rust 编译器）与 dhv-ts（参考解释器）对同一份语言规范做两套独立实现，
   一致性回归逐用例对拍两端的「通过/失败」结论，语言语义的模糊地带无处藏身。
 
@@ -166,7 +171,7 @@ flowchart TB
 |:---|:---|:---|
 | 定位 | 生产编译器 | 参考解释器 + 开发运行时 + 38 后端投射器 |
 | 执行方式 | 静态投射到 38 后端 | 逐 AST 解释执行 + emit 多目标生成 |
-| 类型检查 | 全量（S/P/G 规则 + 类型推导） | 结构级铁律（S1/S2/S4/S6/S7/S8 + G/P/N 子集） |
+| 类型检查 | 字面量级规则 + 符号表 lint（S/P/G 规则；无表达式类型推导） | 结构级铁律（S2/S4/S6/S7/S8 + G/P/N 子集；S1 仅运行期；无表达式类型推导） |
 | `native` 块 | 按目标语言生成胶水 | **运行期真实执行**（TypeScript 进程内 / Python 子进程） |
 | 标准库 | std 方法面 | 10 模块（core/collections/text/math/io/json/time/random/env/iter） |
 | 双向工程 | watch（源文件） | sync 围栏回写 + watch（`@dhv:hsl-mirror` 三标记协议） |
@@ -277,7 +282,10 @@ project {
 测试节奏双车道，均失败自动开 Issue 跟踪、恢复全绿自动关闭，均可手动触发（Actions → 对应工作流 → Run workflow）：
 
 - **[Quarter Tests](.github/workflows/quarter-tests.yml)（每 15 分钟快车道）**：实装工具链（cargo build --release + dhv 二进制冒烟）→ 4 个项目（nova 静态检查 / dsh 剧本端到端 / sentry 三关回归：check + scripted 分诊 + 预算耗尽失败路径 / backends-demo 投射）→ 38 后端全测（[tests/verify_backends.ts](toolchain/tests/verify_backends.ts)：全文件语法校验 + 零告警 + 注册表 38 后端 ↔ 产物语言集合双向全覆盖 + 静态 json 内容级真解析）；
-- **[Scheduled Tests](.github/workflows/scheduled-tests.yml)（每日 UTC 20:30 / 北京 04:30 全量深水区）**：dhv-ts 全量套件（194 用例，含 v0.2.64/v0.2.65 python 产物 ruff 门禁 · 双工具链车道）+ 示例回归 + IDE 校验 + cargo test + 双编译器一致性。
+- **[Scheduled Tests](.github/workflows/scheduled-tests.yml)（每日 UTC 20:30 / 北京 04:30 全量深水区）**：dhv-ts 全量套件（用例数随套件演进，以 `run-all.ts` 末尾汇总为准；含 python 产物 ruff 门禁 · 双工具链车道）+ 示例回归 + IDE 校验 + cargo test + 双编译器一致性。
+
+> 定时工作流的失败跟踪：两个工作流各用独立标签（`quarter-tests-failure` / `scheduled-test-failure`），
+> 恢复全绿只关闭自己开的跟踪 Issue（此前共用标签，每日全绿的 Scheduled Tests 会把 Quarter Tests 的 Issue 关掉）。
 
 ## 📦 版本化发布（含 CD 自动发布链）
 

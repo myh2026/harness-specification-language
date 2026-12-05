@@ -239,6 +239,13 @@ function collectCallableRefs(
         if (nxt && nxt.t === 'delim' && nxt.open === '(' && programCallables.has(cur.tok.text)) {
           fnRefs.add(cur.tok.text);
         }
+        // 宏参数里的裸值引用（常量）：`println!("{}", RATIO * 2)` 的 RATIO 不是 `f(` 调用
+        // 形态，此前漏收 —— 投射到其他文件的常量不接线 import，生成物运行期 NameError。
+        // 口径与 walkExpr 的 path 分支一致（单段名命中程序级 fn/const 即收）；`T::V` 由下方处理。
+        const prev = toks[i - 1];
+        const followedByScope = nxt && nxt.t === 'tok' && nxt.tok.text === '::';
+        const precededByScope = prev && prev.t === 'tok' && prev.tok.text === '::';
+        if (programCallables.has(cur.tok.text) && !followedByScope && !precededByScope) fnRefs.add(cur.tok.text);
         const sep = toks[i + 1];
         const varr = toks[i + 2];
         if (sep && sep.t === 'tok' && sep.tok.text === '::' && varr && varr.t === 'tok' && varr.tok.kind === 'ident') {
@@ -658,6 +665,8 @@ export interface EmitReport {
   entry: string;
   files: EmittedFile[];
   warnings: string[];
+  /** 非告警提示（不影响退出码）：如 impl 块未投射到某后端 */
+  notices: string[];
 }
 
 /** 从生成文本中提取实际回退 contract 的块名（各语言未实现标记均含 "dhv: <name> 未翻译"） */
@@ -692,6 +701,7 @@ export async function emitProgram(
   opts: { scale?: string; validate?: boolean } = {},
 ): Promise<EmitReport> {
   const warnings: string[] = [];
+  const notices: string[] = [];
   const interp = new Interp({ hostApi: null, stdout: () => {}, stderr: () => {} });
   for (const f of program.order) interp.addModule(f, program.files.get(f)!);
   await interp.linkProgram();
@@ -715,24 +725,54 @@ export async function emitProgram(
   const byPath = new Map<string, Agg>();
   const entryDir = path.dirname(program.entry);
 
-  const resolveTarget = (name: string, fromAst: A.File): { item: A.Item; module: string } | null => {
+  // 同模块内该类型的固有 impl（非 trait impl）。struct 与 `impl T` 同名 `T` —— 按名查找只能
+  // 命中其一（此前 find 永远命中 struct，impl 选不中，方法静默丢失），故随类型一起带出。
+  const inherentImplsOf = (ast: A.File, typeName: string, exclude: A.Item): A.Item[] =>
+    ast.items.filter((it) => it !== exclude && it.kind === 'impl' && !it.traitSegs?.length && it.typeName === typeName);
+
+  const resolveTarget = (name: string, fromAst: A.File): { item: A.Item; module: string; impls: A.Item[] } | null => {
     // 本文件
     const local = fromAst.items.find((it) =>
       (it.kind === 'fn' ? it.fn.name
         : it.kind === 'graph' ? it.graph.name
         : it.kind === 'impl' ? it.typeName
         : (it as { name?: string }).name) === name);
-    if (local) return { item: local, module: fromAst.file };
+    if (local) return { item: local, module: fromAst.file, impls: inherentImplsOf(fromAst, name, local) };
     // import 链跨模块（P3 允许经 import 投射）
     for (const [mf, mAst] of program.files) {
       if (mf === fromAst.file) continue;
       const found = mAst.items.find((it) =>
         ((it.kind === 'fn' || it.kind === 'graph' || it.kind === 'blockres' || it.kind === 'struct' || it.kind === 'enum' || it.kind === 'trait' || it.kind === 'impl' || it.kind === 'const' || it.kind === 'typealias')
-          && (it.kind === 'fn' ? it.fn.name : it.kind === 'graph' ? it.graph.name : it.kind === 'impl' ? it.typeName : (it as { name: string }).name) === name
-          && it.exported));
-      if (found) return { item: found, module: mf };
+          && (it.kind === 'fn' ? it.fn.name : it.kind === 'graph' ? it.graph.name : it.kind === 'impl' ? it.typeName : (it as { name: string }).name) === name)
+          && it.exported);
+      if (found) return { item: found, module: mf, impls: inherentImplsOf(mAst, name, found) };
     }
     return null;
+  };
+
+  // 用户自定义方法面（全程序 impl）：类型 → { 实例方法 / 关联函数 }。body 翻译器据此按接收者
+  // 类型把 `x.m()` 直通、`T::f()` 译为 python `T.f()`。
+  const userImpls = new Map<string, { instance: Set<string>; statics: Set<string> }>();
+  for (const [, ast] of program.files) {
+    for (const item of ast.items) {
+      if (item.kind !== 'impl') continue;
+      const face = userImpls.get(item.typeName) ?? { instance: new Set<string>(), statics: new Set<string>() };
+      for (const m of item.methods) (m.params.some((x) => x.self) ? face.instance : face.statics).add(m.name);
+      userImpls.set(item.typeName, face);
+    }
+  }
+
+  /** 固有 impl 随 struct 投射：projectsImpl 后端带出；其余 full/logic 后端如实提示（不再静默丢弃） */
+  const attachImpls = (items: ProjectedItem[], resolved: { item: A.Item; module: string; impls: A.Item[] }, langId: string): void => {
+    if (resolved.item.kind !== 'struct') return;
+    const langSpec = getLang(langId);
+    for (const impl of resolved.impls) {
+      if (langSpec?.projectsImpl) {
+        items.push({ item: impl, module: resolved.module, kind: 'impl', name: resolved.item.name });
+      } else if ((langSpec?.body === 'full' || langSpec?.body === 'logic') && impl.methods.length > 0) {
+        notices.push(`impl ${resolved.item.name}（${impl.methods.map((m) => m.name).join(' / ')}）未投射到 ${langId} —— 该后端暂不翻译用户自定义方法`);
+      }
+    }
   };
 
   for (const f of program.order) {
@@ -757,6 +797,7 @@ export async function emitProgram(
         continue;
       }
       agg.items.push({ item: resolved.item, module: resolved.module, kind: resolved.item.kind, name });
+      attachImpls(agg.items, resolved, langId);
       byPath.set(p.path, agg);
     }
   }
@@ -807,7 +848,9 @@ export async function emitProgram(
             warnings.push(`P-2：物理文件 ${outPath} 被 rules 展开重复占据（项 ${name}）`);
             continue;
           }
-          byPath.set(outPath, { lang: rule.lang, items: [{ item: it, module: ast.file, kind: it.kind, name }], span: rule.span });
+          const ruleItems: ProjectedItem[] = [{ item: it, module: ast.file, kind: it.kind, name }];
+          attachImpls(ruleItems, { item: it, module: ast.file, impls: inherentImplsOf(ast, name, it) }, rule.lang);
+          byPath.set(outPath, { lang: rule.lang, items: ruleItems, span: rule.span });
         }
       }
     }
@@ -930,6 +973,7 @@ export async function emitProgram(
         goHelpersState,
         // v0.2.54 L-9c：BodyEmitter 字面量精度告警通道（→ manifest warnings）
         warn: (m: string) => { warnings.push(`${relPath}：${m}`); },
+        userImpls,
       };
       // ---- 跨文件依赖接线：类型（v0.2.4）+ 函数/常量/枚举变体（v0.2.51）----
       const fnDepHeader = importHeaderForFnDeps(
@@ -953,7 +997,7 @@ export async function emitProgram(
       path: relPath,
       lang: agg.lang,
       bytes: Buffer.byteLength(text, 'utf-8'),
-      items: agg.items.map((i) => i.name),
+      items: agg.items.map((i) => (i.kind === 'impl' ? `${i.name} (impl)` : i.name)),
       tier: langTier,
       // 诚实边界：full/logic 文件内逐块回退检测（标记形如 "dhv: <name> 未翻译"）
       ...(langTier === 'full' || langTier === 'logic'
@@ -992,6 +1036,7 @@ export async function emitProgram(
       syntax_detail: f.validation.detail,
     })),
     warnings,
+    ...(notices.length > 0 ? { notices } : {}),
     protocol: {
       fence: '@dhv:source-map / @dhv:hsl-mirror / @dhv:end-source-map',
       sync: '编辑围栏内 HSL 镜像 → dhv sync <file> 回写 .hsl → dhv emit 重新生成',
@@ -1009,5 +1054,5 @@ export async function emitProgram(
   fs.mkdirSync(path.resolve(outDir), { recursive: true });
   fs.writeFileSync(path.resolve(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
 
-  return { outDir, scale, entry: program.entry, files, warnings };
+  return { outDir, scale, entry: program.entry, files, warnings, notices };
 }

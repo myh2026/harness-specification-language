@@ -34,7 +34,8 @@ import { parseFileSource } from '../dhv-ts/src/parser';
 import type * as A from '../dhv-ts/src/ast';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const DHV = path.join(ROOT, 'dhv/target/release/dhv');
+// win32 上 cargo 产物是 dhv.exe —— 不带扩展名时 existsSync 为假，被误判成「dhv 未构建」
+const DHV = path.join(ROOT, 'dhv/target/release', process.platform === 'win32' ? 'dhv.exe' : 'dhv');
 const VALDIR = path.join(ROOT, 'dhv/tests/fixtures/values');
 
 // ---- 工具：float IEEE754 位模式 / string 统一转义 repr（与 dhv escape_for_dump 同规则） ----

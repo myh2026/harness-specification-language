@@ -42,6 +42,10 @@ export interface LangSpec {
   validateWith?: 'python3' | 'bun-ts' | 'bun-js' | 'bash-n';
   /** native 块可否在 dhv-ts 运行期直接执行 */
   nativeRuntime?: boolean;
+  /** 用户类型的固有 impl 是否随类型一起投射。目前仅 python（方法并入类体，行为经实跑验证）；
+   *  rust 的 impl 生成已修正但未开启 —— logic 级无类型推导，`len()`（usize）与 i64 返回类型的
+   *  缝隙会让原本可编译的产物在 rustc 下报 E0308。未置位的后端 emit 时如实提示未投射的 impl */
+  projectsImpl?: boolean;
   note?: string;
 }
 
@@ -53,7 +57,7 @@ export const LANGS: LangSpec[] = [
   // ===== Tier 1 · Harness 核心（10）=====
   {
     id: 'python', name: 'Python', tier: 1, tierName: 'Harness 核心', ext: '.py',
-    lineComment: '#', blockComment: ['"""', '"""'], body: 'full', nativeRuntime: true,
+    lineComment: '#', blockComment: ['"""', '"""'], body: 'full', nativeRuntime: true, projectsImpl: true,
     validateWith: 'python3',
     types: T({ String: 'str', char: 'str', bool: 'bool', i8: 'int', i16: 'int', i32: 'int', i64: 'int', i128: 'int', u8: 'int', u16: 'int', u32: 'int', u64: 'int', u128: 'int', usize: 'int', isize: 'int', f32: 'float', f64: 'float', Vec: 'list[%T]', HashMap: 'dict[%K, %V]', HashSet: 'set[%T]', Option: '%T | None', Result: '%T', Box: '%T', unit: 'None' }),
   },

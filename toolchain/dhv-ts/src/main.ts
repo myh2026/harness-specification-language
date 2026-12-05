@@ -21,7 +21,7 @@ import { checkProgram, formatDiags } from './checker';
 import { isEnum, display, debug } from './values';
 import * as A from './ast';
 import { listLangs, LANGS, STATIC_LANGS } from './backends/registry';
-import { emitProgram } from './backends/emit';
+import { emitProgram, type EmittedFile } from './backends/emit';
 import { syncFile } from './backends/sync';
 import { VERSION } from './version';
 
@@ -164,6 +164,17 @@ async function cmdCheck(args: CliArgs): Promise<number> {
   }
 }
 
+/**
+ * 校验结果标签：经宿主工具链真实校验 → 语法✓；括号平衡启发式 / 原样搬运（embedded）
+ * 如实标注，不冒充「语法✓」（此前 214 个产物全标语法✓，其中 183 个只查了括号配对）。
+ */
+function validationLabel(v: EmittedFile['validation']): { text: string; kind: 'tool' | 'heuristic' | 'none' | 'fail' } {
+  if (!v.ok) return { text: ` · 语法✗ ${v.tool}${v.detail ? '：' + v.detail.slice(0, 120) : ''}`, kind: 'fail' };
+  if (v.tool === 'heuristic:balanced') return { text: ' · 括号平衡✓（未做语法校验）', kind: 'heuristic' };
+  if (v.tool === 'embedded' || v.tool === 'none') return { text: ' · 未校验', kind: 'none' };
+  return { text: ` · 语法✓ ${v.tool}`, kind: 'tool' };
+}
+
 async function cmdEmit(args: CliArgs): Promise<number> {
   if (!args.entry || !args.out) { usage(); return 2; }
   const t0 = Date.now();
@@ -175,16 +186,22 @@ async function cmdEmit(args: CliArgs): Promise<number> {
   const entryScale = program.files.get(program.entry)?.scale?.mode;
   const scale = report.scale;
   console.log(`\n投射模式：scale = ${scale}${entryScale ? '' : '（未声明，默认）'} · 入口 ${path.basename(program.entry)}`);
+  const tally = { tool: 0, heuristic: 0, none: 0, fail: 0 };
   for (const f of report.files) {
-    const check = f.validation.ok
-      ? (f.validation.tool === 'none' ? '' : ` · 语法✓ ${f.validation.tool}`)
-      : ` · 语法✗ ${f.validation.tool}${f.validation.detail ? '：' + f.validation.detail.slice(0, 120) : ''}`;
+    const v = validationLabel(f.validation);
+    tally[v.kind]++;
     const fb = f.contract_fallbacks ? `（${f.contract_fallbacks.join(', ')} 回退 contract）` : '';
-    console.log(`  ${f.path.padEnd(34)} ${f.lang.padEnd(12)} ${f.tier.padEnd(9)} ${String(f.bytes).padStart(7)} B  ← ${f.items.join(', ')}${fb}${check}`);
+    console.log(`  ${f.path.padEnd(34)} ${f.lang.padEnd(12)} ${f.tier.padEnd(9)} ${String(f.bytes).padStart(7)} B  ← ${f.items.join(', ')}${fb}${v.text}`);
   }
   for (const w of report.warnings) console.log(`  ⚠ ${w}`);
-  const passCount = report.files.filter((f) => f.validation.ok).length;
-  console.log(`\n✓ emit 完成：${report.files.length} 个文件（${passCount} 个通过语法校验）+ manifest.json → ${args.out}（${Date.now() - t0} ms）`);
+  // 非告警提示（如未投射到该后端的 impl 块）：如实可见，不计入退出码
+  for (const n of report.notices) console.log(`  ℹ ${n}`);
+  const parts = [`${tally.tool} 个通过语法校验`];
+  if (tally.heuristic > 0) parts.push(`${tally.heuristic} 个仅括号平衡检查`);
+  if (tally.none > 0) parts.push(`${tally.none} 个未校验`);
+  if (tally.fail > 0) parts.push(`${tally.fail} 个语法失败`);
+  const mark = report.files.some((f) => !f.validation.ok) || report.warnings.length > 0 ? '✗' : '✓';
+  console.log(`\n${mark} emit 完成：${report.files.length} 个文件（${parts.join(' · ')}）+ manifest.json → ${args.out}（${Date.now() - t0} ms）`);
   if (report.warnings.length > 0) return 1;
   return report.files.some((f) => !f.validation.ok) ? 1 : 0;
 }
@@ -203,7 +220,7 @@ async function cmdTargets(): Promise<number> {
     console.log(`  ${label} · ${desc}`);
     for (const l of langs) {
       const cap = l.body === 'full' ? 'full 活体翻译' : l.body === 'logic' ? 'logic 语句子集' : l.body === 'raw' ? '原文+插值' : 'contract 类型契约';
-      const extra = [l.nativeRuntime ? 'native 可执行' : '', l.validateWith ? `语法校验:${l.validateWith}` : ''].filter(Boolean).join(' · ');
+      const extra = [l.nativeRuntime ? 'native 可执行' : '', l.validateWith ? `语法校验:${l.validateWith}` : '', l.projectsImpl ? 'impl 方法可投射' : ''].filter(Boolean).join(' · ');
       console.log(`    ${l.id.padEnd(13)} ${l.name.padEnd(13)} ${l.ext.padEnd(5)} ${cap.padEnd(14)}${extra ? '  ' + extra : ''}${l.note ? '  — ' + l.note : ''}`);
     }
     console.log('');

@@ -5,7 +5,7 @@
 //   $host.config    运行配置（CLI 参数 + 默认值）
 //   $host.llm       大模型网关（z-ai-web-dev-sdk；仅在解释器后端进程内使用）
 //   $host.fs        工作区文件系统（路径监狱：所有操作限制在 workspace 内）
-//   $host.shell     命令执行（首词白名单 + 超时 + 输出上限）
+//   $host.shell     命令执行（首词白名单 + 单命令守卫 + 超时 + 输出上限）
 //   $host.json      JSON 桥（parse/stringify/fields —— fields 把顶层字段字符串化，
 //                   以 HashMap<String,String> 形态进入 HSL，保持 BNF 类型纪律）
 //   $host.artifacts 运行产物写出（不受工作区监狱限制，写入 --out 目录）
@@ -26,6 +26,52 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
+
+/**
+ * 单命令守卫：白名单放行的是「一条命令」，命令串里不得再引入第二条命令或命令替换。
+ * 扫描引号外的控制符：; | & 换行 ` $( <( >( —— `echo a; cmd`、`a && b`、`a | b`、
+ * `$(...)` 均命中。例外：fd 复制重定向 `2>&1`（数字>&数字）不引入新命令。
+ * 此前只看首词，`echo a; <任意命令>` 整条交给 bash -c，第二条命令照常执行。
+ * 注意这仍是护栏而非安全边界：白名单内程序自身的任意代码能力（node -e 等）、
+ * 文件重定向、cwd 选项都不在本守卫范围内。
+ */
+export function findShellControlOperator(cmd: string): string | null {
+  let quote: string | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i]!;
+    if (quote) {
+      // 单引号内反斜杠是字面量；只有双引号内才构成转义
+      if (c === '\\' && quote === '"') {
+        i++;
+        continue;
+      }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    if (c === '\n') return '\\n';
+    if (c === '\r') return '\\r';
+    if (c === ';' || c === '|' || c === '`') return c;
+    if (c === '&') {
+      const next = cmd[i + 1] ?? '';
+      // fd 复制重定向 `<fd>>&<fd|->`（2>&1 / 1>&2 / 2>&-）：不引入新命令，放行。
+      // 判定看 `&` 前一位的 `>`、再前一位的数字。
+      const fdDup = cmd[i - 1] === '>' && /\d/.test(cmd[i - 2] ?? '') && (/\d/.test(next) || next === '-');
+      if (fdDup) continue;
+      return next === '&' ? '&&' : '&';
+    }
+    if (c === '$' && cmd[i + 1] === '(') return '$(';
+    if ((c === '<' || c === '>') && cmd[i + 1] === '(') return `${c}(`;
+  }
+  return null;
+}
 
 export interface HostOptions {
   workspace: string;
@@ -467,6 +513,12 @@ export class Host {
     if (!this.opts.allow.includes(first)) {
       this.emit('capability_denied', { command: cmd, reason: `首词 "${first}" 不在白名单 [${this.opts.allow.join(', ')}]` });
       return { ok: false, code: 126, stdout: '', stderr: `命令被安全策略拒绝："${first}" 不在白名单` };
+    }
+    const control = findShellControlOperator(cmd);
+    if (control) {
+      const reason = `命令含 shell 控制符 "${control}" —— 白名单只放行单条命令（; | & 换行 命令替换均拒绝）`;
+      this.emit('capability_denied', { command: cmd, reason });
+      return { ok: false, code: 126, stdout: '', stderr: `命令被安全策略拒绝：${reason}` };
     }
     const cwd = o?.cwd ? path.resolve(this.opts.workspace, o.cwd) : path.resolve(this.opts.workspace);
     try {

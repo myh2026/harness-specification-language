@@ -37,6 +37,8 @@ pub struct GeneratedFile {
     pub content: String,
     /// 是否为不可手改的内核/胶水代码
     pub is_generated_kernel: bool,
+    /// 本文件承载的 HSL 逻辑项名（manifest.json 用）
+    pub items: Vec<String>,
 }
 
 /// 编译尺度（影响 graph 的架构形态）
@@ -66,6 +68,16 @@ pub trait CodegenBackend {
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let _ = (ctx, item);
         Err(format!("backend `{}` 尚未实现逻辑项转译（P3-P7 路线图）", self.lang()))
+    }
+    /// 投射前的文件上下文（目标路径 + 程序级函数/常量所在文件 + 带数据枚举名）。
+    /// 需要「文件级」信息的后端覆写（Java：顶层 fn/const 要包进与文件同名的持有类，
+    /// 跨文件调用要限定持有类名 —— 默认包无法 static import）。
+    fn set_file_context(
+        &self,
+        _target_path: &str,
+        _homes: &BTreeMap<String, String>,
+        _data_enums: &std::collections::BTreeSet<String>,
+    ) {
     }
     /// 转译静态资源块（默认：原文 + 插值求值）
     fn emit_static_resource(
@@ -160,10 +172,53 @@ pub struct CodegenContext {
     pub backends: BTreeMap<String, Box<dyn CodegenBackend>>,
     /// 顶层 const 表（名称 → 字面量值）—— N5 编译期插值求值
     pub consts: BTreeMap<String, String>,
+    /// FileId → (路径, 源码)：0 = 根文件，1.. = 依赖模块（linker 同序）。
+    /// 用于把项的真实 span 还原成围栏的「文件:行」与 HSL 源镜像。
+    pub file_sources: Vec<(String, String)>,
 }
 
 impl CodegenContext {
-    pub fn new(source_file: impl Into<String>, scale: Scale, ast: &SourceFile) -> Self {
+    /// 项在围栏里的源位置：真实模块文件 + 真实行号（此前恒为入口文件第 1 行）
+    pub fn source_ref_of(&self, item: &Item, block: &str) -> SourceRef {
+        let span = item.span();
+        let idx = span.file as usize;
+        let (path, src) = match self.file_sources.get(idx) {
+            Some((p, s)) => (p.clone(), s.as_str()),
+            None => (self.source_file.clone(), ""),
+        };
+        let line = if src.is_empty() { 1 } else { crate::diagnostics::line_col_of(src, span.start).0 };
+        SourceRef::new(self.display_path(&path), line, block)
+    }
+
+    /// 项自身的 HSL 源文本（span 覆盖范围；取不到则空）—— 围栏内的源镜像
+    pub fn source_text_of(&self, item: &Item) -> Option<String> {
+        let span = item.span();
+        let (_, src) = self.file_sources.get(span.file as usize)?;
+        let text = src.get(span.start..span.end.min(src.len()))?;
+        Some(text.trim_matches('\n').to_string())
+    }
+
+    /// 围栏里展示的文件名：相对入口文件所在目录（同目录即裸文件名），否则原样
+    fn display_path(&self, path: &str) -> String {
+        let entry_abs = std::fs::canonicalize(&self.source_file).ok();
+        let dir = entry_abs.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+        if let Some(dir) = dir {
+            if let Ok(rel) = std::path::Path::new(path).strip_prefix(&dir) {
+                return rel.to_string_lossy().replace('\\', "/");
+            }
+        }
+        std::path::Path::new(path)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string())
+    }
+
+    pub fn new(
+        source_file: impl Into<String>,
+        scale: Scale,
+        ast: &SourceFile,
+        file_sources: Vec<(String, String)>,
+    ) -> Self {
         let mut backends: BTreeMap<String, Box<dyn CodegenBackend>> = BTreeMap::new();
         backends.insert("csharp".into(), Box::new(csharp_backend::CSharpBackend));
         backends.insert("java".into(), Box::new(java_backend::JavaBackend));
@@ -194,6 +249,7 @@ impl CodegenContext {
             scale,
             backends,
             consts: BTreeMap::new(),
+            file_sources,
         };
         ctx.collect_consts(ast);
         ctx
@@ -298,6 +354,32 @@ impl CodegenContext {
             }
         }
 
+        // 文件级上下文（Java）：程序级函数/常量名 → 所在文件的类名（文件 stem）；
+        // 带数据的枚举（sealed interface + record 形态）—— 供变体构造/模式按类型处理。
+        let mut java_homes: BTreeMap<String, String> = BTreeMap::new();
+        for p in &all_projections {
+            if p.lang.name == "java" {
+                let stem = std::path::Path::new(&p.path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                java_homes.insert(p.target.last().name.clone(), stem);
+            }
+        }
+        let mut data_enums: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for top in &file.items {
+            let TopLevel::Item(item) = top else { continue };
+            let eff = match item {
+                Item::Export(e) => &e.item,
+                other => other,
+            };
+            if let Item::Enum(e) = eff {
+                if e.variants.iter().any(|v| !matches!(v.fields, StructKind::Unit)) {
+                    data_enums.insert(e.name.name.clone());
+                }
+            }
+        }
+
         for proj in &all_projections {
             let target_name = proj.target.last().name.clone();
             // 找到目标项
@@ -324,22 +406,26 @@ impl CodegenContext {
                 Item::Export(exported) => &exported.item,
                 other => other,
             };
+            backend.set_file_context(&proj.path, &java_homes, &data_enums);
             let result = match eff_item {
                 Item::StaticResource(res) => backend.emit_static_resource(self, res),
                 _ => backend.emit_item(self, eff_item),
             };
             match result {
                 Ok(content) => {
-                    let wrapped = crate::sourcemap::wrap_editable(
-                        &SourceRef::new(&self.source_file, 1, target_name.clone()),
+                    // 围栏位置与镜像按项的真实 span 生成（此前恒为入口文件第 1 行、无镜像）
+                    let wrapped = crate::sourcemap::wrap_with_mirror(
+                        &self.source_ref_of(eff_item, &target_name),
                         &content,
                         &proj.lang.name,
+                        self.source_text_of(eff_item).as_deref(),
                     );
                     outputs.push(GeneratedFile {
                         path: proj.path.clone(),
                         lang: proj.lang.name.clone(),
                         content: wrapped,
                         is_generated_kernel: false,
+                        items: vec![target_name.clone()],
                     });
                 }
                 Err(e) => errors.push(e),

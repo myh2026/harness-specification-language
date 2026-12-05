@@ -35,6 +35,9 @@ export interface EmitCtx {
   goHelpersState?: { done: boolean };
   /** v0.2.54 L-9c：emit 期跨后端漂移告警通道 */
   warn?: (msg: string) => void;
+  /** 用户自定义方法面：类型名 → { 实例方法（带 self）/ 关联函数（无 self） }。body 翻译器据此
+   *  按接收者类型把 `.m()` 直通（与内建同名的 get/len 不再被内建表截胡），`T::f()` → python `T.f()` */
+  userImpls?: Map<string, { instance: Set<string>; statics: Set<string> }>;
 }
 
 export interface P {
@@ -188,7 +191,9 @@ function fnHeader(p: P, fn: A.FnDef, opts: { isMethod?: boolean; selfType?: stri
     : '';
   const name = fn.name;
   const params = p.params(fn, true);
-  const selfP = opts.isMethod ? methodSelfParam(p, opts.selfType ?? 'Self') + (params ? ', ' : '') : '';
+  const selfP = opts.isMethod
+    ? (L === 'rust' ? rustSelfParam(fn) : methodSelfParam(p, opts.selfType ?? 'Self')) + (params ? ', ' : '')
+    : '';
   const retTy = fn.ret ? p.ty(fn.ret) : '';
   const unit = p.lang.types.unit ?? 'void';
   switch (L) {
@@ -231,6 +236,16 @@ function goRet(retTy: string): string {
   // Go 的 Result 映射 (T, error) → 多返回值签名
   if (retTy.startsWith('(')) return retTy.replace(/^\(|\)$/g, '');
   return retTy;
+}
+
+/** rust 方法接收者：按 HSL 的 self 形参形态还原（`mut self` 才允许 `self.x = ..` 赋值） */
+function rustSelfParam(fn: A.FnDef): string {
+  switch (fn.params.find((x) => x.self)?.self) {
+    case 'mutvalue': return 'mut self';
+    case 'ref': return '&self';
+    case 'refmut': return '&mut self';
+    default: return 'self';
+  }
 }
 
 function methodSelfParam(p: P, selfType: string): string {
@@ -628,10 +643,15 @@ function fnArity(item: A.Item): number {
 function emitItem(p: P, pi: ProjectedItem, fileItems: ProjectedItem[]): string[] {
   const { item } = pi;
   switch (item.kind) {
-    case 'struct': return structDecl(p, item, pi);
+    case 'struct': return structDecl(p, item, pi, fileItems);
     case 'enum': return enumDecl(p, item, pi);
     case 'trait': return traitDecl(p, item, pi);
-    case 'impl': return implDecl(p, item, pi, fileItems);
+    case 'impl': {
+      // python：固有 impl 的方法已并入同文件 struct 的类体（见 structDecl），不再另出自由函数
+      if (p.lang.id === 'python' && !item.traitSegs?.length
+        && fileItems.some((f) => f.item.kind === 'struct' && f.item.name === item.typeName)) return [];
+      return implDecl(p, item, pi, fileItems);
+    }
     case 'fn': return fnDecl(p, item.fn, pi, false);
     case 'const': return constDecl(p, item, pi);
     case 'typealias': return typealiasDecl(p, item, pi);
@@ -642,7 +662,7 @@ function emitItem(p: P, pi: ProjectedItem, fileItems: ProjectedItem[]): string[]
 
 // ===== struct =====
 
-function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem): string[] {
+function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fileItems: ProjectedItem[]): string[] {
   const out: string[] = [];
   const name = d.name;
   const fields = d.fields;
@@ -659,6 +679,18 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem): st
         out.push('    def __str__(self):');
         const parts = fields.map((f) => `${f.name}: {_dhv_str(self.${f.name})}`).join(', ');
         out.push(`        return f"${name} {{ ${parts} }}"`);
+      }
+      // impl 方法并入类体：emit 按类型名把固有 impl 随 struct 一起投出 —— 此前按名查找只命中
+      // struct，impl 选不中，方法静默丢失。无 self 的 fn 是关联函数 → @staticmethod；
+      // 调用点约定见 body.ts（`x.m()` 直通 / `T::f()` → `T.f()`）。镜像取整个 impl 块（回写单元）。
+      for (const fi of fileItems) {
+        const impl = fi.item;
+        if (impl.kind !== 'impl' || impl.typeName !== name || impl.traitSegs?.length) continue;
+        for (const m of impl.methods) {
+          const isStatic = !m.params.some((x) => x.self);
+          if (isStatic) out.push('    @staticmethod');
+          out.push(...fnDecl(p, m, fi, !isStatic, name).map((l) => (l.length ? `    ${l}` : l)));
+        }
       }
       break;
     }
@@ -1425,7 +1457,10 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     case 'rust': {
       out.push(`impl${traitNote ? ' ' + d.traitSegs!.join('::') + ' for ' : ' '}${typeName} {`);
       for (const m of d.methods) {
-        out.push(...fnDecl(p, m, pi, true, typeName).map((l) => '    ' + l));
+        // 无 self 的 fn 是关联函数（不加接收者参数）；impl 内成员一律 pub（跨模块 `crate::..`
+        // 路径要可见）。此前恒按方法处理：关联函数被加上 `self: &T`，rustc 必拒。
+        const hasSelf = m.params.some((x) => x.self);
+        out.push(...fnDecl(p, m, pi, hasSelf, typeName).map((l) => `    ${l.replace(/^(async )?fn /, '$1pub fn ')}`));
       }
       out.push('}');
       break;
@@ -1551,6 +1586,7 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
         enums: p.ctx.enums,
         strLit: p.strLit,
         warn: p.ctx.warn,
+        userImpls: p.ctx.userImpls,
       }, p.ind);
     } catch (err) {
       if (!(err instanceof TranspileError)) throw err;
@@ -1559,7 +1595,8 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
     }
   }
 
-  const fenceName = isMethod && selfType ? `${selfType}_${fn.name}` : fn.name;
+  // 围栏块名：方法（含并入类体的关联函数）带类型名前缀，避免不同类型的同名方法在 sync 回写时撞名
+  const fenceName = selfType ? `${selfType}_${fn.name}` : fn.name;
 
   // v0.2.55 L-15 修复：活体翻译可执行后端（python/typescript/javascript）此前投射
   // `fn main` 只生成函数定义、无入口调用 —— 生成物运行「成功」（exit 0）但零输出零
@@ -1864,7 +1901,7 @@ function goZero(ty: string): string {
 function tryBody(p: P, fn: A.FnDef, pi: ProjectedItem, selfType: string): string[] {
   if ((p.lang.body === 'full' || p.lang.body === 'logic') && fn.body) {
     try {
-      const lines = transpileBody(fn, p.lang, { ty: p.ty, enums: p.ctx.enums, strLit: p.strLit, warn: p.ctx.warn }, p.ind);
+      const lines = transpileBody(fn, p.lang, { ty: p.ty, enums: p.ctx.enums, strLit: p.strLit, warn: p.ctx.warn, userImpls: p.ctx.userImpls }, p.ind);
       return p.fence(pi.item, `${selfType}_${fn.name}`, lines, p.ind);
     } catch {
       /* fallthrough */
