@@ -3002,7 +3002,25 @@ impl TypeChecker {
                     self.walk_expr(hi);
                 }
             }
-            ExprKind::Try(inner) | ExprKind::Await(inner) => self.walk_expr(inner),
+            // v0.2.73 S5：`?` 作用于字面量（必然不是 Result/Option）→ check 期报错。
+            // 此前两端都留到运行期（`let x = 42?;` 能过 check）。
+            ExprKind::Try(inner) => {
+                if let ExprKind::Literal(lit) = &inner.kind {
+                    self.diags.push(
+                        Diagnostic::error(
+                            DiagCode::Strictness("S5"),
+                            format!(
+                                "\"?\" 只能用于 Result/Option（S5），得到字面量 `{}`",
+                                lit.raw
+                            ),
+                            inner.span,
+                        )
+                        .note("`?` 是错误传播：操作数必须是可失败的 Result/Option；字面量永远成功"),
+                    );
+                }
+                self.walk_expr(inner);
+            }
+            ExprKind::Await(inner) => self.walk_expr(inner),
             ExprKind::Cast { expr, ty } => {
                 self.walk_expr(expr);
                 self.walk_type(ty);

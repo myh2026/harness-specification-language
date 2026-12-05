@@ -11,7 +11,7 @@ export interface Span {
 // ---- 类型（解释器运行期大多忽略，仅 fn 返回类型参与 `?` 的 From 转换）----
 export type HType =
   | { kind: 'path'; segs: string[]; args?: HType[] }
-  | { kind: 'ref'; mut: boolean; inner: HType }
+  | { kind: 'ref'; mut: boolean; inner: HType; lifetime?: string }
   | { kind: 'tuple'; items: HType[] }
   | { kind: 'array'; elem: HType; len?: Expr }
   | { kind: 'slice'; elem: HType }

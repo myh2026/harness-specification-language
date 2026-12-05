@@ -277,9 +277,12 @@ project {
 |:---|:---|
 | `dhv/tests/conformance.rs`（cargo test） | parse / check / errors（S4·S6·S7·S8·P4·P5·M2）/ 多模块 linker / 值语境 range（dhv 独有） |
 | `toolchain/tests/run_conformance.sh` | **双编译器一致性**：dhv ↔ dhv-ts「通过/失败」结论逐一对照，含值级与 emit 行为级对拍 |
+| `toolchain/tests/test-quality.ts` | **测试代码质量门禁**（v0.2.73）：`.only`/`.skip`、空串包含、恒真断言、空 catch、静默跳过、重复用例、无断言用例 —— 防「测试看起来绿、实际没断言」；CI 以 `--strict` 运行 |
 | `dhv/tests/grammar_probe.rs` | pest 文法探针（raw string） |
 
-回归原则：**修复一个 bug，就锁定一个用例。**
+回归原则：**修复一个 bug，就锁定一个用例。** 本地可选启用秒级提交前监测：
+`git config core.hooksPath .githooks`（测试文件改动跑质量门禁、TS 源改动跑快速装载；
+全量回归仍由 CI 承担，`HSL_PRECOMMIT_FULL=1 git commit` 可本地跑 conformance）。
 
 测试节奏双车道，均失败自动开 Issue 跟踪、恢复全绿自动关闭，均可手动触发（Actions → 对应工作流 → Run workflow）：
 

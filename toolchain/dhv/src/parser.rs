@@ -877,6 +877,10 @@ fn ty(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Type {
         }
         Rule::reference_type => {
             let mut inner = pair.into_inner();
+            // v0.2.73：生命周期标注（`&'static str`）—— 解析后丢弃（HSL 无借用语义）
+            if inner.peek().map(|p| p.as_rule() == Rule::lifetime).unwrap_or(false) {
+                inner.next();
+            }
             let mutable = inner.peek().map(|p| p.as_rule() == Rule::pat_mut).unwrap_or(false);
             if mutable {
                 inner.next();
@@ -930,7 +934,9 @@ fn type_path(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> (Path, Vec<Generi
                         Rule::identifier => segments.push(ident(q, f)),
                         Rule::generic_args => {
                             for g in q.into_inner() {
-                                args.push(generic_arg(g, sess));
+                                if let Some(a) = generic_arg(g, sess) {
+                                    args.push(a);
+                                }
                             }
                         }
                         _ => {}
@@ -939,7 +945,9 @@ fn type_path(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> (Path, Vec<Generi
             }
             Rule::generic_args => {
                 for g in p.into_inner() {
-                    args.push(generic_arg(g, sess));
+                    if let Some(a) = generic_arg(g, sess) {
+                        args.push(a);
+                    }
                 }
             }
             _ => {}
@@ -949,16 +957,18 @@ fn type_path(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> (Path, Vec<Generi
     (Path { leading_colon: leading, segments, span }, args)
 }
 
-fn generic_arg(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> GenericArg {
+fn generic_arg(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Option<GenericArg> {
     let inner = sole(pair.into_inner());
     match inner.as_rule() {
-        Rule::type_rule => GenericArg::Type(ty(inner, sess)),
+        Rule::type_rule => Some(GenericArg::Type(ty(inner, sess))),
+        // v0.2.73：生命周期实参 `&'a str` / `<'static>` —— HSL 无借用语义，直接丢弃
+        Rule::lifetime => None,
         Rule::literal => {
             let s = pair_span(&inner, sess.file_id);
-            GenericArg::Const(ConstArg {
+            Some(GenericArg::Const(ConstArg {
                 kind: ConstArgKind::Literal(literal(inner, sess.file_id)),
                 span: s,
-            })
+            }))
         }
         r => unreachable!("unexpected generic arg: {r:?}"),
     }
@@ -1601,14 +1611,17 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                     let fs = pair_span(&p, f);
                     let nodes: Vec<Pair<'_, Rule>> = p.into_inner().collect();
                     match nodes.as_slice() {
-                        [id, val] if id.as_rule() == Rule::identifier && val.as_rule() == Rule::expression => {
+                        // v0.2.73：成员名位可以是 member_name（identifier 或关键字）；
+                        // 简写字段仍走普通 identifier 分支 —— 两者都要收。
+                        [id, val] if (id.as_rule() == Rule::member_name || id.as_rule() == Rule::identifier)
+                            && val.as_rule() == Rule::expression => {
                             fields.push(StructExprField {
                                 name: FieldIndex::Named(ident(id.clone(), f)),
                                 value: Some(expr(val.clone(), sess)),
                                 span: fs,
                             });
                         }
-                        [id] if id.as_rule() == Rule::identifier => {
+                        [id] if id.as_rule() == Rule::member_name || id.as_rule() == Rule::identifier => {
                             fields.push(StructExprField {
                                 name: FieldIndex::Named(ident(id.clone(), f)),
                                 value: None,
@@ -1834,6 +1847,7 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
         Rule::await_op => ExprKind::Await(Box::new(base)),
         Rule::method_call => {
             let mut mi = inner.into_inner();
+            // 方法名是 identifier 或 keyword_word（v0.2.73：成员名位接受关键字）
             let method = ident(mi.next().expect("method name"), f);
             let mut generic_args = Vec::new();
             let mut args = Vec::new();
@@ -1841,7 +1855,9 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
                 match p.as_rule() {
                     Rule::generic_args => {
                         for g in p.into_inner() {
-                            generic_args.push(generic_arg(g, sess));
+                            if let Some(a) = generic_arg(g, sess) {
+                                generic_args.push(a);
+                            }
                         }
                     }
                     Rule::call_args => {
@@ -1858,6 +1874,8 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
             let fp = sole(inner.into_inner());
             match fp.as_rule() {
                 Rule::identifier => ExprKind::Field { base: Box::new(base), field: FieldIndex::Named(ident(fp, f)) },
+                // v0.2.73：成员名位的关键字（`cfg.scale`）按名字处理
+                Rule::keyword_word => ExprKind::Field { base: Box::new(base), field: FieldIndex::Named(ident(fp, f)) },
                 Rule::integer_literal => {
                     let idx = fp.as_str().parse::<u32>().unwrap_or(0);
                     ExprKind::Field { base: Box::new(base), field: FieldIndex::Index(idx, pair_span(&fp, f)) }
@@ -2541,6 +2559,8 @@ fn token(pair: Pair<'_, Rule>, f: FileId) -> Token {
             Token::Literal(lit)
         }
         Rule::label_token => Token::Label(pair.as_str().to_string()),
+        // v0.2.73：token 树里的关键字按 ident token 处理（`vec![x as i64]` 的 `as`）
+        Rule::keyword => Token::Ident(pair.as_str().to_string()),
         _ => Token::Punct(pair.as_str().to_string()),
     }
 }

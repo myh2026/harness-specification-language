@@ -101,6 +101,13 @@ monolith microkernel node with                  (* scale 值 / graph 声明 *)
 rust python typescript yaml markdown json toml  (* 语言标识，native/project 中 *)
 ```
 
+**成员名位例外（v0.2.73）**：严格关键字可以作**字段名**出现 —— 字段定义
+（`struct Cfg { scale: String }`）、结构体字面量字段名（`Cfg { scale: .. }`）、
+成员访问（`cfg.scale`、`.on(..)`）。主机对象 / 配置对象的字段名（如 `scale`、
+`graph`、`on`）因此不必为 HSL 关键字表让路。变量绑定、参数、函数与类型名仍严格
+（要 `r#` 前缀）；简写字段 `Cfg { scale }` 仍要求同名变量存在，而变量名不能是关键字，
+故实际只能写 `scale: 值`。
+
 ### 1.5 字面量
 
 ```bnf

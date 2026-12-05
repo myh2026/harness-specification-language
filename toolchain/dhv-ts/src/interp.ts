@@ -101,6 +101,15 @@ export class Interp {
   impls = new Map<string, { inherent: Map<string, MethodEntry>; traits: Map<string, Map<string, MethodEntry>> }>();
   fromImpls = new Map<string, Map<string, MethodEntry>>(); // target -> src -> from fn
   private frames: Frame[] = [];
+  // v0.2.73：impl 方法体的 `Self` 解析栈（进入方法体时压入接收者类型名，空串 =
+  // 非方法上下文）。`Self { x }` / `Self::new(..)` 此前报「未知的结构体 "Self"」
+  // （guide / LANG-NOTES 陷阱 18）。
+  private selfTyStack: string[] = [];
+  /** 当前方法体所属的 impl 类型名（不在方法体内 → undefined） */
+  private currentSelfTy(): string | undefined {
+    const t = this.selfTyStack[this.selfTyStack.length - 1];
+    return t && t.length > 0 ? t : undefined;
+  }
   private graphStack: GraphCtx[] = [];
   hostApi: unknown;
   stdout: (line: string) => void;
@@ -408,31 +417,38 @@ export class Interp {
   // ==========================================================================
   // 调用
   // ==========================================================================
-  async callFn(fnDef: A.FnDef, args: unknown[], module: string, selfVal?: unknown): Promise<unknown> {
+  async callFn(fnDef: A.FnDef, args: unknown[], module: string, selfVal?: unknown, selfTy?: string): Promise<unknown> {
     const env = new Env(this.modules.get(module)?.env);
-    let ai = 0;
-    for (const p of fnDef.params) {
-      if (p.self) {
-        env.declare('self', selfVal, p.self === 'mutvalue' || p.self === 'refmut');
-        continue;
-      }
-      const arg = args[ai++];
-      if (arg === undefined && ai > args.length) throw new HRuntimeError(`函数 ${fnDef.name} 参数不足`);
-      const binds = new Map<string, { value: unknown; mut: boolean }>();
-      if (!this.matchPattern(p.pat, arg, binds, env)) {
-        throw new HRuntimeError(`函数 ${fnDef.name} 第 ${ai} 个参数模式不匹配：${debug(arg)}`);
-      }
-      for (const [n, b] of binds) env.declare(n, b.value, b.mut || p.mut === true, isFloatTy(p.ty) && p.pat.kind === 'binding', isWideIntTy(p.ty) && p.pat.kind === 'binding');
-    }
-    this.frames.push({ ret: fnDef.ret, module, name: fnDef.name });
+    // 参数绑定阶段也可能抛错（参数不足 / 模式不匹配）—— 自类型帧必须与调用同生共死，
+    // 否则抛错路径会漏 pop，后续无关函数里的 `Self` 会被解析到上一个 impl 类型。
+    this.selfTyStack.push(selfTy ?? '');
     try {
-      return await this.execBlock(fnDef.body ?? [], env, module);
-    } catch (e) {
-      if (e instanceof EarlyReturn) return e.value;
-      if (e instanceof ReturnSignal) return e.value;
-      throw e;
+      let ai = 0;
+      for (const p of fnDef.params) {
+        if (p.self) {
+          env.declare('self', selfVal, p.self === 'mutvalue' || p.self === 'refmut');
+          continue;
+        }
+        const arg = args[ai++];
+        if (arg === undefined && ai > args.length) throw new HRuntimeError(`函数 ${fnDef.name} 参数不足`);
+        const binds = new Map<string, { value: unknown; mut: boolean }>();
+        if (!this.matchPattern(p.pat, arg, binds, env)) {
+          throw new HRuntimeError(`函数 ${fnDef.name} 第 ${ai} 个参数模式不匹配：${debug(arg)}`);
+        }
+        for (const [n, b] of binds) env.declare(n, b.value, b.mut || p.mut === true, isFloatTy(p.ty) && p.pat.kind === 'binding', isWideIntTy(p.ty) && p.pat.kind === 'binding');
+      }
+      this.frames.push({ ret: fnDef.ret, module, name: fnDef.name });
+      try {
+        return await this.execBlock(fnDef.body ?? [], env, module);
+      } catch (e) {
+        if (e instanceof EarlyReturn) return e.value;
+        if (e instanceof ReturnSignal) return e.value;
+        throw e;
+      } finally {
+        this.frames.pop();
+      }
     } finally {
-      this.frames.pop();
+      this.selfTyStack.pop();
     }
   }
 
@@ -1194,16 +1210,24 @@ export class Interp {
           return await this.callGraph((gval.value as { def: A.GraphDef; module: string }).def, args, (gval.value as { module: string }).module);
         }
         // 结构体/ trait 静态方法（impl 中无 self 参数的 fn）
-        const implEntry = this.impls.get(a);
+        const implEntry = this.impls.get(a === 'Self' ? this.currentSelfTy() ?? a : a);
         if (implEntry) {
           const entry = implEntry.inherent.get(b);
-          if (entry) return await this.callFn(entry.fn, args, entry.module);
+          if (entry) return await this.callFn(entry.fn, args, entry.module, undefined, a === 'Self' ? this.currentSelfTy() : a);
         }
         // trait 默认方法（静态调用）
         const traitItem = this.traits.get(a);
         if (traitItem && traitItem.kind === 'trait') {
           const ti = traitItem.items.find((it) => it.name === b);
-          if (ti?.fn) return await this.callFn(ti.fn, args, this.moduleOfItem(traitItem));
+          // v0.2.73：trait 方法声明（无默认实现）不能静态调用 —— 此前 callFn 以空体
+          // 执行，静默返回 ()（`G::get(Q {})` 得到垃圾值还能继续算）。UFCS 派发不在
+          // HSL 语义内：未经实例的 trait 方法必须报错。
+          if (ti?.fn) {
+            if (!ti.fn.body) {
+              throw new HRuntimeError(`${a}::${b} 是 trait 声明（无默认实现），不能静态调用；请用实例方法 obj.${b}(...)`);
+            }
+            return await this.callFn(ti.fn, args, this.moduleOfItem(traitItem));
+          }
         }
       }
       // 单段：内建变体构造 / 值调用（fn / graph / closure / native std fn）
@@ -1281,17 +1305,17 @@ export class Interp {
       const entry = this.impls.get(tName);
       if (entry) {
         const inh = entry.inherent.get(name);
-        if (inh) return await this.callFn(inh.fn, args, inh.module, recv);
+        if (inh) return await this.callFn(inh.fn, args, inh.module, recv, tName);
         for (const [, methods] of entry.traits) {
           const m = methods.get(name);
-          if (m) return await this.callFn(m.fn, args, m.module, recv);
+          if (m) return await this.callFn(m.fn, args, m.module, recv, tName);
         }
         // trait 默认方法回退（impl 未覆盖时）
         for (const traitName of entry.traits.keys()) {
           const tItem = this.traits.get(traitName);
           if (tItem?.kind !== 'trait') continue;
           const ti = tItem.items.find((it) => it.kind === 'fn' && it.fn?.name === name);
-          if (ti?.fn) return await this.callFn(ti.fn, args, this.moduleOfItem(tItem), recv);
+          if (ti?.fn) return await this.callFn(ti.fn, args, this.moduleOfItem(tItem), recv, tName);
         }
       }
     }
@@ -1320,7 +1344,8 @@ export class Interp {
 
   // ---- 结构体/枚举字面量 ----
   private async evalStructExpr(e: A.Expr & { kind: 'struct' }, env: Env): Promise<unknown> {
-    const segs = e.segs;
+    // v0.2.73：`Self { .. }` —— impl 方法体内 Self 指向该 impl 的接收者类型
+    const segs = e.segs.length === 1 && e.segs[0] === 'Self' ? [this.currentSelfTy() ?? 'Self'] : e.segs;
     // 枚举变体（命名负载）
     if (segs.length === 2) {
       const [a, b] = segs as [string, string];

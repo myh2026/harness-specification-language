@@ -54,6 +54,46 @@
   COMPLIANCE 第七章与已知限制表按实现修订（Type Check 行改记 🟡，S-3 未实现如实标注）；
   三份 README 的「类型注解不受校验」措辞同步。
 
+### 同批第二部分：语言习惯写法的可解析性 + 静默垃圾转可观测
+
+第一批把「写得出来的错」拦住了；这一批处理「写不出来 / 写出来静默出错」——痛点来自
+sentry 项目 579 行 `LANG-NOTES` 的实测清单（真实写 harness 踩出来的）。
+
+- **解析（双端）**
+  - **生命周期标注**：`fn label() -> &'static str`、`&'a mut T`、泛型参数 `<'a, T>` ——
+    HSL 无借用语义，标注解析后丢弃。此前 dhv 报 E0001、dhv-ts 报「无法解析的类型 "static"」。
+  - **关键字作成员名**：`cfg.scale`（`$host.config` 的字段）、`.on(..)`，以及声明侧
+    `struct Cfg { scale: String }` 与字面量 `Cfg { scale: .. }`。变量/参数/项名仍严格
+    （关键字须 `r#`）。此前只能把这类读取整体塞进 native 块。
+  - **括号分组的块表达式作运算 LHS**：`(if c { 1 } else { 2 }) + 3` —— dhv-ts 的
+    二元/赋值/cast 守卫改为按对象身份识别「未分组的块型表达式」；pest 侧本就是
+    `grouped_expression`。13.3 #26 关闭。
+  - **宏**：matcher 定界符三种（`(...)` / `[...]` / `{...}`）；重复后缀按 `sep? op`
+    正确解析（`$($x:literal),*`、`$(+ $x)*`，含零次重复）；转写器里的属性
+    `#[derive(..)]`（pest 的 `#` token）与项（`impl` / `fn`）；项位宏调用的尾部 `;`
+    属于调用本身（展开为项形态时吞掉）。此前 `[$($x:literal),*]` 定义即失败、
+    `sums!(1,2,3)` 报「与任何规则都不匹配」、nova 的 `impl_tool!` / `guard_check!`
+    全不可用。
+- **运行期（dhv-ts）**
+  - **`Self`**：impl 方法体内 `Self { .. }` / `Self::new(..)` 解析到 impl 类型
+    （此前报「未知的结构体 "Self"」，LANG-NOTES 陷阱 18）。
+  - **trait 声明被静态调用**：`G::get(obj)` 此前以空体执行、静默返回 `()` 并继续算；
+    现在报「trait 声明（无默认实现），不能静态调用」（UFCS 派发不在 HSL 语义内）。
+  - **HashSet**：`HashSet::new()` 以 Map 落地，`insert(v)` 单实参存 `true`、
+    `contains(v)` 进方法面（此前「HashMap 没有方法 contains」，陷阱 2）。
+- **检查（双端同码）**：S-1 字面量条件（`if 1 {}`）与 S-5 字面量 `?`（`let x = 42?`）
+  进 check 期 —— 此前 dhv-ts 只有运行期报、S-5 两端都只有运行期。
+- **测试质量门禁（新增监测）**：`toolchain/tests/test-quality.ts` 机械校验测试代码
+  本身 —— `.only` / `.skip`、空串包含断言、恒真断言、空 catch、静默跳过、重复用例、
+  无断言用例（R1–R8；`--strict` 时 warning 也阻断）。CI 新增 `test-quality` job；
+  仓库提供 `.githooks/pre-commit`（`git config core.hooksPath .githooks` 启用，
+  只对已暂存面做秒级检查）。顺带修正套件里被门禁揪出的伪绿：
+  `mustFailCleanly` 此前在「解析器静默接受」时无声通过，现在区分「必须失败」与
+  「合法输入不崩溃」，模糊组的用例标题也随之诚实化。
+- **测试**：`run-all` 241 → 249（新组「解析与运行期」7 例 + 用户同名方法零误报 1 例）；
+  新增 `parse/` 语料 2 个（生命周期/关键字成员/括号块；宏重复/项位宏）。46 个探针
+  双端码集合零分歧。conformance 163 项全过。
+
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 
 - **根因**：win32 下 loadProgram 的模块键为 `path.resolve` 反斜杠形态（`D:\a\…`），

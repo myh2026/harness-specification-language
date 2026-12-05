@@ -75,9 +75,21 @@ export class Parser {
     return this.next();
   }
   private expectIdent(): Token {
-    if (!this.atIdent() && this.peek().kind !== 'kw') this.err(`期望标识符，得到 ${this.describe()}`);
-    // 关键字在字段/方法名等位置按原样接受（BNF 上下文允许时）
+    // 严格：关键字不作标识符（BNF §1.4；要 `r#` 前缀）。唯一的例外是成员访问位 `.name`
+    // 在 parsePostfix 里单独放行。
     if (!this.atIdent()) this.err(`期望标识符，得到 ${this.describe()}`);
+    return this.next();
+  }
+
+  /**
+   * v0.2.73：字段名位接受关键字。主机对象 / 配置对象的字段名不受 HSL 关键字表约束
+   * （`$host.config` 的 `scale` / 事件上下文 `graph` / `on`）—— 既然成员访问
+   * `cfg.scale` 放行，声明侧（`struct Cfg { scale: String }`）必须同步，否则
+   * 「读得到、写不出」。仅限字段名，变量绑定 / 参数 / 函数名仍严格。
+   */
+  private expectFieldName(): Token {
+    const t = this.peek();
+    if (t.kind !== 'ident' && t.kind !== 'kw') this.err(`期望字段名，得到 ${this.describe()}`);
     return this.next();
   }
   private describe(): string {
@@ -256,7 +268,17 @@ export class Parser {
     this.next();
     while (!this.atP('>')) {
       this.splitGt();
-      if (this.atKw('const')) {
+      // v0.2.73：生命周期参数 `<'a, T>`（Rust 习惯写法）—— HSL 无借用语义，词法层丢弃
+      if (this.peek().kind === 'label') {
+        this.next();
+        if (this.eatP(':')) {
+          for (;;) {
+            if (this.peek().kind === 'label') this.next(); else this.parseType();
+            if (this.eatP('+')) continue;
+            break;
+          }
+        }
+      } else if (this.atKw('const')) {
         this.next();
         names.push(this.expectIdent().text);
         this.expectP(':');
@@ -265,9 +287,9 @@ export class Parser {
         names.push(this.expectIdent().text);
         if (this.atP(':')) {
           this.next();
-          // 跳过 bound：Type (+ Type)*
+          // 跳过 bound：Type (+ Type)*（含生命周期 bound `T: 'a`）
           for (;;) {
-            this.parseType();
+            if (this.peek().kind === 'label') this.next(); else this.parseType();
             if (this.atP('+')) { this.next(); continue; }
             break;
           }
@@ -303,7 +325,7 @@ export class Parser {
     const fields: A.FieldDef[] = [];
     while (!this.atP('}')) {
       const fattrs = this.parseOuterAttrs();
-      const fname = this.expectIdent().text;
+      const fname = this.expectFieldName().text;
       this.expectP(':');
       const ty = this.parseType();
       this.eatP(',');
@@ -336,7 +358,7 @@ export class Parser {
         this.next();
         const named: A.FieldDef[] = [];
         while (!this.atP('}')) {
-          const fname = this.expectIdent().text;
+          const fname = this.expectFieldName().text;
           this.expectP(':');
           const ty = this.parseType();
           this.eatP(',');
@@ -570,7 +592,9 @@ export class Parser {
     while (!this.atP('}')) {
       // ( matcher ) => { transcriber } ;
       const mTree = this.parseTokenTree();
-      if (mTree.t !== 'delim' || mTree.open !== '(') this.err('宏规则 matcher 必须是 (...)');
+      // v0.2.73：matcher 定界符三种都收（Rust 惯用 `[$($x:literal),*] => {..}`），
+      // 此前只收 `(...)`，方括号形态直接在宏定义处报错。
+      if (mTree.t !== 'delim' || !['(', '[', '{'].includes(mTree.open)) this.err('宏规则 matcher 必须是 (...) / [...] / {...}');
       this.expectP('=>');
       const tTree = this.parseTokenTree();
       if (tTree.t !== 'delim') this.err('宏规则 transcriber 必须是定界树');
@@ -765,7 +789,7 @@ export class Parser {
 
   private parseAssignNoRange(): A.Expr {
     const lhs = this.parseOr();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     const t = this.peek();
     if (t.kind === 'punct' && ASSIGN_OPS.includes(t.text)) {
       this.next();
@@ -778,7 +802,7 @@ export class Parser {
   private parseAssign(): A.Expr {
     const lhs = this.parseRange();
     // 块表达式不能作赋值 LHS（Rust 语义）—— 否则 `while {...} = x` 会被错解析为赋值
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     const t = this.peek();
     if (t.kind === 'punct' && ASSIGN_OPS.includes(t.text)) {
       this.next();
@@ -798,7 +822,7 @@ export class Parser {
       return { kind: 'range', lo: undefined, hi, inclusive, span: this.sp(t) };
     }
     const lhs = this.parseOr();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     if (this.atP('..') || this.atP('..=')) {
       const t = this.next();
       let inclusive = t.text === '..=';
@@ -825,7 +849,7 @@ export class Parser {
 
   private parseOr(): A.Expr {
     let lhs = this.parseAnd();
-    if (exprIsWithBlock(lhs)) return lhs;  // 块表达式不能作二元 LHS（Rust 语义）
+    if (this.isWithBlock(lhs)) return lhs;  // 块表达式不能作二元 LHS（Rust 语义）
     for (;;) {
       const rhs = this.binRhs(() => this.parseAnd(), ['||']);
       if (!rhs) return lhs;
@@ -834,7 +858,7 @@ export class Parser {
   }
   private parseAnd(): A.Expr {
     let lhs = this.parseBitOr();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const rhs = this.binRhs(() => this.parseBitOr(), ['&&']);
       if (!rhs) return lhs;
@@ -843,7 +867,7 @@ export class Parser {
   }
   private parseBitOr(): A.Expr {
     let lhs = this.parseBitXor();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const rhs = this.binRhs(() => this.parseBitXor(), ['|']);
       if (!rhs) return lhs;
@@ -852,7 +876,7 @@ export class Parser {
   }
   private parseBitXor(): A.Expr {
     let lhs = this.parseBitAnd();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const rhs = this.binRhs(() => this.parseBitAnd(), ['^']);
       if (!rhs) return lhs;
@@ -861,7 +885,7 @@ export class Parser {
   }
   private parseBitAnd(): A.Expr {
     let lhs = this.parseEquality();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const rhs = this.binRhs(() => this.parseEquality(), ['&']);
       if (!rhs) return lhs;
@@ -870,7 +894,7 @@ export class Parser {
   }
   private parseEquality(): A.Expr {
     let lhs = this.parseRelational();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const op = this.atP('==') ? '==' : this.atP('!=') ? '!=' : null;
       if (!op) return lhs;
@@ -881,7 +905,7 @@ export class Parser {
   }
   private parseRelational(): A.Expr {
     let lhs = this.parseShift();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const t = this.peek();
       const op = ['<', '>', '<=', '>='].includes(t.text) && t.kind === 'punct' ? t.text : null;
@@ -893,7 +917,7 @@ export class Parser {
   }
   private parseShift(): A.Expr {
     let lhs = this.parseAdditive();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const t = this.peek();
       if (!(t.kind === 'punct' && ['<<', '>>'].includes(t.text))) return lhs;
@@ -904,7 +928,7 @@ export class Parser {
   }
   private parseAdditive(): A.Expr {
     let lhs = this.parseMultiplicative();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const t = this.peek();
       if (!(t.kind === 'punct' && ['+', '-'].includes(t.text))) return lhs;
@@ -915,7 +939,7 @@ export class Parser {
   }
   private parseMultiplicative(): A.Expr {
     let lhs = this.parseCast();
-    if (exprIsWithBlock(lhs)) return lhs;
+    if (this.isWithBlock(lhs)) return lhs;
     for (;;) {
       const t = this.peek();
       if (!(t.kind === 'punct' && ['*', '/', '%'].includes(t.text))) return lhs;
@@ -926,7 +950,7 @@ export class Parser {
   }
   private parseCast(): A.Expr {
     let expr = this.parseUnary();
-    if (exprIsWithBlock(expr)) return expr;  // 块表达式不能作 as 转换的 LHS
+    if (this.isWithBlock(expr)) return expr;  // 块表达式不能作 as 转换的 LHS（括号分组后可以）
     while (this.atKw('as')) {
       const t = this.next();
       const ty = this.parseType();
@@ -970,7 +994,12 @@ export class Parser {
           expr = { kind: 'field', recv: expr, name: Number(idx.value), span: expr.span };
           continue;
         }
-        const name = this.expectIdent().text;
+        // v0.2.73：成员名位接受关键字 —— 主机对象 / 配置对象的字段名不受 HSL 关键字表
+        // 约束（`$host.config.scale`、事件 `{ graph, from, to, on, scale }`）。此前
+        // `cfg.scale` 报「期望标识符，得到 "scale" (kw)」，只能把这类读取挪进 native 块。
+        const nt = this.peek();
+        if (nt.kind !== 'ident' && nt.kind !== 'kw') this.err(`期望标识符，得到 ${this.describe()}`);
+        const name = this.next().text;
         // turbofish：name ::<T>(args)
         let generics: A.HType[] | undefined;
         if (this.atP('::') && this.peek(1).kind === 'punct' && this.peek(1).text === '<') {
@@ -1055,6 +1084,8 @@ export class Parser {
         this.next(); // const 泛型实参（忽略）
       } else if (this.atP('{')) {
         this.parseBlockStmts(); // const 泛型块实参（忽略）
+      } else if (this.peek().kind === 'label') {
+        this.next(); // 生命周期实参 `<'a>`（v0.2.73：词法层丢弃）
       } else {
         args.push(this.parseType());
       }
@@ -1075,6 +1106,16 @@ export class Parser {
     }
   }
   private noStructLit = 0;
+
+  // v0.2.73：最近一次括号分组的块型表达式（按对象身份识别）。块型表达式（if / match /
+  // loop / block / native …）单独成句时自终结、不能作二元 / 赋值 / cast 的 LHS —— 这是
+  // Rust 语义，防 `if turns > hi { hi }` 被吞；但**括号分组后**该性质消失：
+  // `(if c { 1 } else { 2 }) + 3` 是合法 Rust（也是合法 pest —— grouped_expression 是
+  // 普通 primary），此前 dhv-ts 报「期望 ";"，得到 "+"」（HSL-GUIDE 13.3 #26）。
+  private grouped: A.Expr | undefined;
+  private isWithBlock(e: A.Expr): boolean {
+    return exprIsWithBlock(e) && e !== this.grouped;
+  }
 
   private parsePrimary(): A.Expr {
     const t = this.peek();
@@ -1141,7 +1182,7 @@ export class Parser {
             const base = this.parseExpr();
             fields.push({ name: '', base });
           } else {
-            const fname = this.expectIdent().text;
+            const fname = this.expectFieldName().text;
             if (this.eatP(':')) {
               const value = this.parseExpr();
               fields.push({ name: fname, value });
@@ -1175,6 +1216,7 @@ export class Parser {
         return { kind: 'tuple', items, span: sp };
       }
       this.expectP(')');
+      if (exprIsWithBlock(first)) this.grouped = first; // 分组后的块型表达式可作运算 LHS
       return first; // 分组
     }
 
@@ -1403,7 +1445,9 @@ export class Parser {
     const t1 = this.peek(1);
     if (t1.kind === 'punct' && t1.text === '}') return true; // Foo {}
     if (t1.kind === 'punct' && t1.text === '..') return true; // Foo { ..base }
-    if (t1.kind === 'ident') {
+    // v0.2.73：字段名位接受关键字（`Cfg { scale: .. }`）—— 与 expectFieldName 同步，
+    // 否则关键字字段的结构体字面量被当成「路径 + 块」→ 报「期望 ";" 得到 "{"」。
+    if (t1.kind === 'ident' || t1.kind === 'kw') {
       const t2 = this.peek(2);
       if (t2.kind === 'punct' && [':', ','].includes(t2.text)) return true; // Foo { x: .. } / Foo { x, .. }
       if (t2.kind === 'punct' && t2.text === '}') return true; // Foo { x }
@@ -1433,9 +1477,14 @@ export class Parser {
     }
     if (this.atP('&')) {
       this.next();
+      // v0.2.73：生命周期标注 `&'static str` / `&'a mut T` —— Rust 习惯写法。HSL 无借用
+      // 语义（引用即被指类型的值），标注被解析并丢弃。此前报
+      // 「无法解析的类型 "static" (label)」（LANG-NOTES 陷阱 5）。
+      let lifetime: string | undefined;
+      if (this.peek().kind === 'label') lifetime = this.next().text;
       let mut = false;
       if (this.eatKw('mut')) mut = true;
-      return { kind: 'ref', mut, inner: this.parseType() };
+      return { kind: 'ref', mut, inner: this.parseType(), lifetime };
     }
     if (this.atP('[')) {
       this.next();

@@ -1206,7 +1206,10 @@ tri!(1,2,3) = 123
   （v1.4.3 起带尾 `!` 的 `macro_rules! 名字! { ... }` 作为容错形态同样接受——
   从 Rust 迁移习惯的用户写 `macro_rules! bump! {...}` 也能定义与调用）。
 - 片段说明符支持 `ident / literal / tt / expr / ty / pat` 等；
-  重复 `$(...)*` 亦支持（复杂嵌套重复是已知限制，见 13.3）。
+  重复 `$(...)*` 亦支持（v0.2.73 起含分隔符形态 `$(...),*` 与 `$(+ $x)*` 的重复转录；
+  嵌套重复是已知限制，见 13.3）。
+- 匹配器定界符 `(...)` / `[...]` / `{...}` 三种都接受；转写器里可以写属性
+  （`#[derive(..)]`）与项（`impl` / `fn`），项位宏调用的尾部 `;` 属于调用本身。
 - 宏在**token 层展开**（定义必须先于使用），`bump!(state.stats.turns, 1)`
   这类样板消除是 harness 里的典型用法（dsh 主循环真实使用）。
 - 预导入宏：`format!` / `println!` / `vec!` / `assert!` / `assert_eq!` /
@@ -3757,7 +3760,7 @@ AGENTS.md 是给「读仓库的 agent」看的行为说明文件（目录纪律�
 | 4 | **logic 翻译器是语句子集**：rust/go/cpp 遇到不支持构件回退 contract（如实测中 `content.lines()` 迭代使 stats_of 回退） | 把回退当特性：围栏里有完整 HSL 原文，接手的人有据可依 |
 | 5 | **命名不做语言习惯转换**：`snake_case` 的 HSL 名字在 Java/C# 产物里保持原样（C# 记录字段做了首字母大写例外） | 投射路径按语言分目录（gen/java/…）缓解；命名风格在 HSL 侧自律 |
 | 6 | **impl 方法按类型名全局注册**：跨模块同名类型的方法解析会冲突 | 一个工程内类型名保持全局唯一 |
-| 7 | **宏支持基础 frag**：ident/literal/tt/expr/ty/pat 与重复可用；嵌套重复、多规则优先级未覆盖 | 复杂样板展开退回普通函数 |
+| 7 | **宏支持基础 frag**：ident/literal/tt/expr/ty/pat 与重复（含分隔符形式）可用；**嵌套重复**、多规则优先级、`$crate` 未覆盖 | 复杂样板展开退回普通函数；嵌套重复改写为单层 |
 | 8 | **赋值索引仅支持简单下标**：`arr[i] += 1` 的 i 为复杂表达式时不支持 | 先 `let i = expr;` 再用 |
 | 9 | **emit 的 `--scale` flag 不生效**：投射形态取自入口文件的 scale 声明，CLI flag 只影响 run 的观测标注 | 切形态改入口文件声明（一行改动） |
 | 10 | ~~`String::new()` 运行期不可用~~ **v0.2.2 已修复**：String/Vec/HashMap/HashSet::new + with_capacity 全部可用 | 已无此限制 |
@@ -3776,7 +3779,7 @@ AGENTS.md 是给「读仓库的 agent」看的行为说明文件（目录纪律�
 | 23 | ~~Java 生成物含非法结构~~ **v0.2.5 已修复**：旧版全项嵌 `public class <模块名>`（public 类名不匹配文件名 = javac 报错；同模块多文件 wrapper 重名）。新版：类型项顶层声明（同包裸名互见）+ fn/const/impl 宿主 `class Dhv<文件stem>`（每文件唯一） | 已无此限制 |
 | 24 | ~~check 不校验 import 名是否被 export~~ **v0.2.5 已修复**：静态 M3 规则——import 未 export 名在 check 阶段报 `error[M3]`（此前只在 run/emit 报错；nova 项目曾因 8 个缺 export 定义 run/emit 双失败而 check 全绿） | 已无此限制 |
 | 25 | **Result::Ok/Err 模式对 cpp/go 回退 contract**：类型映射无变体通道（cpp Result→%T 裸值 / go→(T, error)），变体匹配不可廉价复现 | Result 匹配密集的逻辑用 rust/python/ts/js 后端；或人工接手围栏 |
-| 26 | **带括号块-LHS 二元的解析分歧**：`(if c {1} else {2}) + 3` —— dhv-ts 拒绝（二元层守卫不区分括号包裹），dhv Rust pest 接受（比规格多） | dhv-ts 用户拆开写（先 let 绑定再运算） |
+| 26 | ~~带括号块-LHS 二元的解析分歧~~ **v0.2.73 已修复**：`(if c {1} else {2}) + 3` 两端都接受 —— dhv-ts 的二元/赋值/cast 守卫改为按对象身份识别「未分组的块型表达式」，括号分组后该性质消失（与 pest 的 grouped_expression 同语义） | 已无此限制 |
 | 27 | **python 生成代码 `5 is None` SyntaxWarning**：recv 为字面量时（py_compile 语法校验不受影响，语义正确） | 升级 python 3.12+ 或忽略 warning |
 | 28 | ~~matchDispatch 副作用 scrutinee 未 hoist~~ **v0.2.6 已修复**：`match v.pop() { Some(x) => ..., None => ... }` 此前 cpp/python 路径在每臂 cond 与 binds 都引用 scrut（pop 被多次求值，破坏副作用语义）；现 matchDispatch 入口对 python/cpp 路径 hoist 非标识符 scrut 到 `_m_N`（与 while-let hoistScrut 同源） | 已无此限制 |
 | 29 | ~~validate balanceCheck 误判 `(*ptr)` 解引用为注释~~ **v0.2.6 已修复**：`(*v)[n]`（go/cpp 解引用 + 下标）此前被误报为 OCaml `(* *)` 块注释未闭合；现仅 ocaml/fsharp/pascal 方言识别 `(*` 为注释 | 已无此限制 |

@@ -474,7 +474,12 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
 
 // ============================== HashMap ==============================
 export const MAP_METHODS: Record<string, BuiltinMethod> = {
-  insert: { mutating: true, fn: (r, a) => { (r as Map<unknown, unknown>).set(a[0], a[1]); return undefined; } },
+  // v0.2.73：HashSet 在运行期以 Map 表达（HashSet::new → new Map()，见 interp 的
+  // 内建构造）。集合语义的 `insert(v)` 单实参形态因此按 `set(v, true)` 落地 ——
+  // 此前单实参 insert 把 value 存成 undefined（`s.insert("a")` 后取不到），且
+  // 集合的 `contains(v)` 在方法面上不存在（LANG-NOTES 陷阱 2：HashSet 是假的）。
+  insert: { mutating: true, fn: (r, a) => { (r as Map<unknown, unknown>).set(a[0], a.length > 1 ? a[1] : true); return undefined; } },
+  contains: { fn: (r, a) => (r as Map<unknown, unknown>).has(a[0]) },
   get: {
     fn: (r, a) => {
       const m = r as Map<unknown, unknown>;

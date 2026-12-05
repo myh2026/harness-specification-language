@@ -1501,6 +1501,33 @@ function shapeDisplay(v: Shape, e: A.Expr): string {
   return v;
 }
 
+/** 字面量原文（诊断面用；字符串带引号） */
+function litRaw(e: A.Expr): string {
+  if (e.kind !== 'lit') return '';
+  return e.lit.t === 'str' ? JSON.stringify(String(e.lit.v)) : String(e.lit.v);
+}
+
+/**
+ * v0.2.73 S-1：if / while 条件是非 bool 字面量 → 零隐式转换错误。
+ * 此前只有 dhv(Rust) 在 check 期报；dhv-ts 留到运行期（`if 1 {}` 能过 check），
+ * 两端诊断码集合因此不同（guide 已知限制「S-1 字面量形态仅 dhv 端」）。
+ */
+function checkBoolCond(cond: A.Expr, kw: string, diags: Diag[], file: string): void {
+  if (cond.kind !== 'lit') return;
+  if (cond.lit.t === 'bool') return;
+  diags.push(err('S-1', `\`${kw}\` 条件必须为 bool —— 此处为字面量 \`${litRaw(cond)}\`（S-1 零隐式转换；HSL 没有隐式类型转换，非 bool 条件请显式比较，如 \`if x != 0 {}\`）`, cond.span, file));
+}
+
+/**
+ * v0.2.73 S-5：`?` 作用于字面量（必然不是 Result/Option）→ check 期报错。
+ * 此前两端都留到运行期（`let x = 42?;` 能过 check），dhv(Rust) 的同源码
+ * 也只有运行期报错。
+ */
+function checkTryOperand(operand: A.Expr, diags: Diag[], file: string): void {
+  if (operand.kind !== 'lit') return;
+  diags.push(err('S-5', `"?" 只能用于 Result/Option（S-5），得到字面量 \`${litRaw(operand)}\`（S-5 错误传播要求可失败的值；字面量永远成功）`, operand.span, file));
+}
+
 /**
  * v0.2.73 S-21：值表达式与类型注解的符合性 —— 两侧的形都可判且不相容 → error；
  * 相容时下沉一层载荷（元组元素 / Vec 元素 / Ok·Err·Some 的载荷）。
@@ -2195,6 +2222,7 @@ function checkExpr(e: A.Expr, scope: Scope, enums: Map<string, string[]>, diags:
       break;
     case 'try':
       checkExpr(e.expr, scope, enums, diags, file, inAgentLoop);
+      checkTryOperand(e.expr, diags, file);
       break;
     case 'await':
       checkExpr(e.expr, scope, enums, diags, file, inAgentLoop);
@@ -2308,6 +2336,7 @@ function checkExpr(e: A.Expr, scope: Scope, enums: Map<string, string[]>, diags:
     }
     case 'if':
       checkExpr(e.cond, scope, enums, diags, file, inAgentLoop);
+      checkBoolCond(e.cond, 'if', diags, file);
       checkExpr(e.then, scope, enums, diags, file, inAgentLoop);
       if (e.els) checkExpr(e.els, scope, enums, diags, file, inAgentLoop);
       break;
@@ -2356,6 +2385,7 @@ function checkExpr(e: A.Expr, scope: Scope, enums: Map<string, string[]>, diags:
     }
     case 'while':
       checkExpr(e.cond, scope, enums, diags, file, inAgentLoop);
+      checkBoolCond(e.cond, 'while', diags, file);
       loopDepth++; if (e.label) loopLabels.push(e.label);
       checkExpr(e.body, scope, enums, diags, file, inAgentLoop);
       loopDepth--; if (e.label) loopLabels.pop();

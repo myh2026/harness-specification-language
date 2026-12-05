@@ -31,3 +31,8 @@ gha-creds-*.json
 # HSL IDE 打包（临时捆绑与产物，勿提交）
 ide/dhv-ts/
 dist-ide/
+
+# Agent / 安全插件的工作状态（每会话生成，含本地路径与散列基线；勿提交）
+.mimosa/
+.video_agent/
+**/.mimosa/

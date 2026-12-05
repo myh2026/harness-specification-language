@@ -561,6 +561,14 @@ function checkSrc(src: string): string {
   return r.stdout + r.stderr;
 }
 
+/** v0.2.73：写临时源并 `run --quiet`，返回 stdout+stderr（运行期修复用例用） */
+function runSrc(src: string): string {
+  const p = path.join(TMP, `run-${caseCounter++}.hsl`);
+  fs.writeFileSync(p, src, 'utf-8');
+  const r = run(['run', p, '--quiet']);
+  return r.stdout + r.stderr;
+}
+
 test('检查规则', 'S-6 穷尽性：AgentLoop 内 _ 通配兜底报错', () => {
   const out = checkSrc(`enum Action { Go, Stop }\ngraph G { loop { let a = Action::Go; match a { Action::Go => continue, _ => break, } } }\nfn main() {}`);
   assert(out.includes('S-6'), `AgentLoop _ 应触发 S-6：${out.slice(0, 200)}`);
@@ -3310,14 +3318,19 @@ test('sync', '双向工程闭环：改镜像 → 回写 → 重 emit 更新', ()
 // ---------------------------------------------------------------------------
 // 4. 模糊测试（词法/语法器不崩：干净报错即可）
 // ---------------------------------------------------------------------------
-function mustFailCleanly(src: string, label: string): void {
+function mustFailCleanly(src: string, label: string, mustFail = true): void {
+  let threw = false;
   try {
     parseFileSource(src, '<fuzz>');
   } catch (e) {
+    threw = true;
     const msg = (e as Error).message;
     assert(typeof msg === 'string' && msg.length > 0, `${label}: 报错信息为空`);
-    return;
   }
+  // v0.2.73 测试质量：`mustFailCleanly` 此前在「解析器静默接受」时无声通过 ——
+  // 病态输入（未闭合字符串/块、BOM、空文件）必须真的失败，否则用例绿得没有意义。
+  // 随机 token 汤可能整体合法，传 mustFail=false 只要求「不崩溃、报错可读」。
+  if (mustFail) assert(threw, `${label}: 应报错但解析器静默接受了该输入`);
 }
 
 test('模糊', '随机 token 汤 ×200（不崩溃）', () => {
@@ -3328,7 +3341,7 @@ test('模糊', '随机 token 汤 ×200（不崩溃）', () => {
     const n = 1 + Math.floor(rnd() * 40);
     const parts: string[] = [];
     for (let j = 0; j < n; j++) parts.push(tokens[Math.floor(rnd() * tokens.length)]!);
-    mustFailCleanly(parts.join(' '), `soup#${i}`);
+    mustFailCleanly(parts.join(' '), `soup#${i}`, false);
   }
 });
 
@@ -3340,29 +3353,32 @@ test('模糊', '病态输入：未闭合字符串/注释/块', () => {
   mustFailCleanly('fn main() { let x = native python { import os', 'unclosed-native');
 });
 
-test('模糊', 'Unicode：CJK/emoji/全角/RTL', () => {
+test('模糊', 'Unicode：CJK/emoji/全角/RTL 标识符不崩溃', () => {
+  // 下面两条都是**合法**源码（CJK / RTL 标识符由 §1.3 的 non_ascii 规则允许），
+  // 断言面是「不崩溃」；此前 mustFailCleanly 不校验是否真的失败，属于伪绿。
   parseFileSource('fn main() { println!("你好世界 🌍 ｈｅｌｌｏ"); }', '<u>');
-  mustFailCleanly('fn main() { let 变量名 = 1; }', 'cjk-ident');
-  mustFailCleanly('fn ‮main() {}', 'rtl-override');
+  mustFailCleanly('fn main() { let 变量名 = 1; }', 'cjk-ident', false);
+  mustFailCleanly('fn ‮main() {}', 'rtl-override', false);
 });
 
-test('模糊', 'BOM / CRLF / 空文件 / 纯注释', () => {
-  mustFailCleanly('\ufefffn main() {}', 'bom');
+test('模糊', 'BOM / CRLF / 空文件 / 纯注释不崩溃', () => {
+  mustFailCleanly('\ufefffn main() {}', 'bom', false);
   parseFileSource('fn main() {\r\n    println!("crlf");\r\n}\r\n', '<crlf>');
-  mustFailCleanly('', 'empty');
+  mustFailCleanly('', 'empty', false);
   parseFileSource('// 只有注释', '<c>');
 });
 
-test('模糊', '深嵌套 500 层（不栈溢出崩溃）', () => {
+test('模糊', '深嵌套 500 层（合法输入，不栈溢出）', () => {
   const deep = `fn main() { ${'('.repeat(500)} 1 ${')'.repeat(500)} }`;
-  mustFailCleanly(deep, 'deep-parens');
+  mustFailCleanly(deep, 'deep-parens', false);
   const deepBlock = `fn main() { ${'{'.repeat(400)} ${'}'.repeat(400)} }`;
-  mustFailCleanly(deepBlock, 'deep-blocks');
+  mustFailCleanly(deepBlock, 'deep-blocks', false);
 });
 
-test('模糊', '巨大字面量 / 长标识符', () => {
-  mustFailCleanly(`fn main() { let x = ${'9'.repeat(5000)}; }`, 'huge-int-lit');
-  mustFailCleanly(`fn main() { let ${'a'.repeat(10000)} = 1; }`, 'long-ident');
+test('模糊', '巨大字面量 / 长标识符不崩溃', () => {
+  // 语法层合法（域检查是 check 期 S-16，不属于解析器职责），断言面是不崩溃。
+  mustFailCleanly(`fn main() { let x = ${'9'.repeat(5000)}; }`, 'huge-int-lit', false);
+  mustFailCleanly(`fn main() { let ${'a'.repeat(10000)} = 1; }`, 'long-ident', false);
   parseFileSource('fn main() { let x = 123456789012345678901234567890; println!("{}", x); }', '<bigint>');
 });
 
@@ -5357,7 +5373,10 @@ function diagCodes(out: string): string[] {
   return [...new Set([...out.matchAll(/(?:ERROR|WARNING|error|warning)\[([A-Z0-9-]+)\]/g)].map((m) => m[1]!.replace(/^([A-Z])-\1(?=[0-9])/, '$1-')))].sort();
 }
 test('类型闸门', '双端码集合一致：新规则的错误样本在 dhv(Rust) 与 dhv-ts 上出同一组码', () => {
-  if (!fs.existsSync(DHV_RUST)) return; // 本地未构建：结论级对拍见 tests/run_conformance.sh
+  if (!fs.existsSync(DHV_RUST)) {
+    console.log('        ⊘ 跳过：dhv(Rust) 二进制不存在（先 cargo build --release）；结论级对拍见 tests/run_conformance.sh');
+    return;
+  }
   const samples: [string, string][] = [
     ['s21', `fn main() -> Result<(), String> { let n: i64 = "text"; println!("{}", n); Ok(()) }`],
     ['ret', `fn count() -> i64 { return "many"; }\nfn main() -> Result<(), String> { println!("{}", count()); Ok(()) }`],
@@ -5367,6 +5386,8 @@ test('类型闸门', '双端码集合一致：新规则的错误样本在 dhv(Ru
     ['e5', `fn main() -> Result<(), String> { break; Ok(()) }`],
     ['s20', `struct Point { x: i64 }\nfn main() -> Result<(), String> { let p = Point { x: 1, z: 2 }; println!("{}", p.x); Ok(()) }`],
     ['macro', `fn add(a: i64, b: i64) -> i64 { a + b }\nfn main() -> Result<(), String> { println!("{}", add(1, 2, 3)); Ok(()) }`],
+    ['s1', `fn main() -> i64 { if 1 { 0 } else { 1 } }`],
+    ['s5', `fn main() -> i64 {\n    let x = 42?;\n    x\n}`],
   ];
   const dir = path.join(TMP, 'parity');
   fs.mkdirSync(dir, { recursive: true });
@@ -5382,8 +5403,109 @@ test('类型闸门', '双端码集合一致：新规则的错误样本在 dhv(Ru
 });
 
 // ---------------------------------------------------------------------------
-// runner
+// 解析与运行期修复（v0.2.73 第二批）—— 语言习惯写法的可解析性 + 静默垃圾转可观测
 // ---------------------------------------------------------------------------
+// 根因：S 系列检查到位后，剩下的痛点集中在「Rust 习惯写法写不出来 / 写出来静默出错」：
+//   · Rust 生态最常见的 `&'static str` 返回类型、`cfg.scale` 字段读取（关键字）、
+//     `(if c {1} else {2}) + 3`（括号分组的块表达式）三个解析缺口；
+//   · 宏重复展开（`$($x),*`）、方括号 matcher、项位宏调用分号、转写器里的
+//     `#[derive]` / `impl { fn .. }`；
+//   · HashSet::contains（运行期方法面缺失）、impl 内 `Self`、trait 声明被静态调用
+//     静默返回 ()。
+test('解析与运行期', 'Rust 习惯写法：&\'static str / 关键字字段名 / 括号分组块表达式', () => {
+  const out = checkSrc(`struct Cfg { scale: String, graph: String, on: bool }
+fn label() -> &'static str { "ready" }
+fn main() -> Result<(), String> {
+    let c = Cfg { scale: String::from("micro"), graph: String::from("Loop"), on: true };
+    let t = (if c.on { 1 } else { 2 }) + 3;
+    println!("{} {} {} {}", c.scale, c.graph, c.on, label());
+    println!("{}", t);
+    Ok(())
+}`);
+  assert(out.includes('0 error'), `Rust 习惯写法应双端可解析：${out.slice(0, 600)}`);
+  if (fs.existsSync(DHV_RUST)) {
+    const p = path.join(TMP, 'rust-habits.hsl');
+    fs.writeFileSync(p, `struct Cfg { scale: String, graph: String, on: bool }
+fn label() -> &'static str { "ready" }
+fn main() -> Result<(), String> {
+    let c = Cfg { scale: String::from("micro"), graph: String::from("Loop"), on: true };
+    let t = (if c.on { 1 } else { 2 }) + 3;
+    println!("{} {} {} {}", c.scale, c.graph, c.on, label());
+    println!("{}", t);
+    Ok(())
+}
+`, 'utf-8');
+    const r = Bun.spawnSync([DHV_RUST, 'check', p], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
+    const ro = r.stdout.toString() + r.stderr.toString();
+    assert(!ro.includes('E0001'), `dhv(Rust) 不应报语法错误：${ro.slice(0, 600)}`);
+  }
+});
+test('解析与运行期', '宏重复展开：$($x),* 匹配与转录、零次重复、方括号 matcher', () => {
+  const out = runSrc(`macro_rules! sums { [$($x:literal),*] => { 0 $(+ $x)* } }
+fn main() -> Result<(), String> {
+    println!("{} {}", sums!(1, 2, 3), sums!());
+    Ok(())
+}`);
+  assert(/^6 0$/m.test(out), `重复宏应展开为 1+2+3 与空和（首行 "6 0"）：${out.slice(0, 400)}`);
+});
+test('解析与运行期', '项位宏调用：生成的 impl/fn 可用，尾部 ; 不孤立', () => {
+  const out = runSrc(`macro_rules! make_guard {
+    ($name:ident) => {
+        #[derive(Debug, Clone)]
+        struct $name { hits: i64 }
+        impl $name {
+            fn new() -> $name { $name { hits: 0 } }
+            fn bump(self) -> i64 { self.hits + 1 }
+        }
+    };
+}
+make_guard!(Counter);
+fn main() -> Result<(), String> {
+    let c = Counter::new();
+    println!("{}", c.bump());
+    Ok(())
+}`);
+  assert(/^1$/m.test(out), `宏生成的 impl 应可调用（bump 输出 1）：${out.slice(0, 500)}`);
+});
+test('解析与运行期', 'impl 内 Self：构造与静态调用都指向 impl 类型', () => {
+  const out = runSrc(`struct P { x: i64 }
+impl P {
+    fn new(x: i64) -> Self { Self { x } }
+    fn get(self) -> i64 { self.x }
+}
+fn main() -> Result<(), String> {
+    println!("{}", P::new(5).get());
+    Ok(())
+}`);
+  assert(/^5$/m.test(out), `Self 应解析到 P（get 输出 5）：${out.slice(0, 400)}`);
+});
+test('解析与运行期', 'HashSet：insert 单实参 + contains 可用（此前 HashMap 没有方法 contains）', () => {
+  const out = runSrc(`fn main() -> Result<(), String> {
+    let s = HashSet::new();
+    s.insert("a");
+    println!("{} {}", s.contains("a"), s.contains("b"));
+    Ok(())
+}`);
+  assert(/^true false$/m.test(out), `HashSet 语义应可用（"true false"）：${out.slice(0, 400)}`);
+});
+test('解析与运行期', 'trait 声明被静态调用：报可诊断错误（此前静默返回 () 垃圾值）', () => {
+  const out = runSrc(`trait G { fn get(self) -> i64; }
+struct Q {}
+impl G for Q { fn get(self) -> i64 { 7 } }
+fn main() -> Result<(), String> {
+    println!("{}", G::get(Q {}));
+    Ok(())
+}`);
+  assert(out.includes('trait 声明'), `静态调用 trait 声明应报错：${out.slice(0, 500)}`);
+});
+test('解析与运行期', 'S-1 / S-5 字面量形态进 check（双端同码）', () => {
+  const s1 = checkSrc(`fn main() -> i64 { if 1 { 0 } else { 1 } }`);
+  assert(s1.includes('S-1'), `if 1 应在 check 期报 S-1：${s1.slice(0, 300)}`);
+  const s5 = checkSrc(`fn main() -> i64 {\n    let x = 42?;\n    x\n}`);
+  assert(s5.includes('S-5'), `42? 应在 check 期报 S-5：${s5.slice(0, 300)}`);
+});
+
+
 async function main(): Promise<number> {
   console.log(`\n╔══════════════════════════════════════════════════════════════╗`);
   console.log(`║  HSL / DHV 严格测试套件 · ${cases.length} 个用例                       ║`);

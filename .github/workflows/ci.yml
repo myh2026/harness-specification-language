@@ -100,6 +100,26 @@ jobs:
         run: bun tests/hsl/run-all.ts
         timeout-minutes: 15
 
+  # ── Job 3b: 测试代码质量门禁（v0.2.73）────────────────────
+  # 「测试看起来绿、实际什么都没断言」是套件规模变大后的头号伪绿来源。此 job 机械
+  # 校验：.only / .skip、空串包含、恒真断言、空 catch、静默跳过、重复用例、无断言
+  # 用例（规则见 toolchain/tests/test-quality.ts 头注释）。--strict：warning 也阻断。
+  test-quality:
+    name: Test quality gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Run test-quality gate
+        working-directory: toolchain
+        run: bun tests/test-quality.ts --strict
+        timeout-minutes: 3
+
   # ── Job 6: HSL IDE 扩展（校验 + vsix 打包） ──────────────
   # 全链路 IDE（check/run/emit + 捆绑 dhv-ts）：发布级校验 + vsix 产物
   # （Release 的安装包由 release.yml 的 ide-vsix job 打同版本，此 job 先行门禁）。
