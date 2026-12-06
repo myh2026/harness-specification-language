@@ -248,7 +248,7 @@ jobs:
   # 双工具链门禁的另一车道：dhv(Rust) 编译器的 python 生成器
   # （v0.2.65 修复 50 项失败 → 全绿；四语料与 ts 车道同源）。
   # 构建 dhv release 后跑 scripts/ruff-gate.ts --rust-only --require-rust
-  #（--require-rust：二进制缺席 = 失败，不静默跳过）。
+  # （--require-rust：二进制缺席 = 失败，不静默跳过）。
   rust-ruff-gate:
     name: dhv (Rust) python ruff gate
     runs-on: ubuntu-latest

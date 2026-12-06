@@ -1,42 +1,27 @@
 #!/usr/bin/env bash
 # ============================================================================
-# .githooks/pre-commit —— 本地提交前监测（v0.2.73，可选启用）
+# .githooks/pre-commit —— 提交前质量门禁（正式入口：scripts/quality-gate.sh）
 # ============================================================================
-# 启用：git config core.hooksPath .githooks
+# 启用：git config core.hooksPath .githooks（仓库已配置）
 # 关闭：git config --unset core.hooksPath
 #
-# 只做「秒级」检查，避免本地提交变慢：
-#   · 测试文件有改动 → 跑测试质量门禁（tests/test-quality.ts --strict）
-#   · TypeScript 源有改动 → 语法级快速装载（bun 解析/转译，不做全量类型检查）
-# 全量回归（cargo test / conformance / run-all / ruff）由 CI 承担；
-# 本地可显式跑：HSL_PRECOMMIT_FULL=1 git commit ...
+# 默认跑 fast 门禁（约 1–2 分钟）：依赖锁 / 许可证 / ruff(ALL) / ruff format / mypy /
+# pytest(100% 分支覆盖) / prettier / ESLint / test-quality / markdownlint / yamllint /
+# cargo fmt / cargo clippy -D warnings。
+#
+# 需要跑全量（推送前 / 大改动）：HSL_PRECOMMIT_FULL=1 git commit ...
+#   = fast + cargo test + conformance + run-all + 38 语言生成物矩阵
+# 或直接：bash scripts/quality-gate.sh full
+#
+# 临时跳过（仅限明确知道后果）：git commit --no-verify（CI 仍会拦）
 # ============================================================================
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-staged="$(git diff --cached --name-only)"
+MODE="fast"
+[ "${HSL_PRECOMMIT_FULL:-0}" = "1" ] && MODE="full"
 
-if echo "$staged" | grep -qE '^toolchain/tests/'; then
-  echo "[pre-commit] 测试代码质量门禁（只看已暂存面的规则，秒级）"
-  ( cd toolchain && bun tests/test-quality.ts --strict )
-fi
-
-if echo "$staged" | grep -qE '^toolchain/dhv-ts/src/.*\.ts$'; then
-  echo "[pre-commit] TypeScript 源快速装载检查"
-  # bun 的转译器对语法错误立即报错；不做类型检查（bun-types 不在依赖树内，
-  # tsc --noEmit 本地会因缺少 bun-types 失败，类型面由 IDE / CI 兜底）。
-  # --external '*'：运行时依赖（z-ai-web-dev-sdk 等）不必安装即可完成语法转译。
-  # 输出到系统临时文件（--outfile=/dev/null 在 Windows 上会写出名为 nul 的文件）。
-  out="$(mktemp -u "${TMPDIR:-/tmp}/hsl-precommit-XXXXXX.js")"
-  ( cd toolchain/dhv-ts && bun build src/main.ts --target=bun --outfile="$out" --external '*' >/dev/null )
-  rm -f "$out"
-fi
-
-if [ "${HSL_PRECOMMIT_FULL:-0}" = "1" ]; then
-  echo "[pre-commit] 全量门禁（HSL_PRECOMMIT_FULL=1）：conformance + test-quality"
-  ( cd toolchain && bash tests/run_conformance.sh && bun tests/test-quality.ts --strict )
-fi
-
-echo "[pre-commit] 通过"
+echo "[pre-commit] 质量门禁（${MODE}）：bash scripts/quality-gate.sh ${MODE}"
+bash scripts/quality-gate.sh "$MODE"

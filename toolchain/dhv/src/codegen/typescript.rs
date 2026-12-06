@@ -198,7 +198,7 @@ impl CodegenBackend for TypeScriptBackend {
                     }
                     out.push_str(";\n");
                     // 便捷构造器函数
-                    out.push_str("\n");
+                    out.push('\n');
                     for v in &e.variants {
                         match &v.fields {
                             StructKind::Named(fields) => {
@@ -380,9 +380,8 @@ impl CodegenBackend for TypeScriptBackend {
             }
             Item::StaticResource(sr) => {
                 out.push_str(&format!(
-                    "// static resource {} (format: {})\n",
-                    sr.name.name,
-                    format!("{:?}", sr.kind)
+                    "// static resource {} (format: {:?})\n",
+                    sr.name.name, sr.kind
                 ));
             }
             Item::MacroRules(mr) => {
@@ -419,7 +418,7 @@ pub fn ts_type(ty: &Type) -> String {
                 .last()
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
-            let inner = p.generic_args.iter().next();
+            let inner = p.generic_args.first();
             match name.as_str() {
                 "bool" => "boolean".into(),
                 "String" | "str" | "char" => "string".into(),
@@ -833,7 +832,7 @@ fn ts_pattern(pat: &Pattern) -> String {
                     let pat = f
                         .pattern
                         .as_ref()
-                        .map(|p| ts_pattern(p))
+                        .map(ts_pattern)
                         .unwrap_or_else(|| ts_ident(&camel_case(&f.name.name)));
                     format!("{}: {}", camel_case(&f.name.name), pat)
                 })
@@ -1385,7 +1384,7 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
                     let val = f
                         .value
                         .as_ref()
-                        .map(|v| emit_expr_ts(v))
+                        .map(emit_expr_ts)
                         .unwrap_or_else(|| fname.clone());
                     format!("{}: {}", fname, val)
                 })
@@ -1515,15 +1514,15 @@ fn ts_std_method(receiver: &Expr, method: &str) -> (String, String) {
         "len" | "length" => (recv_str, "length".into()),
         "push" | "push_back" => (recv_str, "push".into()),
         "push_front" => (recv_str, "unshift".into()),
-        "pop" => (format!("{}", recv_str), "pop()".into()),
+        "pop" => (recv_str.to_string(), "pop()".into()),
         "contains" => (recv_str, "includes".into()),
         "is_empty" => (format!("{}.length", recv_str), "=== 0".into()),
-        "is_some" => (format!("{}", recv_str), "!= null".into()),
-        "is_none" => (format!("{}", recv_str), "== null".into()),
+        "is_some" => (recv_str.to_string(), "!= null".into()),
+        "is_none" => (recv_str.to_string(), "== null".into()),
         "is_ok" => (format!("!( {} instanceof Error)", recv_str), "".into()),
         "is_err" => (format!("{} instanceof Error", recv_str), "".into()),
-        "unwrap" => (format!("{}", recv_str), "!".into()),
-        "expect" => (format!("{}", recv_str), "!".into()),
+        "unwrap" => (recv_str.to_string(), "!".into()),
+        "expect" => (recv_str.to_string(), "!".into()),
         "clone" => (format!("_dhvClone({})", recv_str), "".into()),
         "clone_from" => (format!("_dhvClone({})", recv_str), "".into()),
         "to_vec" => (format!("[...{}]", recv_str), "".into()),
@@ -1639,7 +1638,7 @@ fn ts_format_macro(args: &MacroArgs) -> String {
 
 fn ts_literal(lit: &Literal) -> String {
     match &lit.kind {
-        LiteralKind::Str { value, .. } => format!("{}", value),
+        LiteralKind::Str { value, .. } => value.to_string(),
         LiteralKind::Bool(b) => {
             if *b {
                 "true".into()

@@ -1247,43 +1247,40 @@ fn single_pattern(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Pattern {
             let mut fields = Vec::new();
             let mut rest = false;
             for p in inner {
-                match p.as_rule() {
-                    Rule::struct_pattern_elem => {
-                        let fs = pair_span(&p, f);
-                        let elem: Vec<Pair<'_, Rule>> = p.into_inner().collect();
-                        match elem.as_slice() {
-                            [id, pat]
-                                if id.as_rule() == Rule::identifier
-                                    && pat.as_rule() == Rule::pattern =>
-                            {
+                if p.as_rule() == Rule::struct_pattern_elem {
+                    let fs = pair_span(&p, f);
+                    let elem: Vec<Pair<'_, Rule>> = p.into_inner().collect();
+                    match elem.as_slice() {
+                        [id, pat]
+                            if id.as_rule() == Rule::identifier
+                                && pat.as_rule() == Rule::pattern =>
+                        {
+                            fields.push(StructPatternField {
+                                name: ident(id.clone(), f),
+                                pattern: Some(pattern(pat.clone(), sess)),
+                                span: fs,
+                            });
+                        }
+                        [id, _] if id.as_rule() == Rule::pat_mut => {
+                            // { mut x }：elem = [pat_mut, identifier]
+                            if let Some(id2) = elem.get(1) {
                                 fields.push(StructPatternField {
-                                    name: ident(id.clone(), f),
-                                    pattern: Some(pattern(pat.clone(), sess)),
-                                    span: fs,
-                                });
-                            }
-                            [id, _] if id.as_rule() == Rule::pat_mut => {
-                                // { mut x }：elem = [pat_mut, identifier]
-                                if let Some(id2) = elem.get(1) {
-                                    fields.push(StructPatternField {
-                                        name: ident(id2.clone(), f),
-                                        pattern: None,
-                                        span: fs,
-                                    });
-                                }
-                            }
-                            [id] if id.as_rule() == Rule::identifier => {
-                                fields.push(StructPatternField {
-                                    name: ident(id.clone(), f),
+                                    name: ident(id2.clone(), f),
                                     pattern: None,
                                     span: fs,
                                 });
                             }
-                            [r] if r.as_rule() == Rule::rest_pattern => rest = true,
-                            _ => {}
                         }
+                        [id] if id.as_rule() == Rule::identifier => {
+                            fields.push(StructPatternField {
+                                name: ident(id.clone(), f),
+                                pattern: None,
+                                span: fs,
+                            });
+                        }
+                        [r] if r.as_rule() == Rule::rest_pattern => rest = true,
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
             PatternKind::Struct { path, fields, rest }
@@ -1792,8 +1789,8 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                 Rule::postfix_expression | Rule::ns_postfix_expression => {
                     // unary_expression 直接包裹 postfix（无 unary op）
                     let mut e = expr(first, sess);
-                    let mut ops = inner;
-                    while let Some(op) = ops.next() {
+                    let ops = inner;
+                    for op in ops {
                         e = apply_postfix(e, op, sess);
                     }
                     e
@@ -2250,7 +2247,8 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
     }
 }
 
-/// 闭包 body 的双态容器（block 或表达式）
+/// 闭包 body 的双态容器（block 或表达式）。内联（不装箱）：只在解析期短生命周期存在。
+#[allow(clippy::large_enum_variant)]
 enum BlockExprOrExpr {
     Block(BlockExpr),
     Expr(Expr),

@@ -168,8 +168,7 @@ fn dart_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "List<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(dart_generic_arg)
                         .unwrap_or_else(|| "dynamic".into())
                 ),
@@ -180,16 +179,14 @@ fn dart_type(ty: &Type) -> String {
                 "HashSet" | "BTreeSet" => format!(
                     "Set<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(dart_generic_arg)
                         .unwrap_or_else(|| "dynamic".into())
                 ),
                 "Option" => format!(
                     "{}?",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(dart_generic_arg)
                         .unwrap_or_else(|| "dynamic".into())
                 ),
@@ -538,7 +535,7 @@ fn dart_enum(e: &EnumDef) -> String {
         // Unit enum -> sealed class + static const instances
         let mut o = format!("sealed class {} {{\n", name);
         o.push_str(&format!("  const {}();\n", name));
-        o.push_str("\n");
+        o.push('\n');
         for v in &e.variants {
             let vn = dart_ident(&v.name.name);
             o.push_str(&format!("  static const {} {} = {}._();\n", name, vn, name));
@@ -712,11 +709,7 @@ fn dart_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
 }
 
 fn dart_impl(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| dart_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(dart_type).unwrap_or_default();
     let sn = dart_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("class {} extends {} {{\n", sn, tn)
@@ -1207,13 +1200,7 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             } else {
                 String::new()
             };
-            format!(
-                "{}({}{}{})",
-                name,
-                fs.join(", "),
-                if fs.is_empty() { "" } else { "" },
-                spread_str
-            )
+            format!("{}({}{})", name, fs.join(", "), spread_str)
         }
         ExprKind::Tuple(elems) => {
             let es: Vec<String> = elems.iter().map(|e| emit_expr_dart(e, 0)).collect();
@@ -1413,7 +1400,7 @@ fn dart_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| dart_pattern(p))
+                        .map(dart_pattern)
                         .unwrap_or_else(|| dart_ident(&f.name.name));
                     format!("{}: {}", fn_, p)
                 })
@@ -1430,7 +1417,7 @@ fn dart_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Or(elems) => elems
             .iter()
-            .map(|e| dart_pattern(e))
+            .map(dart_pattern)
             .collect::<Vec<_>>()
             .join(" | "),
         PatternKind::Range { lo, hi, inclusive } => {
@@ -1494,7 +1481,7 @@ pub fn emit_block_dart(be: &BlockExpr, indent: usize) -> String {
     if let Some(tail) = &be.tail {
         match &tail.kind {
             ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
-                o.push_str(&format!("{}", emit_expr_dart(tail, indent)));
+                o.push_str(&emit_expr_dart(tail, indent).to_string());
             }
             _ => {
                 o.push_str(&format!("{}{}\n", ind, emit_expr_dart(tail, 0)));

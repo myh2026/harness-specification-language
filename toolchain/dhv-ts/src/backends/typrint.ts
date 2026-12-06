@@ -34,7 +34,7 @@ export function printType(ty: HType | undefined, lang: LangSpec): string {
       return applyTypeMap('Vec', [printType(ty.elem, lang)], lang);
     case 'fnptr': {
       const params = ty.params.map((t) => printType(t, lang)).join(', ');
-      const ret = ty.ret ? printType(ty.ret, lang) : lang.types.unit ?? 'void';
+      const ret = ty.ret ? printType(ty.ret, lang) : (lang.types.unit ?? 'void');
       if (lang.id === 'rust') return `fn(${params}) -> ${ret}`;
       if (lang.id === 'typescript' || lang.id === 'javascript') return `(${params}) => ${ret}`;
       return `${ret} (*)(${params})`;
@@ -54,8 +54,15 @@ export function printType(ty: HType | undefined, lang: LangSpec): string {
 }
 
 const GENERIC_ARITY: Record<string, number> = {
-  Vec: 1, HashSet: 1, Option: 1, Box: 1, Rc: 1, Arc: 1,
-  HashMap: 2, BTreeMap: 2, Result: 2,
+  Vec: 1,
+  HashSet: 1,
+  Option: 1,
+  Box: 1,
+  Rc: 1,
+  Arc: 1,
+  HashMap: 2,
+  BTreeMap: 2,
+  Result: 2,
 };
 
 function applyTypeMap(name: string, args: string[], lang: LangSpec): string {

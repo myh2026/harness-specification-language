@@ -205,8 +205,7 @@ fn cs_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "List<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(cs_generic_arg)
                         .unwrap_or_else(|| "object".into())
                 ),
@@ -217,16 +216,14 @@ fn cs_type(ty: &Type) -> String {
                 "HashSet" => format!(
                     "HashSet<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(cs_generic_arg)
                         .unwrap_or_else(|| "object".into())
                 ),
                 "Option" => format!(
                     "{}?",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(cs_generic_arg)
                         .unwrap_or_else(|| "object".into())
                 ),
@@ -316,7 +313,7 @@ fn cs_struct(s: &StructDef) -> String {
             for (i, f) in fields.iter().enumerate() {
                 o.push_str(&format!("    public {} Item{};\n", cs_type(&f.ty), i + 1));
             }
-            o.push_str("\n");
+            o.push('\n');
             let ps: Vec<String> = fields
                 .iter()
                 .enumerate()
@@ -435,11 +432,7 @@ fn cs_trait(t: &TraitDef) -> String {
 
 fn cs_fn(f: &FnDef, class_name: Option<&str>) -> String {
     let name = cs_ident(&f.name.name);
-    let ret = f
-        .ret
-        .as_ref()
-        .map(|t| cs_type(t))
-        .unwrap_or_else(|| "void".into());
+    let ret = f.ret.as_ref().map(cs_type).unwrap_or_else(|| "void".into());
     let ps: Vec<String> = f.params.iter().filter_map(cs_param).collect();
     let mut o = String::new();
     if let Some(cls) = class_name {
@@ -458,7 +451,7 @@ fn cs_fn(f: &FnDef, class_name: Option<&str>) -> String {
     if class_name.is_some() {
         o.push_str("}\n");
     }
-    o.push_str("\n");
+    o.push('\n');
     o
 }
 
@@ -488,11 +481,7 @@ fn cs_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
 }
 
 fn cs_impl(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| cs_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(cs_type).unwrap_or_default();
     let sn = cs_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("public class {}Impl : {} {{\n", sn, tn)
@@ -638,7 +627,7 @@ pub fn emit_expr_cs(expr: &Expr, indent: usize) -> String {
             let mut o = format!(
                 "({}) ? {}",
                 emit_expr_cs(cond, 0),
-                emit_block_tail(&then, indent)
+                emit_block_tail(then, indent)
             );
             if let Some(els) = else_ {
                 o.push_str(&format!(" : {}", emit_expr_cs(els, 0)));
@@ -885,7 +874,7 @@ pub fn emit_expr_cs(expr: &Expr, indent: usize) -> String {
 fn emit_block_tail(be: &BlockExpr, indent: usize) -> String {
     let mut o = emit_block_cs(be, indent + 2);
     if let Some(tail) = &be.tail {
-        o.push_str(&format!("{}", emit_expr_cs(tail, 0)));
+        o.push_str(&emit_expr_cs(tail, 0).to_string());
     }
     o
 }
@@ -970,7 +959,7 @@ fn cs_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| cs_pattern(p))
+                        .map(cs_pattern)
                         .unwrap_or_else(|| cs_ident(&f.name.name));
                     format!("{} = {}", fn_, p)
                 })
@@ -978,14 +967,10 @@ fn cs_pattern(pat: &Pattern) -> String {
             format!("{} {{ {} }}", n, fs.join(", "))
         }
         PatternKind::Tuple { elems, .. } => {
-            let es: Vec<String> = elems.iter().map(|e| cs_pattern(e)).collect();
+            let es: Vec<String> = elems.iter().map(cs_pattern).collect();
             format!("({})", es.join(", "))
         }
-        PatternKind::Or(elems) => elems
-            .iter()
-            .map(|e| cs_pattern(e))
-            .collect::<Vec<_>>()
-            .join(" | "),
+        PatternKind::Or(elems) => elems.iter().map(cs_pattern).collect::<Vec<_>>().join(" | "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = cs_pattern(lo);
             let r = cs_pattern(hi);

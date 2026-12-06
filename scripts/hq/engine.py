@@ -349,14 +349,24 @@ class Runner:
                     "\n".join(sorted(dict.fromkeys(entries), key=mod_name)) + "\n", encoding="utf-8"
                 )
         elif kind == "go-mod":
-            (group.dir / "go.mod").write_text("module hqartifacts\n\ngo 1.22\n", encoding="utf-8")
+            # go 1.25：与校验包 full-suite/languages/go/go.mod 的语言版本一致
+            (group.dir / "go.mod").write_text("module hqartifacts\n\ngo 1.25\n", encoding="utf-8")
         elif kind == "tsconfig":
+            # strict 之外再加编译器提供的全部严格开关（最严口径）
             config = {
                 "compilerOptions": {
                     "target": "ES2022",
                     "module": "esnext",
                     "moduleResolution": "bundler",
                     "strict": True,
+                    "noUncheckedIndexedAccess": True,
+                    "exactOptionalPropertyTypes": True,
+                    "noImplicitReturns": True,
+                    "noImplicitOverride": True,
+                    "noFallthroughCasesInSwitch": True,
+                    "noUnusedLocals": True,
+                    "noUnusedParameters": True,
+                    "forceConsistentCasingInFileNames": True,
                     "noEmit": True,
                     "skipLibCheck": True,
                     "allowImportingTsExtensions": True,
@@ -367,21 +377,37 @@ class Runner:
             }
             (group.dir / "tsconfig.json").write_text(json.dumps(config, indent=1), encoding="utf-8")
         elif kind == "pyright":
-            # 产物目录不在仓库内：显式 include + extraPaths（同目录平铺导入可解析）
+            # 产物目录不在仓库内：显式 include + extraPaths（同目录平铺导入可解析）。
+            # strict：pyright 最严模式（standard 是次严档）
             config = {
                 "include": [f.name for f in group.files],
                 "extraPaths": ["."],
-                "typeCheckingMode": "standard",
+                "typeCheckingMode": "strict",
                 "pythonVersion": "3.11",
             }
             (group.dir / "pyrightconfig.json").write_text(
                 json.dumps(config, indent=1), encoding="utf-8"
             )
+        elif kind == "dart-options":
+            # Dart 分析器的三个严格模式（Dart 3 语言级开关）；lint 规则集不能用
+            # package:lints（产物不是 pub 包，无法解析包内 include），保持 SDK 内置核心规则
+            (group.dir / "analysis_options.yaml").write_text(
+                "analyzer:\n"
+                "  language:\n"
+                "    strict-casts: true\n"
+                "    strict-inference: true\n"
+                "    strict-raw-types: true\n",
+                encoding="utf-8",
+            )
         elif kind == "ktlint":
             # 文件名的权威位置是 HSL 的 project 投射路径（用户指定）；ktlint 的
             # filename 规则要求文件名呼应唯一顶层类 —— 与投射路径约定冲突，按官方开关关闭。
+            # function-signature：生成物按「单行签名」投射（契约桩 / 行宽受控）；ktlint 1.8 的
+            # 参数数阈值默认 2，会把三参数函数强行折行 —— 阈值调到 8，超宽签名仍按规则折行。
             (group.dir / ".editorconfig").write_text(
-                "root = true\n\n[*.kt]\nktlint_standard_filename = disabled\n",
+                "root = true\n\n[*.kt]\n"
+                "ktlint_standard_filename = disabled\n"
+                "ktlint_function_signature_rule_force_multiline_when_parameter_count_greater_or_equal_than = 8\n",
                 encoding="utf-8",
             )
         elif kind in {"csproj", "fsproj", "vbproj"}:

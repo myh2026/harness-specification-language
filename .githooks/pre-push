@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# ============================================================================
+# .githooks/pre-push —— 推送前全量门禁（fast + 全部测试套件 + 生成物矩阵）
+# ============================================================================
+# 推送是外发动作：本钩子跑 full（约 20 分钟）。CI 侧同样跑这些检查。
+# 临时跳过（仅限明确知道后果）：SKIP=quality-gate-full git push ... 或 --no-verify
+# ============================================================================
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+echo "[pre-push] 质量门禁（full）：bash scripts/quality-gate.sh full"
+bash scripts/quality-gate.sh full

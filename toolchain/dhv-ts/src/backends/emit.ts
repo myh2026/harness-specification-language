@@ -37,23 +37,27 @@ function collectTypeRefs(item: A.Item, out: Set<string>): void {
         out.add(t.segs[0]!);
         for (const a of t.args ?? []) walkType(a);
         break;
-      case 'ref': case 'paren':
+      case 'ref':
+      case 'paren':
         walkType(t.inner);
         break;
       case 'tuple':
         for (const i of t.items) walkType(i);
         break;
-      case 'array': case 'slice':
+      case 'array':
+      case 'slice':
         walkType(t.elem);
         break;
       case 'fnptr':
         for (const p of t.params) walkType(p);
         walkType(t.ret);
         break;
-      case 'dyn': case 'implt':
+      case 'dyn':
+      case 'implt':
         for (const b of t.bounds) out.add(b);
         break;
-      default: break;
+      default:
+        break;
     }
   };
   const walkExpr = (e?: A.Expr): void => {
@@ -62,50 +66,127 @@ function collectTypeRefs(item: A.Item, out: Set<string>): void {
       case 'path':
         if (e.segs.length >= 2) out.add(e.segs[0]!);
         break;
-      case 'binary': walkExpr(e.lhs); walkExpr(e.rhs); break;
-      case 'unary': walkExpr(e.operand); break;
-      case 'assign': walkExpr(e.target); walkExpr(e.value); break;
-      case 'call': walkExpr(e.callee); for (const a of e.args) walkExpr(a); break;
-      case 'method': walkExpr(e.recv); for (const a of e.args) walkExpr(a); for (const g of e.generics ?? []) walkType(g); break;
-      case 'field': walkExpr(e.recv); break;
-      case 'index': walkExpr(e.recv); walkExpr(e.index); break;
-      case 'slice': walkExpr(e.recv); walkExpr(e.lo); walkExpr(e.hi); break;
-      case 'range': walkExpr(e.lo); walkExpr(e.hi); break;
-      case 'try': case 'await': walkExpr(e.expr); break;
-      case 'cast': walkExpr(e.expr); walkType(e.ty); break;
-      case 'tuple': for (const i of e.items) walkExpr(i); break;
-      case 'array': for (const i of e.items) walkExpr(i); break;
-      case 'arrayrep': walkExpr(e.value); walkExpr(e.count); break;
+      case 'binary':
+        walkExpr(e.lhs);
+        walkExpr(e.rhs);
+        break;
+      case 'unary':
+        walkExpr(e.operand);
+        break;
+      case 'assign':
+        walkExpr(e.target);
+        walkExpr(e.value);
+        break;
+      case 'call':
+        walkExpr(e.callee);
+        for (const a of e.args) walkExpr(a);
+        break;
+      case 'method':
+        walkExpr(e.recv);
+        for (const a of e.args) walkExpr(a);
+        for (const g of e.generics ?? []) walkType(g);
+        break;
+      case 'field':
+        walkExpr(e.recv);
+        break;
+      case 'index':
+        walkExpr(e.recv);
+        walkExpr(e.index);
+        break;
+      case 'slice':
+        walkExpr(e.recv);
+        walkExpr(e.lo);
+        walkExpr(e.hi);
+        break;
+      case 'range':
+        walkExpr(e.lo);
+        walkExpr(e.hi);
+        break;
+      case 'try':
+      case 'await':
+        walkExpr(e.expr);
+        break;
+      case 'cast':
+        walkExpr(e.expr);
+        walkType(e.ty);
+        break;
+      case 'tuple':
+        for (const i of e.items) walkExpr(i);
+        break;
+      case 'array':
+        for (const i of e.items) walkExpr(i);
+        break;
+      case 'arrayrep':
+        walkExpr(e.value);
+        walkExpr(e.count);
+        break;
       case 'struct':
         out.add(e.segs[0]!);
         for (const f of e.fields) walkExpr(f.value ?? f.base);
         break;
       case 'closure':
-        for (const p of e.params) { walkPat(p.pat); walkType(p.ty); }
+        for (const p of e.params) {
+          walkPat(p.pat);
+          walkType(p.ty);
+        }
         walkType(e.ret);
         walkExpr(e.body);
         break;
-      case 'if': walkExpr(e.cond); walkExpr(e.then); walkExpr(e.els); break;
-      case 'iflet': walkPat(e.pat); walkExpr(e.expr); walkExpr(e.then); walkExpr(e.els); break;
+      case 'if':
+        walkExpr(e.cond);
+        walkExpr(e.then);
+        walkExpr(e.els);
+        break;
+      case 'iflet':
+        walkPat(e.pat);
+        walkExpr(e.expr);
+        walkExpr(e.then);
+        walkExpr(e.els);
+        break;
       case 'match':
         walkExpr(e.expr);
-        for (const arm of e.arms) { walkPat(arm.pattern); walkExpr(arm.guard); walkExpr(arm.body); }
+        for (const arm of e.arms) {
+          walkPat(arm.pattern);
+          walkExpr(arm.guard);
+          walkExpr(arm.body);
+        }
         break;
-      case 'block': case 'asyncblock':
+      case 'block':
+      case 'asyncblock':
         for (const s of e.stmts) walkStmt(s);
         break;
-      case 'loop': walkExpr(e.body); break;
-      case 'while': walkExpr(e.cond); walkExpr(e.body); break;
-      case 'whilelet': walkPat(e.pat); walkExpr(e.expr); walkExpr(e.body); break;
-      case 'for': walkPat(e.pat); walkExpr(e.iter); walkExpr(e.body); break;
-      case 'break': walkExpr(e.value); break;
-      case 'return': walkExpr(e.value); break;
+      case 'loop':
+        walkExpr(e.body);
+        break;
+      case 'while':
+        walkExpr(e.cond);
+        walkExpr(e.body);
+        break;
+      case 'whilelet':
+        walkPat(e.pat);
+        walkExpr(e.expr);
+        walkExpr(e.body);
+        break;
+      case 'for':
+        walkPat(e.pat);
+        walkExpr(e.iter);
+        walkExpr(e.body);
+        break;
+      case 'break':
+        walkExpr(e.value);
+        break;
+      case 'return':
+        walkExpr(e.value);
+        break;
       case 'macro':
         // 宏树只收集多段路径 token（如 Action::CallTool）
         walkTokenTree(e.tree, out);
         break;
-      case 'native': case 'unit': break;
-      default: break;
+      case 'native':
+      case 'unit':
+        break;
+      default:
+        break;
     }
   };
   const walkTokenTree = (t: A.TokenTree, acc: Set<string>): void => {
@@ -116,7 +197,12 @@ function collectTypeRefs(item: A.Item, out: Set<string>): void {
       if (cur.t === 'tok' && cur.tok.kind === 'ident' && i + 2 < toks.length) {
         const sep = toks[i + 1]!;
         const nxt = toks[i + 2]!;
-        if (sep.t === 'tok' && sep.tok.text === '::' && nxt.t === 'tok' && nxt.tok.kind === 'ident') {
+        if (
+          sep.t === 'tok' &&
+          sep.tok.text === '::' &&
+          nxt.t === 'tok' &&
+          nxt.tok.kind === 'ident'
+        ) {
           acc.add(cur.tok.text);
         }
       }
@@ -140,28 +226,50 @@ function collectTypeRefs(item: A.Item, out: Set<string>): void {
       case 'path':
         if (p.segs.length >= 2) out.add(p.segs[0]!);
         break;
-      case 'binding': walkPat(p.sub); break;
-      case 'tuple': for (const i of p.items) walkPat(i); break;
+      case 'binding':
+        walkPat(p.sub);
+        break;
+      case 'tuple':
+        for (const i of p.items) walkPat(i);
+        break;
       case 'struct':
         if (p.segs.length >= 1) out.add(p.segs[0]!);
         for (const f of p.fields) walkPat(f.pat);
         break;
-      case 'or': for (const a of p.alts) walkPat(a); break;
-      case 'range': walkPat(p.lo); walkPat(p.hi); break;
-      default: break;
+      case 'or':
+        for (const a of p.alts) walkPat(a);
+        break;
+      case 'range':
+        walkPat(p.lo);
+        walkPat(p.hi);
+        break;
+      default:
+        break;
     }
   };
   const walkFn = (f: A.FnDef): void => {
-    for (const p of f.params) { walkPat(p.pat); walkType(p.ty); }
+    for (const p of f.params) {
+      walkPat(p.pat);
+      walkType(p.ty);
+    }
     walkType(f.ret);
     for (const s of f.body ?? []) walkStmt(s);
   };
   const walkStmt = (s: A.Stmt): void => {
     switch (s.kind) {
-      case 'let': walkPat(s.pat); walkType(s.ty); walkExpr(s.init); break;
-      case 'expr': walkExpr(s.expr); break;
-      case 'item': walkItem(s.item); break;
-      default: break;
+      case 'let':
+        walkPat(s.pat);
+        walkType(s.ty);
+        walkExpr(s.init);
+        break;
+      case 'expr':
+        walkExpr(s.expr);
+        break;
+      case 'item':
+        walkItem(s.item);
+        break;
+      default:
+        break;
     }
   };
   const walkItem = (it: A.Item): void => {
@@ -191,14 +299,22 @@ function collectTypeRefs(item: A.Item, out: Set<string>): void {
         for (const t of it.traitArgs ?? []) walkType(t);
         for (const m of it.methods) walkFn(m);
         break;
-      case 'fn': walkFn(it.fn); break;
-      case 'const': walkType(it.ty); walkExpr(it.value); break;
-      case 'typealias': walkType(it.value); break;
+      case 'fn':
+        walkFn(it.fn);
+        break;
+      case 'const':
+        walkType(it.ty);
+        walkExpr(it.value);
+        break;
+      case 'typealias':
+        walkType(it.value);
+        break;
       case 'graph':
         // graph 脚手架（monolith/microkernel）为通用插件注册表/循环骨架 ——
         // 不活体引用类型（类型名只出现在 HSL 镜像注释里），不参与依赖接线
         break;
-      default: break;
+      default:
+        break;
     }
   };
   walkItem(item);
@@ -246,10 +362,18 @@ function collectCallableRefs(
         const prev = toks[i - 1];
         const followedByScope = nxt && nxt.t === 'tok' && nxt.tok.text === '::';
         const precededByScope = prev && prev.t === 'tok' && prev.tok.text === '::';
-        if (programCallables.has(cur.tok.text) && !followedByScope && !precededByScope) fnRefs.add(cur.tok.text);
+        if (programCallables.has(cur.tok.text) && !followedByScope && !precededByScope)
+          fnRefs.add(cur.tok.text);
         const sep = toks[i + 1];
         const varr = toks[i + 2];
-        if (sep && sep.t === 'tok' && sep.tok.text === '::' && varr && varr.t === 'tok' && varr.tok.kind === 'ident') {
+        if (
+          sep &&
+          sep.t === 'tok' &&
+          sep.tok.text === '::' &&
+          varr &&
+          varr.t === 'tok' &&
+          varr.tok.kind === 'ident'
+        ) {
           variantOf([cur.tok.text, varr.tok.text]);
         }
       }
@@ -263,20 +387,58 @@ function collectCallableRefs(
         if (e.segs.length === 1 && programCallables.has(e.segs[0]!)) fnRefs.add(e.segs[0]!);
         if (e.segs.length === 2) variantOf(e.segs);
         break;
-      case 'binary': walkExpr(e.lhs); walkExpr(e.rhs); break;
-      case 'unary': walkExpr(e.operand); break;
-      case 'assign': walkExpr(e.target); walkExpr(e.value); break;
-      case 'call': walkExpr(e.callee); for (const a of e.args) walkExpr(a); break;
-      case 'method': walkExpr(e.recv); for (const a of e.args) walkExpr(a); break;
-      case 'field': walkExpr(e.recv); break;
-      case 'index': walkExpr(e.recv); walkExpr(e.index); break;
-      case 'slice': walkExpr(e.recv); walkExpr(e.lo); walkExpr(e.hi); break;
-      case 'range': walkExpr(e.lo); walkExpr(e.hi); break;
-      case 'try': case 'await': walkExpr(e.expr); break;
-      case 'cast': walkExpr(e.expr); break;
-      case 'tuple': for (const i of e.items) walkExpr(i); break;
-      case 'array': for (const i of e.items) walkExpr(i); break;
-      case 'arrayrep': walkExpr(e.value); walkExpr(e.count); break;
+      case 'binary':
+        walkExpr(e.lhs);
+        walkExpr(e.rhs);
+        break;
+      case 'unary':
+        walkExpr(e.operand);
+        break;
+      case 'assign':
+        walkExpr(e.target);
+        walkExpr(e.value);
+        break;
+      case 'call':
+        walkExpr(e.callee);
+        for (const a of e.args) walkExpr(a);
+        break;
+      case 'method':
+        walkExpr(e.recv);
+        for (const a of e.args) walkExpr(a);
+        break;
+      case 'field':
+        walkExpr(e.recv);
+        break;
+      case 'index':
+        walkExpr(e.recv);
+        walkExpr(e.index);
+        break;
+      case 'slice':
+        walkExpr(e.recv);
+        walkExpr(e.lo);
+        walkExpr(e.hi);
+        break;
+      case 'range':
+        walkExpr(e.lo);
+        walkExpr(e.hi);
+        break;
+      case 'try':
+      case 'await':
+        walkExpr(e.expr);
+        break;
+      case 'cast':
+        walkExpr(e.expr);
+        break;
+      case 'tuple':
+        for (const i of e.items) walkExpr(i);
+        break;
+      case 'array':
+        for (const i of e.items) walkExpr(i);
+        break;
+      case 'arrayrep':
+        walkExpr(e.value);
+        walkExpr(e.count);
+        break;
       case 'struct':
         variantOf(e.segs);
         for (const f of e.fields) walkExpr(f.value ?? f.base);
@@ -285,43 +447,89 @@ function collectCallableRefs(
         for (const p of e.params) walkPat(p.pat);
         walkExpr(e.body);
         break;
-      case 'if': walkExpr(e.cond); walkExpr(e.then); walkExpr(e.els); break;
-      case 'iflet': walkPat(e.pat); walkExpr(e.expr); walkExpr(e.then); walkExpr(e.els); break;
+      case 'if':
+        walkExpr(e.cond);
+        walkExpr(e.then);
+        walkExpr(e.els);
+        break;
+      case 'iflet':
+        walkPat(e.pat);
+        walkExpr(e.expr);
+        walkExpr(e.then);
+        walkExpr(e.els);
+        break;
       case 'match':
         walkExpr(e.expr);
-        for (const arm of e.arms) { walkPat(arm.pattern); walkExpr(arm.guard); walkExpr(arm.body); }
+        for (const arm of e.arms) {
+          walkPat(arm.pattern);
+          walkExpr(arm.guard);
+          walkExpr(arm.body);
+        }
         break;
-      case 'block': case 'asyncblock':
+      case 'block':
+      case 'asyncblock':
         for (const s of e.stmts) walkStmt(s);
         break;
-      case 'loop': walkExpr(e.body); break;
-      case 'while': walkExpr(e.cond); walkExpr(e.body); break;
-      case 'whilelet': walkPat(e.pat); walkExpr(e.expr); walkExpr(e.body); break;
-      case 'for': walkPat(e.pat); walkExpr(e.iter); walkExpr(e.body); break;
-      case 'break': walkExpr(e.value); break;
-      case 'return': walkExpr(e.value); break;
+      case 'loop':
+        walkExpr(e.body);
+        break;
+      case 'while':
+        walkExpr(e.cond);
+        walkExpr(e.body);
+        break;
+      case 'whilelet':
+        walkPat(e.pat);
+        walkExpr(e.expr);
+        walkExpr(e.body);
+        break;
+      case 'for':
+        walkPat(e.pat);
+        walkExpr(e.iter);
+        walkExpr(e.body);
+        break;
+      case 'break':
+        walkExpr(e.value);
+        break;
+      case 'return':
+        walkExpr(e.value);
+        break;
       case 'macro':
         // v0.2.51：宏树内的函数调用（ident 后跟 `(`）与 Enum::Variant 对 ——
         // vec![...] / format! 实参里的构造与调用此前完全不接线
         walkCallableTokenTree(e.tree);
         break;
-      case 'native': case 'unit': break;
-      default: break;
+      case 'native':
+      case 'unit':
+        break;
+      default:
+        break;
     }
   };
   const walkPat = (p?: A.Pattern): void => {
     if (!p) return;
     switch (p.kind) {
-      case 'path': variantOf(p.segs); break;
-      case 'binding': walkPat(p.sub); break;
-      case 'tuple': for (const i of p.items) walkPat(i); break;
+      case 'path':
+        variantOf(p.segs);
+        break;
+      case 'binding':
+        walkPat(p.sub);
+        break;
+      case 'tuple':
+        for (const i of p.items) walkPat(i);
+        break;
       case 'struct':
         variantOf(p.segs);
         for (const f of p.fields) walkPat(f.pat);
         break;
-      case 'or': for (const a of p.alts) walkPat(a); break;
-      case 'range': walkPat(p.lo); walkPat(p.hi); break;
-      default: break;
+      case 'or':
+        for (const a of p.alts) walkPat(a);
+        break;
+      case 'range':
+        walkPat(p.lo);
+        walkPat(p.hi);
+        break;
+      default:
+        break;
     }
   };
   const walkFn = (f: A.FnDef): void => {
@@ -329,23 +537,39 @@ function collectCallableRefs(
   };
   const walkStmt = (s: A.Stmt): void => {
     switch (s.kind) {
-      case 'let': walkPat(s.pat); walkExpr(s.init); break;
-      case 'expr': walkExpr(s.expr); break;
-      case 'item': walkItem(s.item); break;
-      default: break;
+      case 'let':
+        walkPat(s.pat);
+        walkExpr(s.init);
+        break;
+      case 'expr':
+        walkExpr(s.expr);
+        break;
+      case 'item':
+        walkItem(s.item);
+        break;
+      default:
+        break;
     }
   };
   const walkItem = (it: A.Item): void => {
     switch (it.kind) {
       case 'trait':
-        for (const ti of it.items) { if (ti.fn) walkFn(ti.fn); walkExpr(ti.value); }
+        for (const ti of it.items) {
+          if (ti.fn) walkFn(ti.fn);
+          walkExpr(ti.value);
+        }
         break;
       case 'impl':
         for (const m of it.methods) walkFn(m);
         break;
-      case 'fn': walkFn(it.fn); break;
-      case 'const': walkExpr(it.value); break;
-      default: break;   // 类型项不含可执行体；graph 脚手架不活体引用
+      case 'fn':
+        walkFn(it.fn);
+        break;
+      case 'const':
+        walkExpr(it.value);
+        break;
+      default:
+        break; // 类型项不含可执行体；graph 脚手架不活体引用
     }
   };
   walkItem(item);
@@ -353,7 +577,9 @@ function collectCallableRefs(
 
 /** posix 相对路径（去扩展名），保证以 ./ 开头 —— ts/js import 专用 */
 function tsImportPath(fromFile: string, toFile: string): string {
-  const rel = path.posix.normalize(path.posix.relative(path.posix.dirname(fromFile), toFile)).replace(/\.[tj]s$/, '');
+  const rel = path.posix
+    .normalize(path.posix.relative(path.posix.dirname(fromFile), toFile))
+    .replace(/\.[tj]s$/, '');
   return rel.startsWith('.') ? rel : `./${rel}`;
 }
 
@@ -369,7 +595,8 @@ function snakeUpperLocal(s: string): string {
  * 脚手架的 crate 根在 `gen/rust/`，`crate::gen` 不存在 —— 真机 rustc E0433。
  */
 function rustModulePath(targetFile: string, base = ''): string | null {
-  const rel = base && targetFile.startsWith(base + '/') ? targetFile.slice(base.length + 1) : targetFile;
+  const rel =
+    base && targetFile.startsWith(base + '/') ? targetFile.slice(base.length + 1) : targetFile;
   const parts = rel.replace(/\.rs$/, '').split('/').filter(Boolean);
   if (parts.length === 0) return null;
   for (const p of parts) if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(p)) return null;
@@ -417,7 +644,8 @@ function importHeaderForFnDeps(
 
   const fnRefs = new Set<string>();
   const variantRefs = new Set<string>();
-  for (const pi of agg.items) collectCallableRefs(pi.item, programCallables, knownEnums, fnRefs, variantRefs);
+  for (const pi of agg.items)
+    collectCallableRefs(pi.item, programCallables, knownEnums, fnRefs, variantRefs);
 
   const localNames = new Set(agg.items.map((i) => i.name));
   // 本文件枚举项的变体是本地可见的（变体类/工厂生成在同一文件）
@@ -425,10 +653,13 @@ function importHeaderForFnDeps(
   for (const pi of agg.items) {
     // ProjectedItem 的 kind 是投射侧标签，TS 无法据此窄化 item 联合；此处按
     // kind === 'enum' 的语义前提取变体表（运行期由投射侧保证）。
-    if (pi.kind === 'enum') for (const v of (pi.item as Extract<A.Item, { kind: 'enum' }>).variants) localVariants.add(v.name);
+    if (pi.kind === 'enum')
+      for (const v of (pi.item as Extract<A.Item, { kind: 'enum' }>).variants)
+        localVariants.add(v.name);
   }
   // 变体接线仅展平裸名的语言；fn/常量接线全活体语言适用
-  const flattensVariants = langId === 'python' || langId === 'typescript' || langId === 'javascript';
+  const flattensVariants =
+    langId === 'python' || langId === 'typescript' || langId === 'javascript';
 
   const bySrc = new Map<string, string[]>();
   const addWired = (name: string, loc: { path: string } | undefined): void => {
@@ -444,7 +675,9 @@ function importHeaderForFnDeps(
       // v0.2.55 L-16 修复（诚实协议补角）：本语言未投射的被引用可调用项此前静默
       // 漏接 —— 生成物引用未定义名，import 期/运行期 ReferenceError 才暴露
       // （与 X-1 类型未投射、X-2 跨目录不可接线的口径对齐：emit 期即告警）。
-      warnings.push(`X-5：${relPath} 引用函数/常量 ${name} 未投射到 ${langId}（生成物将引用未定义名，运行期报错 —— 请在 project{} 中补投该目标）`);
+      warnings.push(
+        `X-5：${relPath} 引用函数/常量 ${name} 未投射到 ${langId}（生成物将引用未定义名，运行期报错 —— 请在 project{} 中补投该目标）`,
+      );
       continue;
     }
     addWired(name, loc);
@@ -457,13 +690,18 @@ function importHeaderForFnDeps(
       // `import { Low } ... Export named 'Low' not found`）。python 有同名类
       // （class Low）✓ 不受影响。判据：variantOf 对单元变体双注册（原名 + snakeUpper），
       // 若 snakeUpper 形态也在引用集 → ts/js 跳过原名（snakeUpper 孪生会被单独接线）。
-      if ((langId === 'typescript' || langId === 'javascript')
-        && name !== snakeUpperLocal(name) && variantRefs.has(snakeUpperLocal(name))) {
+      if (
+        (langId === 'typescript' || langId === 'javascript') &&
+        name !== snakeUpperLocal(name) &&
+        variantRefs.has(snakeUpperLocal(name))
+      ) {
         continue;
       }
       const loc = variantLoc.get(langId)?.get(name);
       if (!loc) {
-        warnings.push(`X-5：${relPath} 引用枚举变体 ${name} 未投射到 ${langId}（生成物将引用未定义名，运行期报错 —— 请在 project{} 中补投该枚举）`);
+        warnings.push(
+          `X-5：${relPath} 引用枚举变体 ${name} 未投射到 ${langId}（生成物将引用未定义名，运行期报错 —— 请在 project{} 中补投该枚举）`,
+        );
         continue;
       }
       addWired(name, loc);
@@ -480,12 +718,15 @@ function importHeaderForFnDeps(
         if (path.posix.dirname(src) === path.posix.dirname(relPath)) {
           out.push(`from ${stem} import ${names.join(', ')}`);
         } else {
-          warnings.push(`X-2：${relPath} 引用函数/常量/变体 ${names.join(', ')}（位于 ${src}，跨目录 python 导入需手动接线）`);
+          warnings.push(
+            `X-2：${relPath} 引用函数/常量/变体 ${names.join(', ')}（位于 ${src}，跨目录 python 导入需手动接线）`,
+          );
         }
       }
       break;
     }
-    case 'typescript': case 'javascript': {
+    case 'typescript':
+    case 'javascript': {
       for (const [src, names] of srcEntries) {
         out.push(`import { ${names.join(', ')} } from '${tsImportPath(relPath, src)}';`);
       }
@@ -495,7 +736,10 @@ function importHeaderForFnDeps(
       for (const [src, names] of srcEntries) {
         const mod = rustModulePath(src, rustBase);
         if (mod) out.push(`use crate::${mod}::{${names.join(', ')}};`);
-        else warnings.push(`X-3：${relPath} 引用函数/常量 ${names.join(', ')}（${src} 不是合法 rust 模块路径，需手动 use 接线）`);
+        else
+          warnings.push(
+            `X-3：${relPath} 引用函数/常量 ${names.join(', ')}（${src} 不是合法 rust 模块路径，需手动 use 接线）`,
+          );
       }
       break;
     }
@@ -503,12 +747,15 @@ function importHeaderForFnDeps(
       // 同包（hsl）免导入；跨目录 = 跨包，诚实告警
       for (const [src, names] of srcEntries) {
         if (path.posix.dirname(src) !== path.posix.dirname(relPath)) {
-          warnings.push(`X-4：${relPath} 引用函数/常量 ${names.join(', ')}（位于 ${src}，跨目录 go 包需手动接线）`);
+          warnings.push(
+            `X-4：${relPath} 引用函数/常量 ${names.join(', ')}（位于 ${src}，跨目录 go 包需手动接线）`,
+          );
         }
       }
       break;
     }
-    default: break;   // cpp 内联兜底路径同类型接线（fn 依赖罕见，留空）
+    default:
+      break; // cpp 内联兜底路径同类型接线（fn 依赖罕见，留空）
   }
   return { lines: out, unusedVariants: new Set() };
 }
@@ -534,7 +781,42 @@ function warnTopLevelTypeRefs(
     if (langTypes?.has(name)) continue; // 已投射（可能在他文件，同包/命名空间裸名可见）
     if (allTypes.has(name)) {
       const langLabel = agg.lang === 'java' ? 'Java' : 'C#';
-      warnings.push(`X-1：类型 ${name} 被 ${relPath} 引用但未投射到 ${langLabel}（生成物引用未定义名）`);
+      warnings.push(
+        `X-1：类型 ${name} 被 ${relPath} 引用但未投射到 ${langLabel}（生成物引用未定义名）`,
+      );
+    }
+  }
+}
+
+/**
+ * 计算一个物理文件的跨文件类型依赖接线行（置于文件头 prelude 之后、项声明之前）。
+ * 只对 full/logic 级语言接线；contract 级不接线（围栏纪律）。
+ */
+function collectDelegatedDefaultRefs(
+  items: ProjectedItem[],
+  traits: EmitCtx['traits'],
+  out: Set<string>,
+): void {
+  if (!traits) return;
+  // python：实现类型的类体会补「未被覆盖的 trait 默认方法」（委托或如实桩），其签名类型随之
+  // 出现在本文件 —— 纳入类型接线 / X-1 判定（否则 F821：签名里的类型未定义，nova 实测）。
+  // 只收签名（合成空函数体）：默认体自己的类型依赖属于 trait 所在文件。
+  const defined = new Set<string>();
+  const traitImpls: (A.Item & { kind: 'impl' })[] = [];
+  for (const pi of items) {
+    if (pi.item.kind !== 'impl') continue;
+    for (const m of pi.item.methods) defined.add(m.name);
+    if (pi.item.traitSegs?.length) traitImpls.push(pi.item);
+  }
+  for (const impl of traitImpls) {
+    const trait = traits.get(impl.traitSegs!.join('::'));
+    if (!trait) continue;
+    for (const ti of trait.items) {
+      if (ti.kind !== 'fn' || !ti.fn?.body || defined.has(ti.name)) continue;
+      collectTypeRefs(
+        { kind: 'fn', fn: { ...ti.fn, body: [] }, attrs: [], exported: false, span: ti.fn.span },
+        out,
+      );
     }
   }
 }
@@ -555,11 +837,17 @@ function importHeaderForTypeDeps(
   const langId = agg.lang;
   const lang = ctx.lang;
   const tier = codegenTier(lang);
-  if (tier === 'contract' || tier === 'static') return [];
+  // 可表达跨文件类型导入的 contract 级后端：签名里引用别的文件的类型必须接线，
+  // 否则目标语言直接报「未声明标识符」（zig build-obj / dmd / nim / crystal 实测）。
+  // 其余 contract / static 后端不接线（围栏纪律）。
+  const CONTRACT_IMPORTABLE: ReadonlySet<string> = new Set(['zig', 'd', 'nim', 'crystal', 'dart']);
+  if (tier === 'static') return [];
+  if (tier === 'contract' && !CONTRACT_IMPORTABLE.has(langId)) return [];
 
   // 收集本文件全部项引用的类型名
   const refs = new Set<string>();
   for (const pi of agg.items) collectTypeRefs(pi.item, refs);
+  if (langId === 'python') collectDelegatedDefaultRefs(agg.items, ctx.traits, refs);
 
   const localNames = new Set(agg.items.map((i) => i.name));
   const langTypes = typeLoc.get(langId);
@@ -572,10 +860,15 @@ function importHeaderForTypeDeps(
     if (localNames.has(name) || noted.has(name)) continue;
     const loc = langTypes?.get(name);
     if (!loc) {
-      // 类型未被投射到该语言：cpp 可从 AST 内联兜底；其余语言诚实告警
+      // 类型未被投射到该语言：cpp 可从 AST 内联兜底；其余语言诚实告警。
+      // v0.2.73：覆盖面从「5 种 full 级语言」扩到「全部非静态后端」—— zig / d / nim /
+      // crystal 等 contract 级后端的签名同样引用类型名，未投射时目标语言直接报未声明
+      // 标识符（zig build-obj 实测），此前完全不告警。
       if (langId === 'cpp' && allTypes.has(name)) continue; // 走内联路径
-      if (allTypes.has(name) && (langId === 'python' || langId === 'typescript' || langId === 'javascript' || langId === 'rust' || langId === 'go')) {
-        warnings.push(`X-1：类型 ${name} 被 ${relPath} 引用但未投射到 ${lang.name}（生成物引用未定义名）`);
+      if (allTypes.has(name)) {
+        warnings.push(
+          `X-1：类型 ${name} 被 ${relPath} 引用但未投射到 ${lang.name}（生成物引用未定义名）`,
+        );
         noted.add(name);
       }
       continue;
@@ -598,12 +891,15 @@ function importHeaderForTypeDeps(
           out.push(`from ${stem} import ${names.join(', ')}`);
         } else {
           // 跨目录：python 平铺导入不可达 —— 诚实告警，不生成错误导入
-          warnings.push(`X-2：${relPath} 引用 ${names.join(', ')}（位于 ${src}，跨目录 python 导入需手动接线）`);
+          warnings.push(
+            `X-2：${relPath} 引用 ${names.join(', ')}（位于 ${src}，跨目录 python 导入需手动接线）`,
+          );
         }
       }
       break;
     }
-    case 'typescript': case 'javascript': {
+    case 'typescript':
+    case 'javascript': {
       // v0.2.55 L-20 修复（js）：枚举名/类型别名在 js 无值导出（只有变体工厂与
       // struct 工厂是值导出）—— 此前 `import { Dir } from './dir'` 引用不存在的
       // 导出 = 生成物模块加载即 SyntaxError。js 按投射项 kind 过滤：enum/typealias
@@ -614,11 +910,13 @@ function importHeaderForTypeDeps(
       for (const [src, names] of srcEntries) {
         const exported = names.flatMap((n) => {
           const pi = typeLoc.get(langId)?.get(n)?.pi;
-          if (langId === 'javascript' && (pi?.kind === 'enum' || pi?.kind === 'typealias')) return [];
+          if (langId === 'javascript' && (pi?.kind === 'enum' || pi?.kind === 'typealias'))
+            return [];
           if (pi?.kind === 'struct' && camel(n) !== n) return [camel(n)];
           return [n];
         });
-        if (exported.length > 0) out.push(`import { ${exported.join(', ')} } from '${tsImportPath(relPath, src)}';`);
+        if (exported.length > 0)
+          out.push(`import { ${exported.join(', ')} } from '${tsImportPath(relPath, src)}';`);
       }
       break;
     }
@@ -626,7 +924,10 @@ function importHeaderForTypeDeps(
       for (const [src, names] of srcEntries) {
         const mod = rustModulePath(src, rustBase);
         if (mod) out.push(`use crate::${mod}::{${names.join(', ')}};`);
-        else warnings.push(`X-3：${relPath} 引用 ${names.join(', ')}（${src} 不是合法 rust 模块路径，需手动 use 接线）`);
+        else
+          warnings.push(
+            `X-3：${relPath} 引用 ${names.join(', ')}（${src} 不是合法 rust 模块路径，需手动 use 接线）`,
+          );
       }
       break;
     }
@@ -634,9 +935,67 @@ function importHeaderForTypeDeps(
       // 同包（hsl）免导入；跨目录 = 跨包，诚实告警
       for (const [src, names] of srcEntries) {
         if (path.posix.dirname(src) !== path.posix.dirname(relPath)) {
-          warnings.push(`X-4：${relPath} 引用 ${names.join(', ')}（位于 ${src}，跨目录 go 包需手动接线）`);
+          warnings.push(
+            `X-4：${relPath} 引用 ${names.join(', ')}（位于 ${src}，跨目录 go 包需手动接线）`,
+          );
         }
         // 同目录：go 同包类型直接可见，无需任何导入行
+      }
+      break;
+    }
+    case 'zig': {
+      // zig 没有「选择性导入」语法：一个名字一行 `const T = @import("rel").T;`。
+      // 路径相对导入方文件所在目录（实测 zig build-obj：未导入的跨文件类型直接
+      // "use of undeclared identifier"）
+      for (const [src, names] of srcEntries) {
+        const rel = path.posix.relative(path.posix.dirname(relPath), src);
+        for (const n of names) out.push(`const ${n} = @import("${rel}").${n};`);
+      }
+      break;
+    }
+    case 'd': {
+      // d 的选择性导入：`import <模块> : A, B;`。模块名 = 文件相对「编译单元根」的路径
+      // 去扩展名、分隔符换成点；矩阵用 `dmd -I {分组目录}` 编译，故同目录 = 文件主干。
+      // 跨目录时模块前缀取决于 -I 根，无法从产物路径唯一确定 —— 诚实告警。
+      for (const [src, names] of srcEntries) {
+        if (path.posix.dirname(src) !== path.posix.dirname(relPath)) {
+          warnings.push(
+            `X-5：${relPath} 引用 ${names.join(', ')}（位于 ${src}，跨目录 d 模块名取决于 -I 根，需手动接线）`,
+          );
+          continue;
+        }
+        out.push(`import ${path.posix.basename(src).replace(/\.d$/, '')} : ${names.join(', ')};`);
+      }
+      break;
+    }
+    case 'nim': {
+      // nim：`from <模块> import A, B`（同目录模块名 = 文件名主干；跨目录同理需手工路径）
+      for (const [src, names] of srcEntries) {
+        if (path.posix.dirname(src) !== path.posix.dirname(relPath)) {
+          warnings.push(
+            `X-5：${relPath} 引用 ${names.join(', ')}（位于 ${src}，跨目录 nim 模块名需手动接线）`,
+          );
+          continue;
+        }
+        out.push(
+          `from ${path.posix.basename(src).replace(/\.nim$/, '')} import ${names.join(', ')}`,
+        );
+      }
+      break;
+    }
+    case 'crystal': {
+      // crystal：require 整文件，顶层类型互相可见（require 是 idempotent 的）
+      for (const [src] of srcEntries) {
+        out.push(
+          `require "${path.posix.relative(path.posix.dirname(relPath), src).replace(/\.cr$/, '')}"`,
+        );
+      }
+      break;
+    }
+    case 'dart': {
+      // dart：相对 import（同目录 = 文件名）；analyzer 对未导入的跨文件类型报 undefined_class
+      for (const [src] of srcEntries) {
+        out.push(`import '${path.posix.relative(path.posix.dirname(relPath), src)}';`);
       }
       break;
     }
@@ -654,9 +1013,16 @@ function importHeaderForTypeDeps(
         }
       }
       // 未投射类型兜底：从全程序 AST 内联
-      const unproj = [...refs].filter((n) => !localNames.has(n) && !inlined.has(n) && !noted.has(n) && allTypes.has(n));
+      const unproj = [...refs].filter(
+        (n) => !localNames.has(n) && !inlined.has(n) && !noted.has(n) && allTypes.has(n),
+      );
       if (unproj.length > 0) {
-        out.push(`// ---- 跨文件类型依赖（源 ${unproj.map((n) => allTypes.get(n)!.module).filter((v, i, a) => a.indexOf(v) === i).join(', ')}，未单独投射，内联声明）----`);
+        out.push(
+          `// ---- 跨文件类型依赖（源 ${unproj
+            .map((n) => allTypes.get(n)!.module)
+            .filter((v, i, a) => a.indexOf(v) === i)
+            .join(', ')}，未单独投射，内联声明）----`,
+        );
         for (const n of unproj.sort()) {
           const pi = allTypes.get(n)!;
           out.push(...emitTypeDeclOnly(lang, pi, ctx));
@@ -671,12 +1037,52 @@ function importHeaderForTypeDeps(
   return out;
 }
 
+/**
+ * TS/JS：按实际用法裁剪 import 名单（未用者整行删除）。判定只看非注释、非 import 行 ——
+ * `// @dhv:hsl-mirror` 围栏里的名字是注释，不算使用。
+ */
+function pruneTsImports(text: string): string {
+  const lines = text.split('\n');
+  const isImport = (l: string): boolean => /^import .* from '.+';$/.test(l);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const m = line.match(/^import \{ (.+) \} from '(.+)';$/);
+    if (!m) {
+      out.push(line);
+      continue;
+    }
+    const code = lines
+      .filter((_, j) => j !== i)
+      .filter((l) => !isImport(l))
+      .map((l) => (l.trimStart().startsWith('//') ? '' : l))
+      // 字符串字面量里的同名文本不算使用（TS 把枚举变体译成字符串 tag：case 'CallTool'
+      // 会让 CallTool 这个 import 看起来「被使用」，而它实际只是字符串内容）。
+      // 模板字符串的 ${…} 插值是真实代码，必须保留（否则 `${_dhvStr(x)}` 里的引用被误删）
+      .map((l) =>
+        l
+          .replace(/`(?:[^`\\\n]|\\.)*`/g, (tpl) =>
+            [...tpl.matchAll(/\$\{([^}]*)\}/g)].map((x) => x[1]).join(' '),
+          )
+          .replace(/'(?:[^'\\\n]|\\.)*'/g, "''")
+          .replace(/"(?:[^"\\\n]|\\.)*"/g, '""'),
+      )
+      .join('\n');
+    const kept = m[1]!
+      .split(',')
+      .map((s) => s.trim())
+      .filter((n) => n.length > 0 && new RegExp(`\\b${n}\\b`).test(code));
+    if (kept.length > 0) out.push(`import { ${kept.join(', ')} } from '${m[2]}';`);
+  }
+  return out.join('\n');
+}
+
 export interface EmittedFile {
-  path: string;          // 相对 outDir
+  path: string; // 相对 outDir
   lang: string;
   bytes: number;
   items: string[];
-  tier: string;          // full / logic / contract / static（语言能力级）
+  tier: string; // full / logic / contract / static（语言能力级）
   // full/logic 语言中实际回退 contract 的块名（诚实边界：tier 是语言能力级，
   // 本字段记录该文件内未活体翻译的项 —— CI 可断言 !contract_fallbacks）
   contract_fallbacks?: string[];
@@ -705,14 +1111,17 @@ function contractFallbacksOf(text: string): string[] | undefined {
 /** 项的 HSL 源码行（按相邻项行界近似切片） */
 function buildItemLineMap(ast: A.File): Map<A.Item, string[]> {
   const lines = fs.readFileSync(ast.file, 'utf-8').split('\n');
-  const sorted = [...ast.items].filter((i) => i.span?.line).sort((a, b) => a.span.line - b.span.line);
+  const sorted = [...ast.items]
+    .filter((i) => i.span?.line)
+    .sort((a, b) => a.span.line - b.span.line);
   const map = new Map<A.Item, string[]>();
   sorted.forEach((item, i) => {
     const start = item.span.line - 1;
     const end = i + 1 < sorted.length ? sorted[i + 1]!.span.line - 1 : lines.length;
-    const slice = lines.slice(start, Math.max(start + 1, end)).filter((l, idx, arr) =>
-      // 去掉尾部空行
-      idx < arr.length - 1 || l.trim().length > 0
+    const slice = lines.slice(start, Math.max(start + 1, end)).filter(
+      (l, idx, arr) =>
+        // 去掉尾部空行
+        idx < arr.length - 1 || l.trim().length > 0,
     );
     // 修剪尾部纯空行（保留中间空行）
     while (slice.length > 1 && slice[slice.length - 1]!.trim() === '') slice.pop();
@@ -747,7 +1156,11 @@ export async function emitProgram(
   for (const [f, ast] of program.files) lineMaps.set(f, buildItemLineMap(ast));
 
   // 收集投射：物理路径 → { lang, items[] }
-  interface Agg { lang: string; items: ProjectedItem[]; span: A.Span }
+  interface Agg {
+    lang: string;
+    items: ProjectedItem[];
+    span: A.Span;
+  }
   const byPath = new Map<string, Agg>();
   const entryDir = path.dirname(program.entry);
 
@@ -758,24 +1171,51 @@ export async function emitProgram(
   const implsOf = (ast: A.File, typeName: string, exclude: A.Item): A.Item[] =>
     ast.items
       .filter((it) => it !== exclude && it.kind === 'impl' && it.typeName === typeName)
-      .sort((a, b) => Number(Boolean((a as A.Item & { kind: 'impl' }).traitSegs?.length))
-        - Number(Boolean((b as A.Item & { kind: 'impl' }).traitSegs?.length)));
+      .sort(
+        (a, b) =>
+          Number(Boolean((a as A.Item & { kind: 'impl' }).traitSegs?.length)) -
+          Number(Boolean((b as A.Item & { kind: 'impl' }).traitSegs?.length)),
+      );
 
-  const resolveTarget = (name: string, fromAst: A.File): { item: A.Item; module: string; impls: A.Item[] } | null => {
+  const resolveTarget = (
+    name: string,
+    fromAst: A.File,
+  ): { item: A.Item; module: string; impls: A.Item[] } | null => {
     // 本文件
-    const local = fromAst.items.find((it) =>
-      (it.kind === 'fn' ? it.fn.name
-        : it.kind === 'graph' ? it.graph.name
-        : it.kind === 'impl' ? it.typeName
-        : (it as { name?: string }).name) === name);
+    const local = fromAst.items.find(
+      (it) =>
+        (it.kind === 'fn'
+          ? it.fn.name
+          : it.kind === 'graph'
+            ? it.graph.name
+            : it.kind === 'impl'
+              ? it.typeName
+              : (it as { name?: string }).name) === name,
+    );
     if (local) return { item: local, module: fromAst.file, impls: implsOf(fromAst, name, local) };
     // import 链跨模块（P3 允许经 import 投射）
     for (const [mf, mAst] of program.files) {
       if (mf === fromAst.file) continue;
-      const found = mAst.items.find((it) =>
-        ((it.kind === 'fn' || it.kind === 'graph' || it.kind === 'blockres' || it.kind === 'struct' || it.kind === 'enum' || it.kind === 'trait' || it.kind === 'impl' || it.kind === 'const' || it.kind === 'typealias')
-          && (it.kind === 'fn' ? it.fn.name : it.kind === 'graph' ? it.graph.name : it.kind === 'impl' ? it.typeName : (it as { name: string }).name) === name)
-          && it.exported);
+      const found = mAst.items.find(
+        (it) =>
+          (it.kind === 'fn' ||
+            it.kind === 'graph' ||
+            it.kind === 'blockres' ||
+            it.kind === 'struct' ||
+            it.kind === 'enum' ||
+            it.kind === 'trait' ||
+            it.kind === 'impl' ||
+            it.kind === 'const' ||
+            it.kind === 'typealias') &&
+          (it.kind === 'fn'
+            ? it.fn.name
+            : it.kind === 'graph'
+              ? it.graph.name
+              : it.kind === 'impl'
+                ? it.typeName
+                : (it as { name: string }).name) === name &&
+          it.exported,
+      );
       if (found) return { item: found, module: mf, impls: implsOf(mAst, name, found) };
     }
     return null;
@@ -787,22 +1227,63 @@ export async function emitProgram(
   for (const [, ast] of program.files) {
     for (const item of ast.items) {
       if (item.kind !== 'impl') continue;
-      const face = userImpls.get(item.typeName) ?? { instance: new Set<string>(), statics: new Set<string>() };
-      for (const m of item.methods) (m.params.some((x) => x.self) ? face.instance : face.statics).add(m.name);
+      const face = userImpls.get(item.typeName) ?? {
+        instance: new Set<string>(),
+        statics: new Set<string>(),
+      };
+      for (const m of item.methods)
+        (m.params.some((x) => x.self) ? face.instance : face.statics).add(m.name);
       userImpls.set(item.typeName, face);
     }
   }
 
+  // trait 方法面（全程序）：trait 定义注册表 + 「trait 名 / 实现类型名 → 默认方法名 → 提供默认
+  // 实现的 trait 名」。body 翻译器据此分派 `T::m()` 静态调用（与 interp 同语义），structDecl
+  // 据此给实现类型补未被覆盖的默认方法委托 —— 此前 trait 默认体在生成物里静默丢失。
+  const traits = new Map<string, A.Item & { kind: 'trait' }>();
+  for (const [, ast] of program.files) {
+    for (const item of ast.items) if (item.kind === 'trait') traits.set(item.name, item);
+  }
+  const hasDefault = (t: A.Item & { kind: 'trait' }, name: string): boolean =>
+    t.items.some((it) => it.name === name && it.kind === 'fn' && !!it.fn?.body);
+  const traitDefaults = new Map<string, Map<string, string>>();
+  const addDefault = (owner: string, method: string, trait: string): void => {
+    const face = traitDefaults.get(owner) ?? new Map<string, string>();
+    if (!face.has(method)) face.set(method, trait);
+    traitDefaults.set(owner, face);
+  };
+  for (const [tname, t] of traits) {
+    for (const it of t.items) if (hasDefault(t, it.name)) addDefault(tname, it.name, tname);
+  }
+  for (const [, ast] of program.files) {
+    for (const item of ast.items) {
+      if (item.kind !== 'impl' || !item.traitSegs) continue;
+      const t = traits.get(item.traitSegs.join('::'));
+      if (!t) continue;
+      for (const it of t.items)
+        if (hasDefault(t, it.name)) addDefault(item.typeName, it.name, t.name);
+    }
+  }
+
   /** 固有 impl 随 struct 投射：projectsImpl 后端带出；其余 full/logic 后端如实提示（不再静默丢弃） */
-  const attachImpls = (items: ProjectedItem[], resolved: { item: A.Item; module: string; impls: A.Item[] }, langId: string): void => {
+  const attachImpls = (
+    items: ProjectedItem[],
+    resolved: { item: A.Item; module: string; impls: A.Item[] },
+    langId: string,
+  ): void => {
     if (resolved.item.kind !== 'struct') return;
     const langSpec = getLang(langId);
     for (const impl of resolved.impls) {
       if (impl.kind !== 'impl') continue; // resolved.impls 为 A.Item[]，按 impl 项语义使用
       if (langSpec?.projectsImpl) {
         items.push({ item: impl, module: resolved.module, kind: 'impl', name: resolved.item.name });
-      } else if ((langSpec?.body === 'full' || langSpec?.body === 'logic') && impl.methods.length > 0) {
-        notices.push(`impl ${resolved.item.name}（${impl.methods.map((m) => m.name).join(' / ')}）未投射到 ${langId} —— 该后端暂不翻译用户自定义方法`);
+      } else if (
+        (langSpec?.body === 'full' || langSpec?.body === 'logic') &&
+        impl.methods.length > 0
+      ) {
+        notices.push(
+          `impl ${resolved.item.name}（${impl.methods.map((m) => m.name).join(' / ')}）未投射到 ${langId} —— 该后端暂不翻译用户自定义方法`,
+        );
       }
     }
   };
@@ -828,7 +1309,12 @@ export async function emitProgram(
         warnings.push(`P-5：物理文件 ${p.path} 被投射为多种语言（${agg.lang} vs ${langId}）`);
         continue;
       }
-      agg.items.push({ item: resolved.item, module: resolved.module, kind: resolved.item.kind, name });
+      agg.items.push({
+        item: resolved.item,
+        module: resolved.module,
+        kind: resolved.item.kind,
+        name,
+      });
       attachImpls(agg.items, resolved, langId);
       byPath.set(p.path, agg);
     }
@@ -836,7 +1322,17 @@ export async function emitProgram(
 
   // §2.15（BNF v1.5）rules 展开：显式映射优先（R1），其余命名项按类型规则批量投射
   {
-    const RULE_KINDS = new Set(['graph', 'fn', 'struct', 'enum', 'trait', 'const', 'type', 'block', 'static']);
+    const RULE_KINDS = new Set([
+      'graph',
+      'fn',
+      'struct',
+      'enum',
+      'trait',
+      'const',
+      'type',
+      'block',
+      'static',
+    ]);
     const kindToRule = (kind: string) => (kind === 'blockres' ? 'block' : kind);
     const rulesByKind = new Map<string, A.ProjectionRule>();
     for (const f of program.order) {
@@ -869,8 +1365,19 @@ export async function emitProgram(
       for (const f of program.order) {
         const ast = program.files.get(f)!;
         for (const it of ast.items) {
-          if (it.kind === 'impl' || it.kind === 'import' || it.kind === 'macrodef' || it.kind === 'macrocallitem') continue;
-          const name = it.kind === 'fn' ? it.fn.name : it.kind === 'graph' ? it.graph.name : (it as { name: string }).name;
+          if (
+            it.kind === 'impl' ||
+            it.kind === 'import' ||
+            it.kind === 'macrodef' ||
+            it.kind === 'macrocallitem'
+          )
+            continue;
+          const name =
+            it.kind === 'fn'
+              ? it.fn.name
+              : it.kind === 'graph'
+                ? it.graph.name
+                : (it as { name: string }).name;
           if (explicit.has(name)) continue;
           const ruleKind = kindToRule(it.kind);
           const rule = rulesByKind.get(ruleKind);
@@ -881,7 +1388,11 @@ export async function emitProgram(
             continue;
           }
           const ruleItems: ProjectedItem[] = [{ item: it, module: ast.file, kind: it.kind, name }];
-          attachImpls(ruleItems, { item: it, module: ast.file, impls: implsOf(ast, name, it) }, rule.lang);
+          attachImpls(
+            ruleItems,
+            { item: it, module: ast.file, impls: implsOf(ast, name, it) },
+            rule.lang,
+          );
           byPath.set(outPath, { lang: rule.lang, items: ruleItems, span: rule.span });
         }
       }
@@ -898,7 +1409,12 @@ export async function emitProgram(
   for (const [relPath, agg] of byPath) {
     if (isStaticLangId(agg.lang)) continue;
     for (const pi of agg.items) {
-      if (pi.kind === 'struct' || pi.kind === 'enum' || pi.kind === 'trait' || pi.kind === 'typealias') {
+      if (
+        pi.kind === 'struct' ||
+        pi.kind === 'enum' ||
+        pi.kind === 'trait' ||
+        pi.kind === 'typealias'
+      ) {
         if (!typeLoc.has(agg.lang)) typeLoc.set(agg.lang, new Map());
         typeLoc.get(agg.lang)!.set(pi.name, { path: relPath, pi });
       }
@@ -908,7 +1424,12 @@ export async function emitProgram(
   const allTypes = new Map<string, ProjectedItem>();
   for (const [mf, ast] of program.files) {
     for (const item of ast.items) {
-      if (item.kind === 'struct' || item.kind === 'enum' || item.kind === 'trait' || item.kind === 'typealias') {
+      if (
+        item.kind === 'struct' ||
+        item.kind === 'enum' ||
+        item.kind === 'trait' ||
+        item.kind === 'typealias'
+      ) {
         allTypes.set(item.name, { item, module: mf, kind: item.kind, name: item.name });
       }
     }
@@ -935,10 +1456,15 @@ export async function emitProgram(
       if (item.kind === 'fn') programCallables.add(item.fn.name);
       if (item.kind === 'const') programCallables.add(item.name);
       if (item.kind === 'enum') {
-        knownEnums.set(item.name, item.variants.map((v) => ({
-          name: v.name,
-          unit: !v.fields || ('named' in v.fields ? v.fields.named.length === 0 : v.fields.tuple.length === 0),
-        })));
+        knownEnums.set(
+          item.name,
+          item.variants.map((v) => ({
+            name: v.name,
+            unit:
+              !v.fields ||
+              ('named' in v.fields ? v.fields.named.length === 0 : v.fields.tuple.length === 0),
+          })),
+        );
       }
     }
   }
@@ -951,7 +1477,9 @@ export async function emitProgram(
         if (!variantLoc.has(agg.lang)) variantLoc.set(agg.lang, new Map());
         for (const v of (pi.item as Extract<A.Item, { kind: 'enum' }>).variants) {
           variantLoc.get(agg.lang)!.set(v.name, { path: relPath });
-          const unit = !v.fields || ('named' in v.fields ? v.fields.named.length === 0 : v.fields.tuple.length === 0);
+          const unit =
+            !v.fields ||
+            ('named' in v.fields ? v.fields.named.length === 0 : v.fields.tuple.length === 0);
           if (unit) variantLoc.get(agg.lang)!.set(snakeUpperLocal(v.name), { path: relPath });
         }
       }
@@ -982,14 +1510,19 @@ export async function emitProgram(
         continue;
       }
       const hit = interp.modules.get(agg.items[0]!.module)?.env.lookup(blockItem.name);
-      text = typeof hit?.value === 'string'
-        ? hit.value
-        : await interp.renderBlockres(hit?.value as { __blockres: true; item: A.Item; module: string });
+      text =
+        typeof hit?.value === 'string'
+          ? hit.value
+          : await interp.renderBlockres(
+              hit?.value as { __blockres: true; item: A.Item; module: string },
+            );
       // markdown：块内容在 HSL 里按代码缩进书写，投射后去公共缩进（否则标题行带 4 空格
       // 变成代码块 —— markdownlint MD041 实测「首行必须是 h1」）
       if (agg.lang === 'markdown') {
         const lines = text.split('\n');
-        const indents = lines.filter((l) => l.trim().length > 0).map((l) => /^\s*/.exec(l)![0].length);
+        const indents = lines
+          .filter((l) => l.trim().length > 0)
+          .map((l) => /^\s*/.exec(l)![0].length);
         const cut = indents.length > 0 ? Math.min(...indents) : 0;
         text = lines.map((l) => (l.trim().length > 0 ? l.slice(cut) : l)).join('\n');
       }
@@ -1018,25 +1551,47 @@ export async function emitProgram(
         module: ctxModule,
         scale,
         enums,
-        hslLinesOf: (item: A.Item) => perItemLines.get(item) ?? [`${firstModuleAst.items.length ? '' : ''}`],
+        hslLinesOf: (item: A.Item) =>
+          perItemLines.get(item) ?? [`${firstModuleAst.items.length ? '' : ''}`],
         hslSourceOf: (item: A.Item) => (perItemLines.get(item) ?? []).join('\n'),
         // v1.4.10：go 同 package 多文件顶级助手去重（真机 go build 实测修复）
         goHelpersState,
         // v0.2.54 L-9c：BodyEmitter 字面量精度告警通道（→ manifest warnings）
-        warn: (m: string) => { warnings.push(`${relPath}：${m}`); },
+        warn: (m: string) => {
+          warnings.push(`${relPath}：${m}`);
+        },
         userImpls,
+        traits,
+        traitDefaults,
+        userFns: programCallables,
       };
       // ---- 跨文件依赖接线：类型（v0.2.4）+ 函数/常量/枚举变体（v0.2.51）----
       const fnDepHeader = importHeaderForFnDeps(
-        agg, relPath, langBase, fnLoc, variantLoc, programCallables, knownEnums, ctx, warnings,
+        agg,
+        relPath,
+        langBase,
+        fnLoc,
+        variantLoc,
+        programCallables,
+        knownEnums,
+        ctx,
+        warnings,
       );
       const extraHeader = [
-        ...importHeaderForTypeDeps(
-          agg, relPath, langBase, typeLoc, allTypes, ctx, warnings,
-        ),
+        ...importHeaderForTypeDeps(agg, relPath, langBase, typeLoc, allTypes, ctx, warnings),
         ...fnDepHeader.lines,
       ];
-      text = emitFile(lang, agg.items, ctx, extraHeader.length > 0 ? extraHeader : undefined, path.posix.basename(relPath, path.posix.extname(relPath)));
+      text = emitFile(
+        lang,
+        agg.items,
+        ctx,
+        extraHeader.length > 0 ? extraHeader : undefined,
+        path.posix.basename(relPath, path.posix.extname(relPath)),
+      );
+      // TS/JS：按实际用法裁剪 import 名单 —— 变体名 / 类型名是按源码引用接线的，翻译后
+      // 可能完全用不到（TS 翻译把枚举变体译成字符串 tag，实测 TS6192「All imports ...
+      // unused」）。镜像围栏是注释，不参与判定。
+      if (agg.lang === 'typescript' || agg.lang === 'javascript') text = pruneTsImports(text);
       // Java / C# 跨文件类型告警：类型已顶层（同包/命名空间裸名互见），未投射类型诚实 X-1
       if (agg.lang === 'java' || agg.lang === 'csharp') {
         warnTopLevelTypeRefs(agg, relPath, typeLoc, allTypes, warnings);
@@ -1094,7 +1649,11 @@ export async function emitProgram(
     backends: 38,
     generated_at: new Date().toISOString(),
     files: files.map((f) => ({
-      path: f.path, lang: f.lang, tier: f.tier, bytes: f.bytes, items: f.items,
+      path: f.path,
+      lang: f.lang,
+      tier: f.tier,
+      bytes: f.bytes,
+      items: f.items,
       ...(f.contract_fallbacks ? { contract_fallbacks: f.contract_fallbacks } : {}),
       syntax_check: f.validation.ok ? 'pass' : 'fail',
       syntax_tool: f.validation.tool,
@@ -1112,7 +1671,8 @@ export async function emitProgram(
         full: '活体语句翻译（python/typescript/javascript）',
         logic: '语句子集翻译（rust/go/cpp），不可翻译时回退 contract',
         contract: '类型契约 + 签名真实翻译，函数体围栏内嵌 HSL 源镜像 + 未实现标记',
-        contract_fallbacks: 'tier 是语言能力级；本字段列出 full/logic 文件内实际回退 contract 的块名（无此字段 = 全部活体）',
+        contract_fallbacks:
+          'tier 是语言能力级；本字段列出 full/logic 文件内实际回退 contract 的块名（无此字段 = 全部活体）',
       },
     },
   };
@@ -1120,7 +1680,11 @@ export async function emitProgram(
   // per-file mkdir 不会执行 —— manifest 先写即 ENOENT（实测：emit 无投射
   // 文件的源到不存在目录直接炸）。这里统一确保目录存在（幂等）。
   fs.mkdirSync(path.resolve(outDir), { recursive: true });
-  fs.writeFileSync(path.resolve(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
+  fs.writeFileSync(
+    path.resolve(outDir, 'manifest.json'),
+    JSON.stringify(manifest, null, 2),
+    'utf-8',
+  );
 
   return { outDir, scale, entry: program.entry, files, warnings, notices };
 }

@@ -231,8 +231,7 @@ fn sw_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sw_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -243,16 +242,14 @@ fn sw_type(ty: &Type) -> String {
                 "HashSet" => format!(
                     "Set<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sw_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
                 "Option" => format!(
                     "{}?",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sw_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -496,11 +493,7 @@ fn swift_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
 }
 
 fn swift_extension(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| sw_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(sw_type).unwrap_or_default();
     let sn = sw_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("extension {}: {} {{\n", sn, tn)
@@ -1010,7 +1003,7 @@ fn sw_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| sw_pattern(p))
+                        .map(sw_pattern)
                         .unwrap_or_else(|| sw_ident(&f.name.name));
                     format!("{}: {}", fn_, p)
                 })
@@ -1027,11 +1020,7 @@ fn sw_pattern(pat: &Pattern) -> String {
             let es: Vec<String> = elems.iter().map(sw_pattern).collect();
             format!("({})", es.join(", "))
         }
-        PatternKind::Or(elems) => elems
-            .iter()
-            .map(|e| sw_pattern(e))
-            .collect::<Vec<_>>()
-            .join(", "),
+        PatternKind::Or(elems) => elems.iter().map(sw_pattern).collect::<Vec<_>>().join(", "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = sw_pattern(lo);
             let r = sw_pattern(hi);
@@ -1093,7 +1082,7 @@ pub fn emit_block_sw(be: &BlockExpr, indent: usize) -> String {
     if let Some(tail) = &be.tail {
         match &tail.kind {
             ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
-                o.push_str(&format!("{}", emit_expr_sw(tail, indent)));
+                o.push_str(&emit_expr_sw(tail, indent).to_string());
             }
             _ => {
                 o.push_str(&format!("{}{}\n", ind, emit_expr_sw(tail, 0)));

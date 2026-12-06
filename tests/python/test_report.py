@@ -61,8 +61,9 @@ def test_ratchet_rules() -> None:
 
 def test_stale_entries() -> None:
     summary = {"python": {"mypy": PASS, "black": FAIL}}
+    # go 本次没跑（--lang 过滤）：不算过期；python/black 仍失败：与基线一致，不过期
     baseline = {"python/mypy": FAIL, "python/black": FAIL, "go/vet": MISSING}
-    assert report.stale(summary, baseline) == ["python/mypy", "go/vet"]
+    assert report.stale(summary, baseline) == ["python/mypy"]
     assert report.stale(summary, {}) == []
 
 

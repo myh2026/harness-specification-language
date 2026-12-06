@@ -24,8 +24,8 @@ import { VERSION } from '../version';
 
 export interface EmitCtx {
   lang: LangSpec;
-  module: string;          // 逻辑模块文件（.hsl 路径，供围栏定位）
-  scale: string;           // monolith | microkernel
+  module: string; // 逻辑模块文件（.hsl 路径，供围栏定位）
+  scale: string; // monolith | microkernel
   /** 取该项的 HSL 源码行（按行界近似切片） */
   hslLinesOf(item: A.Item): string[];
   /** 项源码整体文本（去首尾空行） */
@@ -38,6 +38,14 @@ export interface EmitCtx {
   /** 用户自定义方法面：类型名 → { 实例方法（带 self）/ 关联函数（无 self） }。body 翻译器据此
    *  按接收者类型把 `.m()` 直通（与内建同名的 get/len 不再被内建表截胡），`T::f()` → python `T.f()` */
   userImpls?: Map<string, { instance: Set<string>; statics: Set<string> }>;
+  /** 全程序 trait 注册表：trait 名 → trait 项。structDecl 据此给实现类型补「未被覆盖的 trait
+   *  默认方法」委托（interp 语义：实例上未覆盖的 trait 方法落到默认实现） */
+  traits?: Map<string, A.Item & { kind: 'trait' }>;
+  /** trait 默认方法面：trait 名 / 实现类型名 → 默认方法名 → 提供默认实现的 trait 名。
+   *  body 翻译器据此分派 `T::m()` 静态调用（与 interp 同语义） */
+  traitDefaults?: Map<string, Map<string, string>>;
+  /** 全程序可调用名（fn / graph / const）：调用点按目标语言命名约定改写（java camelCase） */
+  userFns?: Set<string>;
 }
 
 export interface P {
@@ -45,7 +53,7 @@ export interface P {
   ctx: EmitCtx;
   ind: string;
   ty(t: A.HType | undefined): string;
-  lc: string;              // 行注释前缀
+  lc: string; // 行注释前缀
   fence(item: A.Item, name: string, body: string[] | null, indent: string): string[];
   contractFence(item: A.Item, name: string, indent: string): string[];
   unimpl(indent: string, what: string): string;
@@ -54,8 +62,13 @@ export interface P {
   params(fn: A.FnDef, typed: boolean): string;
 }
 
-/** 注释行（带闭合尾缀的语言如 OCaml `(* ... *)`） */
+/** 注释行（带闭合尾缀的语言如 OCaml `(* ... *)`）；空注释不产生尾随空格 */
 function cline(lang: LangSpec, text: string): string {
+  if (text.trim() === '') {
+    return lang.lineCommentClose
+      ? `${lang.lineComment} ${lang.lineCommentClose}`
+      : lang.lineComment;
+  }
   return lang.lineCommentClose
     ? `${lang.lineComment} ${text} ${lang.lineCommentClose}`
     : `${lang.lineComment} ${text}`;
@@ -72,15 +85,26 @@ function makeP(ctx: EmitCtx): P {
     fence: (item, name, body, indent) => {
       const line = item.span.line;
       const out: string[] = [];
-      out.push(`${indent}${cline(lang, `@dhv:source-map: ${ctx.module}:${line}, block: ${name}${body ? ' (live)' : ''}`)}`);
+      out.push(
+        `${indent}${cline(lang, `@dhv:source-map: ${ctx.module}:${line}, block: ${name}${body ? ' (live)' : ''}`)}`,
+      );
       if (body) {
         // 活体翻译区（内核生成，重编译覆盖；HSL 改动经 sync 回写后再 emit 更新此区）
         out.push(...body);
       }
       // HSL 源镜像 —— dhv sync 的回写依据（可编辑区：修改后 dhv sync <file>）
-      out.push(`${indent}${cline(lang, '@dhv:hsl-mirror — HSL 源镜像（编辑此区后 dhv sync 回写源码）')}`);
+      out.push(
+        `${indent}${cline(lang, '@dhv:hsl-mirror — HSL 源镜像（编辑此区后 dhv sync 回写源码）')}`,
+      );
       const src = ctx.hslLinesOf(item);
-      for (const l of src) out.push(l.length ? `${indent}${cline(lang, l)}` : (lang.lineCommentClose ? `${indent}${lang.lineComment}${lang.lineCommentClose}` : ''));
+      for (const l of src)
+        out.push(
+          l.length
+            ? `${indent}${cline(lang, l)}`
+            : lang.lineCommentClose
+              ? `${indent}${lang.lineComment}${lang.lineCommentClose}`
+              : '',
+        );
       out.push(`${indent}${cline(lang, '@dhv:end-source-map')}`);
       return out;
     },
@@ -94,7 +118,12 @@ function makeP(ctx: EmitCtx): P {
 }
 
 function strLitFor(langId: string, s: string): string {
-  const body = s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t');
+  const body = s
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t');
   if (langId === 'python' || langId === 'ruby' || langId === 'lua' || langId === 'julia') {
     return `'${body.replace(/'/g, "\\'")}'`;
   }
@@ -104,39 +133,72 @@ function strLitFor(langId: string, s: string): string {
 function unimplFor(langId: string, indent: string, what: string): string {
   const msg = `dhv: ${what} — HSL 逻辑在 @dhv:source-map 围栏内，运行请用 dhv-ts 或 dhv 编译`;
   switch (langId) {
-    case 'python': return `${indent}raise NotImplementedError('${msg.replace(/'/g, "\\'")}')`;
-    case 'typescript': return `${indent}throw new Error('${msg}');`;
-    case 'javascript': return `${indent}throw new Error('${msg}');`;
-    case 'rust': return `${indent}todo!("${msg}");`;
-    case 'go': return `${indent}panic("${msg}");`;
-    case 'cpp': return `${indent}throw std::runtime_error("${msg}");`;
-    case 'java': return `${indent}throw new UnsupportedOperationException("${msg}");`;
-    case 'csharp': return `${indent}throw new NotImplementedException("${msg}");`;
-    case 'kotlin': return `${indent}TODO("${msg}")`;
-    case 'swift': return `${indent}fatalError("${msg}")`;
-    case 'ruby': return `${indent}raise NotImplementedError, '${msg.replace(/'/g, "\\'")}'`;
-    case 'php': return `${indent}throw new RuntimeException('${msg}');`;
-    case 'lua': return `${indent}error('${msg.replace(/'/g, "\\'")}')`;
-    case 'perl': return `${indent}die '${msg.replace(/'/g, "\\'")}';`;
-    case 'bash': return `${indent}echo '${msg.replace(/'/g, "'\\''")}' >&2; return 1`;
-    case 'powershell': return `${indent}throw '${msg}'`;
-    case 'r': return `${indent}stop("${msg}")`;
-    case 'julia': return `${indent}error("${msg}")`;
-    case 'scala': return `${indent}throw new NotImplementedError("${msg}")`;
-    case 'elixir': return `${indent}raise "${msg}"`;
-    case 'erlang': return `${indent}erlang:error(dhv_contract).`;
-    case 'haskell': return `${indent}error "${msg}"`;
-    case 'ocaml': return `${indent}failwith "${msg}"`;
-    case 'fsharp': return `${indent}failwith "${msg}"`;
-    case 'zig': return `${indent}return error.DhvContract; // ${msg}`;
-    case 'nim': return `${indent}raise newException(CatchableError, "${msg}")`;
-    case 'crystal': return `${indent}raise "${msg}"`;
-    case 'dart': return `${indent}throw UnimplementedError('${msg}');`;
-    case 'groovy': return `${indent}throw new UnsupportedOperationException('${msg}')`;
-    case 'objectivec': return `${indent}@throw [NSException exceptionWithName:@"DhvContract" reason:@"${msg}" userInfo:nil];`;
-    case 'd': return `${indent}throw new Exception("${msg}");`;
-    case 'vb': return `${indent}Throw New NotImplementedException("${msg}")`;
-    default: return `${indent}/* ${msg} */`;
+    case 'python':
+      return `${indent}raise NotImplementedError('${msg.replace(/'/g, "\\'")}')`;
+    case 'typescript':
+      return `${indent}throw new Error('${msg}');`;
+    case 'javascript':
+      return `${indent}throw new Error('${msg}');`;
+    case 'rust':
+      return `${indent}todo!("${msg}");`;
+    case 'go':
+      return `${indent}panic("${msg}");`;
+    case 'cpp':
+      return `${indent}throw std::runtime_error("${msg}");`;
+    case 'java':
+      return `${indent}throw new UnsupportedOperationException("${msg}");`;
+    case 'csharp':
+      return `${indent}throw new NotImplementedException("${msg}");`;
+    case 'kotlin':
+      return `${indent}TODO("${msg}")`;
+    case 'swift':
+      return `${indent}fatalError("${msg}")`;
+    case 'ruby':
+      return `${indent}raise NotImplementedError, '${msg.replace(/'/g, "\\'")}'`;
+    case 'php':
+      return `${indent}throw new RuntimeException('${msg}');`;
+    case 'lua':
+      return `${indent}error('${msg.replace(/'/g, "\\'")}')`;
+    case 'perl':
+      return `${indent}die '${msg.replace(/'/g, "\\'")}';`;
+    case 'bash':
+      return `${indent}echo '${msg.replace(/'/g, "'\\''")}' >&2; return 1`;
+    case 'powershell':
+      return `${indent}throw '${msg}'`;
+    case 'r':
+      return `${indent}stop("${msg}")`;
+    case 'julia':
+      return `${indent}error("${msg}")`;
+    case 'scala':
+      return `${indent}throw new NotImplementedError("${msg}")`;
+    case 'elixir':
+      return `${indent}raise "${msg}"`;
+    case 'erlang':
+      return `${indent}erlang:error(dhv_contract).`;
+    case 'haskell':
+      return `${indent}error "${msg}"`;
+    case 'ocaml':
+      return `${indent}failwith "${msg}"`;
+    case 'fsharp':
+      return `${indent}failwith "${msg}"`;
+    case 'zig':
+      return `${indent}return error.DhvContract; // ${msg}`;
+    case 'nim':
+      return `${indent}raise newException(CatchableError, "${msg}")`;
+    case 'crystal':
+      return `${indent}raise "${msg}"`;
+    case 'dart':
+      return `${indent}throw UnimplementedError('${msg}');`;
+    case 'groovy':
+      return `${indent}throw new UnsupportedOperationException('${msg}')`;
+    case 'objectivec':
+      return `${indent}@throw [NSException exceptionWithName:@"DhvContract" reason:@"${msg}" userInfo:nil];`;
+    case 'd':
+      return `${indent}throw new Exception("${msg}");`;
+    case 'vb':
+      return `${indent}Throw New NotImplementedException("${msg}")`;
+    default:
+      return `${indent}/* ${msg} */`;
   }
 }
 
@@ -157,24 +219,48 @@ function paramsFor(p: P, fn: A.FnDef, typed: boolean): string {
 
 function typedParam(p: P, name: string, ty: A.HType): string {
   switch (p.lang.id) {
-    case 'python': return `${name}: ${p.ty(ty)}`;
-    case 'typescript': return `${name}: ${p.ty(ty)}`;
-    case 'rust': return `${name}: ${p.ty(ty)}`;
-    case 'go': return `${name} ${p.ty(ty)}`;
-    case 'cpp': return `${p.ty(ty)} ${name}`;
-    case 'java': case 'csharp': case 'dart': case 'groovy':
+    case 'python':
+      return `${name}: ${p.ty(ty)}`;
+    case 'typescript':
+      return `${name}: ${p.ty(ty)}`;
+    case 'rust':
+      return `${name}: ${p.ty(ty)}`;
+    case 'go':
+      return `${name} ${p.ty(ty)}`;
+    case 'cpp':
+      // 聚合类型按 const 引用传参：HSL 参数不可变（S-4），按值传递大对象是纯拷贝开销
+      // （clang-tidy performance-unnecessary-value-param 实测）。标量 / 已带引用语义的类型照旧。
+      return ty.kind === 'path' &&
+        ty.segs.length === 1 &&
+        ['String', 'Vec', 'HashMap'].includes(ty.segs[0]!)
+        ? `const ${p.ty(ty)}& ${name}`
+        : `${p.ty(ty)} ${name}`;
+    case 'java':
+    case 'csharp':
+    case 'dart':
+    case 'groovy':
       return `${p.ty(ty)} ${name}`;
-    case 'kotlin': case 'swift': case 'scala':
+    case 'kotlin':
+    case 'swift':
+    case 'scala':
       // 类型后置冒号语法：fun f(x: T) / func f(x: T) / def f(x: T)
       return `${name}: ${p.ty(ty)}`;
-    case 'php': return `${p.ty(ty)} $${name}`;
-    case 'powershell': return `${p.ty(ty)}$${name}`;
-    case 'vb': return `ByVal ${name} As ${p.ty(ty)}`;
-    case 'haskell': return `(${name} :: ${p.ty(ty)})`;
-    case 'ocaml': case 'fsharp': return `(${name} : ${p.ty(ty)})`;
+    case 'php':
+      return `${p.ty(ty)} $${name}`;
+    case 'powershell':
+      return `${p.ty(ty)}$${name}`;
+    case 'vb':
+      return `ByVal ${name} As ${p.ty(ty)}`;
+    case 'haskell':
+      return `(${name} :: ${p.ty(ty)})`;
+    case 'ocaml':
+    case 'fsharp':
+      return `(${name} : ${p.ty(ty)})`;
     // R 是动态语言：函数形参不带类型（`function(action: Action)` 是语法错误，Rscript 实测）
-    case 'r': return name;
-    default: return `${name}: ${p.ty(ty)}`;
+    case 'r':
+      return name;
+    default:
+      return `${name}: ${p.ty(ty)}`;
   }
 }
 
@@ -186,10 +272,20 @@ export function patternName(pat: A.Pattern): string | undefined {
 }
 
 /** 顶层 fn 的声明签名前缀（含 async / 返回类型），返回 [声明头, 是否需要体] */
-function fnHeader(p: P, fn: A.FnDef, opts: { isMethod?: boolean; selfType?: string } = {}): { head: string; ret: string } {
+function fnHeader(
+  p: P,
+  fn: A.FnDef,
+  opts: { isMethod?: boolean; selfType?: string } = {},
+): { head: string; ret: string } {
   const L = p.lang.id;
   const asyncKw = fn.isAsync
-    ? (L === 'python' ? 'async ' : L === 'rust' ? 'async ' : L === 'typescript' || L === 'javascript' ? 'async ' : '')
+    ? L === 'python'
+      ? 'async '
+      : L === 'rust'
+        ? 'async '
+        : L === 'typescript' || L === 'javascript'
+          ? 'async '
+          : ''
     : '';
   // 命名约定：Java / Kotlin / Haskell / C# / Scala 的方法名必须是 camelCase
   // （checkstyle MethodName、ktlint / detekt FunctionNaming、hlint Use camelCase 实测）；
@@ -199,43 +295,95 @@ function fnHeader(p: P, fn: A.FnDef, opts: { isMethod?: boolean; selfType?: stri
     : fn.name;
   const params = p.params(fn, true);
   const selfP = opts.isMethod
-    ? (L === 'rust' ? rustSelfParam(fn) : methodSelfParam(p, opts.selfType ?? 'Self')) + (params ? ', ' : '')
+    ? (L === 'rust' ? rustSelfParam(fn) : methodSelfParam(p, opts.selfType ?? 'Self')) +
+      (params ? ', ' : '')
     : '';
   const retTy = fn.ret ? p.ty(fn.ret) : '';
   const unit = p.lang.types.unit ?? 'void';
   switch (L) {
-    case 'python': return { head: `${asyncKw}def ${name}(${selfP}${params})`, ret: ` -> ${retTy || unit}` };
-    case 'typescript': case 'javascript': return { head: `${asyncKw}function ${name}(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
-    case 'rust': return { head: `${asyncKw}${opts.isMethod ? '' : 'pub '}fn ${name}(${selfP}${params})`, ret: retTy ? ` -> ${retTy}` : '' };
-    case 'go': return { head: `func ${name}(${selfP}${params})`, ret: retTy ? ` ${goRet(retTy)}` : '' };
-    case 'cpp': return { head: `${retTy || 'void'} ${name}(${selfP}${params})`, ret: '' };
-    case 'java': return { head: `static ${retTy || 'Object'} ${name}(${selfP}${params})`, ret: '' };
-    case 'csharp': return { head: `public static ${retTy || 'object'} ${name}(${selfP}${params})`, ret: '' };
-    case 'kotlin': return { head: `${fn.isAsync ? 'suspend ' : ''}fun ${name}(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
-    case 'swift': return { head: `func ${name}(${selfP}${params})${fn.isAsync ? ' async' : ''}`, ret: retTy ? ` -> ${retTy}` : '' };
-    case 'ruby': return { head: `def ${name}(${selfP.replace(/: /g, ', ') && ''}${selfP ? 'self, ' : ''}${params})`, ret: '' };
-    case 'php': return { head: `function ${name}(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
-    case 'lua': return { head: `function ${name}(${selfP}${params})`, ret: '' };
-    case 'perl': return { head: `sub ${name} {`, ret: '' };
-    case 'bash': return { head: `${name}() {`, ret: '' };
-    case 'powershell': return { head: `function ${name} {`, ret: '' };
-    case 'r': return { head: `${name} <- function(${selfP}${params})`, ret: '' };
-    case 'julia': return { head: `function ${name}(${selfP}${params})`, ret: retTy ? `::${retTy}` : '' };
-    case 'scala': return { head: `def ${name}(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
-    case 'elixir': return { head: `def ${name}(${selfP}${params}) do`, ret: '' };
-    case 'erlang': return { head: `${name}(${selfP}${params}) ->`, ret: '' };
-    case 'haskell': return { head: `${name} :: ${fn.ret ? `HSLFn` : `HSLFn`}`, ret: '' }; // 签名行独立处理
-    case 'ocaml': return { head: `let ${name} ${selfP}${params}`, ret: '' };
-    case 'fsharp': return { head: `let ${name} (${selfP}${params})`, ret: '' };
-    case 'zig': return { head: `fn ${name}(${selfP}${params})`, ret: retTy ? ` ${retTy}` : ' void' };
-    case 'nim': return { head: `proc ${name}*(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
-    case 'crystal': return { head: `def ${name}(${selfP}${params})`, ret: retTy ? ` : ${retTy}` : '' };
-    case 'dart': return { head: `${fn.isAsync ? 'async ' : ''}${retTy || 'dynamic'} ${name}(${selfP}${params})`, ret: '' };
-    case 'groovy': return { head: `${retTy || 'def'} ${name}(${selfP}${params})`, ret: '' };
-    case 'objectivec': return { head: `${retTy || 'id'} ${name}(${selfP}${params})`, ret: '' };
-    case 'd': return { head: `${retTy || 'void'} ${name}(${selfP}${params})`, ret: '' };
-    case 'vb': return { head: `Function ${name}(${selfP}${params})`, ret: ` As ${retTy || 'Object'}` };
-    default: return { head: `function ${name}(${selfP}${params})`, ret: retTy ? ` -> ${retTy}` : '' };
+    case 'python':
+      return { head: `${asyncKw}def ${name}(${selfP}${params})`, ret: ` -> ${retTy || unit}` };
+    case 'typescript':
+    case 'javascript':
+      return {
+        head: `${asyncKw}function ${name}(${selfP}${params})`,
+        ret: retTy ? `: ${retTy}` : '',
+      };
+    case 'rust':
+      return {
+        head: `${asyncKw}${opts.isMethod ? '' : 'pub '}fn ${name}(${selfP}${params})`,
+        ret: retTy ? ` -> ${retTy}` : '',
+      };
+    case 'go':
+      return { head: `func ${name}(${selfP}${params})`, ret: retTy ? ` ${goRet(retTy)}` : '' };
+    case 'cpp':
+      return { head: `${retTy || 'void'} ${name}(${selfP}${params})`, ret: '' };
+    case 'java':
+      return { head: `static ${retTy || 'Object'} ${name}(${selfP}${params})`, ret: '' };
+    case 'csharp':
+      return { head: `public static ${retTy || 'object'} ${name}(${selfP}${params})`, ret: '' };
+    case 'kotlin':
+      return {
+        head: `${fn.isAsync ? 'suspend ' : ''}fun ${name}(${selfP}${params})`,
+        ret: retTy ? `: ${retTy}` : '',
+      };
+    case 'swift':
+      return {
+        head: `func ${name}(${selfP}${params})${fn.isAsync ? ' async' : ''}`,
+        ret: retTy ? ` -> ${retTy}` : '',
+      };
+    case 'ruby':
+      return {
+        head: `def ${name}(${selfP.replace(/: /g, ', ') && ''}${selfP ? 'self, ' : ''}${params})`,
+        ret: '',
+      };
+    case 'php':
+      return { head: `function ${name}(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
+    case 'lua':
+      return { head: `function ${name}(${selfP}${params})`, ret: '' };
+    case 'perl':
+      return { head: `sub ${name} {`, ret: '' };
+    case 'bash':
+      return { head: `${name}() {`, ret: '' };
+    case 'powershell':
+      return { head: `function ${name} {`, ret: '' };
+    case 'r':
+      return { head: `${name} <- function(${selfP}${params})`, ret: '' };
+    case 'julia':
+      return { head: `function ${name}(${selfP}${params})`, ret: retTy ? `::${retTy}` : '' };
+    case 'scala':
+      return { head: `def ${name}(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
+    case 'elixir':
+      return { head: `def ${name}(${selfP}${params}) do`, ret: '' };
+    case 'erlang':
+      return { head: `${name}(${selfP}${params}) ->`, ret: '' };
+    case 'haskell':
+      return { head: `${name} :: ${fn.ret ? `HSLFn` : `HSLFn`}`, ret: '' }; // 签名行独立处理
+    case 'ocaml':
+      return { head: `let ${name} ${selfP}${params}`, ret: '' };
+    case 'fsharp':
+      return { head: `let ${name} (${selfP}${params})`, ret: '' };
+    case 'zig':
+      return { head: `fn ${name}(${selfP}${params})`, ret: retTy ? ` ${retTy}` : ' void' };
+    case 'nim':
+      return { head: `proc ${name}*(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
+    case 'crystal':
+      return { head: `def ${name}(${selfP}${params})`, ret: retTy ? ` : ${retTy}` : '' };
+    case 'dart':
+      return {
+        head: `${fn.isAsync ? 'async ' : ''}${retTy || 'dynamic'} ${name}(${selfP}${params})`,
+        ret: '',
+      };
+    case 'groovy':
+      return { head: `${retTy || 'def'} ${name}(${selfP}${params})`, ret: '' };
+    case 'objectivec':
+      return { head: `${retTy || 'id'} ${name}(${selfP}${params})`, ret: '' };
+    case 'd':
+      return { head: `${retTy || 'void'} ${name}(${selfP}${params})`, ret: '' };
+    case 'vb':
+      return { head: `Function ${name}(${selfP}${params})`, ret: ` As ${retTy || 'Object'}` };
+    default:
+      return { head: `function ${name}(${selfP}${params})`, ret: retTy ? ` -> ${retTy}` : '' };
   }
 }
 
@@ -248,21 +396,32 @@ function goRet(retTy: string): string {
 /** rust 方法接收者：按 HSL 的 self 形参形态还原（`mut self` 才允许 `self.x = ..` 赋值） */
 function rustSelfParam(fn: A.FnDef): string {
   switch (fn.params.find((x) => x.self)?.self) {
-    case 'mutvalue': return 'mut self';
-    case 'ref': return '&self';
-    case 'refmut': return '&mut self';
-    default: return 'self';
+    case 'mutvalue':
+      return 'mut self';
+    case 'ref':
+      return '&self';
+    case 'refmut':
+      return '&mut self';
+    default:
+      return 'self';
   }
 }
 
 function methodSelfParam(p: P, selfType: string): string {
   switch (p.lang.id) {
-    case 'python': return `self`;
-    case 'typescript': case 'javascript': return `this: ${selfType}`;
-    case 'rust': return `self: &${selfType}`;
-    case 'go': return `self *${selfType}`;
-    case 'cpp': return `${selfType}& self`;
-    default: return `self`;
+    case 'python':
+      return `self`;
+    case 'typescript':
+    case 'javascript':
+      return `this: ${selfType}`;
+    case 'rust':
+      return `self: &${selfType}`;
+    case 'go':
+      return `self *${selfType}`;
+    case 'cpp':
+      return `${selfType}& self`;
+    default:
+      return `self`;
   }
 }
 
@@ -272,8 +431,8 @@ function methodSelfParam(p: P, selfType: string): string {
 
 export interface ProjectedItem {
   item: A.Item;
-  module: string;   // 定义所在 .hsl（可能与 ctx.module 不同——跨模块投射）
-  kind: string;     // item.kind
+  module: string; // 定义所在 .hsl（可能与 ctx.module 不同——跨模块投射）
+  kind: string; // item.kind
   name: string;
 }
 
@@ -283,7 +442,8 @@ export interface ProjectedItem {
  * 非类型项返回空数组（调用方过滤）。
  */
 export function emitTypeDeclOnly(lang: LangSpec, pi: ProjectedItem, ctx: EmitCtx): string[] {
-  if (pi.kind !== 'struct' && pi.kind !== 'enum' && pi.kind !== 'trait' && pi.kind !== 'typealias') return [];
+  if (pi.kind !== 'struct' && pi.kind !== 'enum' && pi.kind !== 'trait' && pi.kind !== 'typealias')
+    return [];
   const p = makeP(ctx);
   return emitItem(p, pi, [pi]);
 }
@@ -319,7 +479,17 @@ export function emitFile(
   }
 
   // ---- 项按 类别排序：类型 → trait → impl → fn → graph ----
-  const order: Record<string, number> = { struct: 0, enum: 1, typealias: 2, const: 3, trait: 4, impl: 5, fn: 6, graph: 7, blockres: 8 };
+  const order: Record<string, number> = {
+    struct: 0,
+    enum: 1,
+    typealias: 2,
+    const: 3,
+    trait: 4,
+    impl: 5,
+    fn: 6,
+    graph: 7,
+    blockres: 8,
+  };
   const sorted = [...items].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9));
 
   const bodyLines: string[] = [];
@@ -331,7 +501,12 @@ export function emitFile(
   for (const pi of sorted) {
     const itemLines = emitItem(p, pi, items);
     if (wrapLang) {
-      if (pi.kind === 'struct' || pi.kind === 'enum' || pi.kind === 'trait' || pi.kind === 'typealias') {
+      if (
+        pi.kind === 'struct' ||
+        pi.kind === 'enum' ||
+        pi.kind === 'trait' ||
+        pi.kind === 'typealias'
+      ) {
         typeLines.push('', ...itemLines);
       } else {
         hostLines.push('', ...itemLines);
@@ -384,7 +559,18 @@ export function emitFile(
     if (idx >= 0) {
       if (L === 'java') {
         const body = out.filter((_, i) => i !== idx).join('\n');
-        const types = ['Map', 'List', 'Set', 'Optional', 'Objects', 'Arrays', 'ArrayList', 'HashMap', 'HashSet', 'Collections'];
+        const types = [
+          'Map',
+          'List',
+          'Set',
+          'Optional',
+          'Objects',
+          'Arrays',
+          'ArrayList',
+          'HashMap',
+          'HashSet',
+          'Collections',
+        ];
         const used = types.filter((t) => new RegExp(`\\b${t}\\b`).test(body));
         out.splice(idx, 1, ...used.map((t) => `import java.util.${t};`));
       } else {
@@ -400,7 +586,12 @@ export function emitFile(
   // v0.5.4 python：导入按需化（ruff F401 清零 + Protocol F821 修复）
   if (L === 'python') return finalizePython(out);
 
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  return (
+    out
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim() + '\n'
+  );
 }
 
 /**
@@ -416,7 +607,13 @@ export function emitFile(
  */
 function finalizePython(lines: string[]): string {
   const markerIdx = lines.indexOf('# __DHV_PY_IMPORTS__');
-  if (markerIdx < 0) return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  if (markerIdx < 0)
+    return (
+      lines
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim() + '\n'
+    );
 
   // ---- 1. 抽取全部顶层 import（跨文件 extraHeader 在标记后；本函数统一收编） ----
   // from X import A, B as C  /  import X
@@ -430,7 +627,10 @@ function finalizePython(lines: string[]): string {
     if (m) {
       if (m[1] === '__future__') continue; // 已在头部
       if (!fromImports.has(m[1]!)) fromImports.set(m[1]!, new Set());
-      for (const name of m[2]!.split(',').map((s) => s.trim()).filter((s) => s.length > 0)) {
+      for (const name of m[2]!
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0)) {
         fromImports.get(m[1]!)!.add(name);
       }
       importLineIdx.add(i);
@@ -446,7 +646,8 @@ function finalizePython(lines: string[]): string {
   // ---- 2. 用量扫描（正文 = 非 import 行；注释行剥离 —— @dhv:hsl-mirror
   // 镜像里的名字是注释不是代码，ruff 不认（main.py 实测：contract 回退文件
   // 引用全在镜像注释里 → 导入被误判「已用」→ F401）） ----
-  const codeLines = lines.filter((_, i) => !importLineIdx.has(i))
+  const codeLines = lines
+    .filter((_, i) => !importLineIdx.has(i))
     .map((l) => (l.trimStart().startsWith('#') ? '' : l));
   const bodyText = codeLines.join('\n');
   const nameUsed = (name: string): boolean => {
@@ -467,13 +668,18 @@ function finalizePython(lines: string[]): string {
     dict: /\bDict\b/.test(bodyText),
     list: /\bList\b/.test(bodyText),
     callable: /\bCallable\b/.test(bodyText),
+    // cast：助手把 Any 收窄成具体容器类型时用（pyright strict 的 reportUnknown* 实测：
+    // isinstance(Any, list) 得到 list[Unknown]，必须 cast 成 list[Any]）
+    cast: /\bcast\(/.test(bodyText),
   };
   const stdlibPlain = new Set(['json', 'math', 're']);
   const stdFrom: string[] = [];
   // UP035：Callable 的规范位置是 collections.abc（ruff 0.17 实测）
   if (uses.callable) stdFrom.push('from collections.abc import Callable');
   if (uses.dataclass || uses.field) {
-    const names = [uses.dataclass ? 'dataclass' : '', uses.field ? 'field' : ''].filter((s) => s.length > 0);
+    const names = [uses.dataclass ? 'dataclass' : '', uses.field ? 'field' : ''].filter(
+      (s) => s.length > 0,
+    );
     stdFrom.push(`from dataclasses import ${names.join(', ')}`);
   }
   const typingNames = [
@@ -482,6 +688,8 @@ function finalizePython(lines: string[]): string {
     uses.list ? 'List' : '',
     uses.optional ? 'Optional' : '',
     uses.protocol ? 'Protocol' : '',
+    // isort 口径按 ASCII 排序：大写名在前，cast（小写）必须排在最后
+    uses.cast ? 'cast' : '',
   ].filter((s) => s.length > 0);
   if (typingNames.length > 0) stdFrom.push(`from typing import ${typingNames.join(', ')}`);
 
@@ -489,12 +697,15 @@ function finalizePython(lines: string[]): string {
   const thirdParty: string[] = [];
   for (const [mod, names] of [...fromImports.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     // 名字排序（isort I001：from X import A, B, C 需按名字升序）
-    const kept = [...names].filter(nameUsed).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    const kept = [...names]
+      .filter(nameUsed)
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
     if (kept.length > 0) thirdParty.push(`from ${mod} import ${kept.join(', ')}`);
   }
   const keptPlain = [...plainImports].filter((m) => new RegExp(`\\b${m}\\.`).test(bodyText));
   const stdPlain = keptPlain.filter((m) => stdlibPlain.has(m)).sort();
-  for (const m of keptPlain.filter((m) => !stdlibPlain.has(m)).sort()) thirdParty.push(`import ${m}`);
+  for (const m of keptPlain.filter((m) => !stdlibPlain.has(m)).sort())
+    thirdParty.push(`import ${m}`);
   const std: string[] = [...stdPlain.map((m) => `import ${m}`), ...stdFrom];
 
   // ---- 5. prelude 变体类按需注入（F821：模式匹配引用 Result::Ok/Err、
@@ -534,8 +745,11 @@ function finalizePython(lines: string[]): string {
     /^def _dhv_\w+\(.*Any/.test(l) ? `${l}  # noqa: ANN401` : l;
   // 导入区后的空行数：紧跟注释 → 1 行（isort 实测）；首语句是 def/class → 2 行（PEP 8 / I001）
   let nextMeaningful = markerIdx + 1;
-  while (nextMeaningful < lines.length
-    && (importLineIdx.has(nextMeaningful) || lines[nextMeaningful]!.trim() === '')) nextMeaningful++;
+  while (
+    nextMeaningful < lines.length &&
+    (importLineIdx.has(nextMeaningful) || lines[nextMeaningful]!.trim() === '')
+  )
+    nextMeaningful++;
   const nextIsComment = (lines[nextMeaningful] ?? '').trimStart().startsWith('#');
   for (let i = 0; i < lines.length; i++) {
     if (i === markerIdx) {
@@ -551,15 +765,133 @@ function finalizePython(lines: string[]): string {
     out.push(line);
   }
   // 空行归一：≥3 空行压到 2（PEP8 顶层两空行约定；E303 阈值是 3+ 空行）
-  // E501（行长）只对「不可折行」的内容生效：镜像围栏是逐行保留的 HSL 源码（中文按
-  // 双宽计），字符串字面量同样不可拆。所以 E501 的豁免按文件计算 —— 只有真的超宽
-  // 才加文件级 noqa（否则 RUF100 会报未使用）；排版本身仍由 ruff format 按 100 列保证。
-  const width = (s: string): number => [...s].reduce((n, ch) => n + (ch.codePointAt(0)! > 0x1100 ? 2 : 1), 0);
-  if (out.some((l) => width(l) > 140)) {
+  // E501（行长）只对「不可折行」的内容生效：镜像围栏是逐行保留的 HSL 源码，字符串字面量
+  // 同样不可拆。所以 E501 的豁免按文件计算 —— 只有真的超宽才加文件级 noqa（否则 RUF100
+  // 会报未使用）；排版本身仍由 ruff format 按 100 列保证。两个 lint 器的行宽口径不同（实测）：
+  //   ruff    按显示宽度（全角字符计 2）→ `# ruff: noqa: E501`
+  //   flake8  按字符数                → `# flake8: noqa: E501`
+  // 这里按格式化之前的文本判定（--format off 模式下这就是最终文本）；ruff format 把可折行
+  // 的长代码行折掉后，ruff 的豁免可能变为未使用 —— 由格式化后的 RUF100 清理步回收
+  //（formatters.tsv 的 post 列），那里以 ruff 自己的计量为准。
+  const width = (s: string): number =>
+    [...s].reduce((n, ch) => n + (ch.codePointAt(0)! > 0x1100 ? 2 : 1), 0);
+  const directives = [
+    ...(out.some((l) => width(l) > 140) ? ['# ruff: noqa: E501'] : []),
+    ...(out.some((l) => [...l].length > 140) ? ['# flake8: noqa: E501'] : []),
+  ];
+  if (directives.length > 0) {
     const doc = out.findIndex((l) => l.startsWith('"""DHV'));
-    out.splice(doc >= 0 ? doc + 1 : 0, 0, '# ruff: noqa: E501');
+    out.splice(doc >= 0 ? doc + 1 : 0, 0, ...directives);
   }
-  return out.join('\n').replace(/\n{4,}/g, '\n\n\n').trim() + '\n';
+  return (
+    pruneUnusedHelpers(out)
+      .join('\n')
+      .replace(/\n{4,}/g, '\n\n\n')
+      .trim() + '\n'
+  );
+}
+
+/**
+ * 裁剪未被使用的运行期助手（`_dhv_*`）。
+ *
+ * 每个 python 产物都自带整套助手，单文件通常只用少数几个：未用的助手既冗余，也会被
+ * pyright strict 的 reportUnusedFunction 判错（生成物实测 153 条）。判定口径与导入裁剪
+ * 一致 —— 只看非注释代码行（镜像围栏里的名字是注释，不算使用）。助手之间互相引用
+ * （_dhv_str → _dhv_float_str），所以逐块迭代到不动点。
+ */
+function pruneUnusedHelpers(lines: string[]): string[] {
+  const defRe = /^def (_dhv_\w+)\(/;
+  const blocks = (): { name: string; start: number; end: number }[] => {
+    const out: { name: string; start: number; end: number }[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i]!.match(defRe);
+      if (!m) continue;
+      let end = i + 1;
+      while (end < lines.length && !defRe.test(lines[end]!)) end++;
+      out.push({ name: m[1]!, start: i, end });
+    }
+    return out;
+  };
+  for (let guard = 0; guard < 200; guard++) {
+    const victim = blocks().find((b) => {
+      // 该块之外的非注释代码里是否出现这个名字
+      const code = lines
+        .filter((_, i) => i < b.start || i >= b.end)
+        .map((l) => (l.trimStart().startsWith('#') ? '' : l))
+        .join('\n');
+      return !new RegExp(`\\b${b.name}\\b`).test(code);
+    });
+    if (!victim) break;
+    let end = victim.end;
+    while (end > victim.start + 1 && lines[end - 1]!.trim() === '') end--; // 连带块尾空行
+    lines.splice(victim.start, end - victim.start);
+  }
+  return pruneUnusedImports(lines);
+}
+
+/**
+ * 助手裁剪之后再裁一次导入（顺序有依赖）：导入块在助手裁剪之前按「含助手」的正文计算，
+ * 助手被裁掉后它独占的导入（如 Callable / re）就变成未使用 —— pyright strict 的
+ * reportUnusedImport 实测抓到这里。口径同 finalizePython：只看非注释代码行。
+ *
+ * 普通字符串字面量的内容不算使用，但 f-string 的插值表达式是真实代码，必须保留
+ * （`f"{status_line(Running(3))}"` 整个当字符串会误判 status_line / Running 未使用，
+ * 生成物 F821 实测）。
+ */
+function pruneUnusedImports(lines: string[]): string[] {
+  const isImport = (l: string): boolean => /^(import \w|from [\w.]+ import )/.test(l);
+  /** 去注释 + 去普通字符串；f-string 只保留 {…} 插值内容 */
+  const codeText = (l: string): string => {
+    const body = l.trimStart().startsWith('#') ? '' : l;
+    return body
+      .replace(/([fF])(['"])((?:\\.|(?!\2)[^\\])*)\2/g, (_m, _p, _q, inner: string) =>
+        [...inner.matchAll(/\{([^{}]*)\}/g)].map((x) => x[1]).join(' '),
+      )
+      .replace(/'(?:[^'\\\n]|\\.)*'/g, "''")
+      .replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+  };
+  const code = (skip: number): string =>
+    lines
+      .filter((_, i) => i !== skip)
+      .filter((l) => !isImport(l))
+      .map(codeText)
+      .join('\n');
+  const drop = new Set<number>();
+  lines.forEach((line, i) => {
+    if (!isImport(line)) return;
+    if (line.includes('__future__')) return;
+    const from = line.match(/^from ([A-Za-z_][\w.]*) import (.+)$/);
+    const plain = line.match(/^import ([A-Za-z_][\w.]*)$/);
+    if (!from && !plain) return;
+    const text = code(i);
+    const used = from
+      ? from[2]!
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+          .some((name) => new RegExp(`\\b${name.split(/\s+as\s+/).pop()}\\b`).test(text))
+      : new RegExp(`\\b${plain![1]}\\.`).test(text);
+    if (!used) drop.add(i);
+  });
+  if (drop.size === 0) return lines;
+  const kept = lines.filter((_, i) => !drop.has(i));
+  // 归一导入块的空行：删行后可能留下连续空行 / 块首空行（isort I001 实测）
+  const importIdx = kept.map((l, i) => (isImport(l) ? i : -1)).filter((i) => i >= 0);
+  if (importIdx.length === 0) return kept;
+  const first = importIdx[0]!;
+  const last = importIdx[importIdx.length - 1]!;
+  const compact: string[] = [];
+  for (const l of kept.slice(first, last + 1)) {
+    if (l.trim() === '' && (compact.length === 0 || compact[compact.length - 1]!.trim() === ''))
+      continue;
+    compact.push(l);
+  }
+  const tail = kept.slice(last + 1);
+  let t = 0;
+  while (t < tail.length && tail[t]!.trim() === '') t++;
+  // 导入块后的空行数：紧跟注释 → 1 行（isort 实测）；首个语句是 def/class → 2 行（PEP 8）
+  const gap = tail[t]?.trimStart().startsWith('#') ? [''] : ['', ''];
+  return [...kept.slice(0, first), ...compact, ...gap, ...tail.slice(t)];
 }
 
 /** v1.4.10：go body 尾 return 判定（跳过尾随兜底 return，防 vet unreachable） */
@@ -591,7 +923,10 @@ function goTailIfChainReturns(body: string[]): boolean {
     const t = lines[i]!.trim();
     depth += (t.match(/\}/g) ?? []).length;
     depth -= (t.match(/\{/g) ?? []).length;
-    if (depth === 0 && /^if\b/.test(t)) { start = i; break; }
+    if (depth === 0 && /^if\b/.test(t)) {
+      start = i;
+      break;
+    }
     if (depth < 0) return false;
   }
   if (start < 0) return false;
@@ -627,15 +962,18 @@ function trimGoImports(lines: string[]): string {
   const pkgs = Array.from(m[1].matchAll(/\t"([^"]+)"/g)).map((x) => x[1]);
   const after = text.slice(text.indexOf(importBlock) + importBlock.length);
   // 助手声明若被去重跳过，本文件可能不含 fmt. 等引用 —— import 集合按正文实际引用裁剪
-  const used = pkgs.filter((p) => new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.`).test(after));
+  const used = pkgs.filter((p) =>
+    new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.`).test(after),
+  );
   // 全部未用：直接省略 import 块（go：空 import 块 / 空白导入均非必要）
-  const replacement = used.length === 0
-    ? ''
-    : `import (\n${used.map((p) => `\t"${p}"`).join('\n')}\n)`;
-  return text
-    .replace(importBlock, replacement)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim() + '\n';
+  const replacement =
+    used.length === 0 ? '' : `import (\n${used.map((p) => `\t"${p}"`).join('\n')}\n)`;
+  return (
+    text
+      .replace(importBlock, replacement)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim() + '\n'
+  );
 }
 
 function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string[] {
@@ -643,17 +981,47 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
   const c = (text: string): string => cline(lang, text);
   const head: string[] = [];
   head.push(c('='.repeat(70)));
-  head.push(c(`本文件由 DHV v${VERSION} 从 HSL 源码投射生成（${lang.name} 后端 · ${ctx.scale} 尺度）`));
-  head.push(c(`逻辑源：${items.map((i) => i.module).filter((v, i, a) => a.indexOf(v) === i).join(', ')}`));
+  head.push(
+    c(`本文件由 DHV v${VERSION} 从 HSL 源码投射生成（${lang.name} 后端 · ${ctx.scale} 尺度）`),
+  );
+  head.push(
+    c(
+      `逻辑源：${items
+        .map((i) => i.module)
+        .filter((v, i, a) => a.indexOf(v) === i)
+        .join(', ')}`,
+    ),
+  );
   head.push(c('@dhv:generated — 本区块为内核标记，不可手改（下次编译覆盖）'));
   head.push(c('可编辑区：@dhv:source-map 围栏之间（修改后 dhv sync 回写 HSL 源码）'));
-  head.push(c(`能力级：${lang.body === 'full' ? 'full 活体翻译' : lang.body === 'logic' ? 'logic 语句子集' : 'contract 类型契约'}（BNF v1.4 §5.2）`));
+  head.push(
+    c(
+      `能力级：${lang.body === 'full' ? 'full 活体翻译' : lang.body === 'logic' ? 'logic 语句子集' : 'contract 类型契约'}（BNF v1.4 §5.2）`,
+    ),
+  );
   head.push(c('='.repeat(70)));
 
   // 语言级 import 头
   switch (lang.id) {
     case 'cpp': {
-      head.push('#include <cstdint>', '#include <string>', '#include <vector>', '#include <map>', '#include <unordered_map>', '#include <optional>', '#include <variant>', '#include <memory>', '#include <stdexcept>', '#include <iostream>', '#include <format>', '#include <algorithm>', '#include <cctype>', '#include <type_traits>');
+      head.push(
+        '#include <cstdint>',
+        '#include <string>',
+        '#include <vector>',
+        '#include <map>',
+        '#include <unordered_map>',
+        '#include <optional>',
+        '#include <variant>',
+        '#include <memory>',
+        '#include <stdexcept>',
+        '#include <iostream>',
+        '#include <format>',
+        '#include <algorithm>',
+        '#include <cctype>',
+        '#include <type_traits>',
+        // std::forward（助手里的完美转发）+ 定宽整型（stoll → long long 改为 int64_t）
+        '#include <utility>',
+      );
       // _dhvSome / _dhvPop / _dhvFirst / _dhvLast / _dhvVecGet / _dhvInsert / _dhvRemoveAt /
       // _dhvKeys / _dhvValues / _dhvMapGet / _dhvMapRemove / String 助手（定义于 body.languagePrelude）
       // include guard 兜底单 TU 拼接场景（多文件 concat）；跨 TU 各自实例化独立符号
@@ -665,9 +1033,15 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
       head.push(...languagePrelude('go', goSkipHelpers));
       break;
     }
-    case 'java': head.push('import java.util.*;'); break;
-    case 'kotlin': head.push('import java.util.*'); break;
-    case 'csharp': head.push('using System;', 'using System.Collections.Generic;'); break;
+    case 'java':
+      head.push('import java.util.*;');
+      break;
+    case 'kotlin':
+      head.push('import java.util.*');
+      break;
+    case 'csharp':
+      head.push('using System;', 'using System.Collections.Generic;');
+      break;
     case 'typescript': {
       // v0.2.73：不再整文件 eslint-disable —— 生成物必须真的过 ESLint（矩阵门禁）。
       head.push(...languagePrelude('typescript'));
@@ -680,7 +1054,10 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
     case 'rust': {
       // v1.4.10（真机 rustc 实测）：HashMap 非 prelude 类型，统一头部导入
       // （未使用由 #![allow(unused_imports)] 豁免；Vec/Option/Result 在 prelude）
-      head.push('#![allow(dead_code, unused_variables, unused_imports)]', 'use std::collections::HashMap;');
+      head.push(
+        '#![allow(dead_code, unused_variables, unused_imports)]',
+        'use std::collections::HashMap;',
+      );
       break;
     }
     case 'python': {
@@ -700,24 +1077,40 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
       head.push(...languagePrelude('python'));
       break;
     }
-    case 'swift': head.push('import Foundation'); break;
-    case 'objectivec': head.push('#import <Foundation/Foundation.h>'); break;
-    case 'zig': head.push('const std = @import("std");'); break;
-    case 'nim': head.push('import std/[tables, options, json]'); break;
-    case 'crystal': head.push('require "json"'); break;
-    case 'julia': head.push('using Dates'); break;
-    case 'scala': head.push('import scala.collection.immutable.*', 'import scala.util.*'); break;
+    case 'swift':
+      head.push('import Foundation');
+      break;
+    case 'objectivec':
+      head.push('#import <Foundation/Foundation.h>');
+      break;
+    case 'zig':
+      head.push('const std = @import("std");');
+      break;
+    case 'nim':
+      head.push('import std/[tables, options, json]');
+      break;
+    case 'crystal':
+      head.push('require "json"');
+      break;
+    case 'julia':
+      head.push('using Dates');
+      break;
+    case 'scala':
+      head.push('import scala.collection.immutable.*', 'import scala.util.*');
+      break;
     case 'erlang': {
       const mod = erlModuleName(items);
       const fns = items.filter((i) => i.kind === 'fn');
       head.push(`-module(${mod}).`);
-      if (fns.length > 0) head.push(`-export([${fns.map((i) => `${snakeLower(i.name)}/${fnArity(i.item)}`).join(', ')}]).`);
+      if (fns.length > 0)
+        head.push(
+          `-export([${fns.map((i) => `${snakeLower(i.name)}/${fnArity(i.item)}`).join(', ')}]).`,
+        );
       break;
     }
   }
   return head;
 }
-
 
 function erlModuleName(items: ProjectedItem[]): string {
   const first = items[0];
@@ -729,16 +1122,24 @@ function erlModuleName(items: ProjectedItem[]): string {
 /** Java 宿主类名：Dhv<文件 stem PascalCase>（每文件唯一 + 前缀防与顶层类型名碰撞） */
 export function javaHostClass(stem: string | undefined): string {
   const base = (stem ?? 'hsl').replace(/\.hsl$/, '').replace(/[^A-Za-z0-9_]/g, '_');
-  const pascal = base.split(/[_\-\s]+/).filter(Boolean)
-    .map((s) => s[0]!.toUpperCase() + s.slice(1)).join('') || 'Module';
+  const pascal =
+    base
+      .split(/[_\-\s]+/)
+      .filter(Boolean)
+      .map((s) => s[0]!.toUpperCase() + s.slice(1))
+      .join('') || 'Module';
   return /^[A-Za-z_]/.test(pascal) ? `Dhv${pascal}` : `Dhv${pascal}`;
 }
 /** 由源模块路径推导 java 包裹类名（历史兼容导出） */
 export function javaWrapperOf(modulePath: string | undefined): string {
   const base = (modulePath?.split(/[\\/]/).pop() ?? 'hsl').replace(/\.hsl$/, '');
   const ident = base.replace(/[^A-Za-z0-9_]/g, '_');
-  const pascal = ident.split(/[_\-\s]+/).filter(Boolean)
-    .map((s) => s[0]!.toUpperCase() + s.slice(1)).join('') || 'HslModule';
+  const pascal =
+    ident
+      .split(/[_\-\s]+/)
+      .filter(Boolean)
+      .map((s) => s[0]!.toUpperCase() + s.slice(1))
+      .join('') || 'HslModule';
   return /^[A-Za-z_]/.test(pascal) ? pascal : `Hsl${pascal}`;
 }
 function fnArity(item: A.Item): number {
@@ -753,27 +1154,43 @@ function fnArity(item: A.Item): number {
 function emitItem(p: P, pi: ProjectedItem, fileItems: ProjectedItem[]): string[] {
   const { item } = pi;
   switch (item.kind) {
-    case 'struct': return structDecl(p, item, pi, fileItems);
-    case 'enum': return enumDecl(p, item, pi);
-    case 'trait': return traitDecl(p, item, pi);
+    case 'struct':
+      return structDecl(p, item, pi, fileItems);
+    case 'enum':
+      return enumDecl(p, item, pi);
+    case 'trait':
+      return traitDecl(p, item, pi);
     case 'impl': {
       // python：impl 的方法已并入同文件 struct 的类体（见 structDecl），不再另出自由函数。
       // 固有 impl 与 trait impl 同规则（v0.2.73：trait impl 此前漏并 → 方法丢失）。
-      if (p.lang.id === 'python'
-        && fileItems.some((f) => f.item.kind === 'struct' && f.item.name === item.typeName)) return [];
+      if (
+        p.lang.id === 'python' &&
+        fileItems.some((f) => f.item.kind === 'struct' && f.item.name === item.typeName)
+      )
+        return [];
       return implDecl(p, item, pi, fileItems);
     }
-    case 'fn': return fnDecl(p, item.fn, pi, false);
-    case 'const': return constDecl(p, item, pi);
-    case 'typealias': return typealiasDecl(p, item, pi);
-    case 'graph': return graphDecl(p, item, pi);
-    default: return [cline(p.lang, `(dhv: ${pi.kind} ${pi.name} 不投射为代码)`)];
+    case 'fn':
+      return fnDecl(p, item.fn, pi, false);
+    case 'const':
+      return constDecl(p, item, pi);
+    case 'typealias':
+      return typealiasDecl(p, item, pi);
+    case 'graph':
+      return graphDecl(p, item, pi);
+    default:
+      return [cline(p.lang, `(dhv: ${pi.kind} ${pi.name} 不投射为代码)`)];
   }
 }
 
 // ===== struct =====
 
-function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fileItems: ProjectedItem[]): string[] {
+function structDecl(
+  p: P,
+  d: A.Item & { kind: 'struct' },
+  pi: ProjectedItem,
+  fileItems: ProjectedItem[],
+): string[] {
   const out: string[] = [];
   const name = d.name;
   const fields = d.fields;
@@ -788,23 +1205,80 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
       // （f-string 字面大括号必须 {{ }} 转义）
       if (fields.length > 0) {
         out.push('    def __str__(self) -> str:  # noqa: D105');
-        const parts = fields.map((f) => `${f.name}: {_dhv_str(self.${f.name})}`).join(', ');
-        out.push(`        return f"${name} {{ ${parts} }}"`);
+        // 按字段分段写成隐式拼接：单个 f-string 是格式化器拆不了的一整行，字段一多就超过
+        // 140 列（flake8 E501，nova 的 CompletionRequest 实测 153 列）
+        out.push('        return (');
+        fields.forEach((f, i) => {
+          const open = i === 0 ? `${name} {{ ` : '';
+          const close = i === fields.length - 1 ? ' }}' : ', ';
+          out.push(`            f"${open}${f.name}: {_dhv_str(self.${f.name})}${close}"`);
+        });
+        out.push('        )');
       }
       // impl 方法并入类体：emit 按类型名把固有 impl 随 struct 一起投出 —— 此前按名查找只命中
       // struct，impl 选不中，方法静默丢失。无 self 的 fn 是关联函数 → @staticmethod；
       // 调用点约定见 body.ts（`x.m()` 直通 / `T::f()` → `T.f()`）。镜像取整个 impl 块（回写单元）。
       // v0.2.73：trait impl（impl Trait for T）的方法同样并入类体 —— 此前只并固有 impl，
       // 生成物调用 `card.summary()` 时类上根本没有该方法（pyright 实测 reportAttributeAccessIssue）
+      const emittedMethods = new Set<string>();
       for (const fi of fileItems) {
         const impl = fi.item;
         if (impl.kind !== 'impl' || impl.typeName !== name) continue;
         for (const m of impl.methods) {
+          emittedMethods.add(m.name);
           const isStatic = !m.params.some((x) => x.self);
           if (isStatic) out.push('    @staticmethod');
           // 类体内一律 D102（方法）；fnDecl 对无 self 的关联函数按顶层函数判成 D103 —— 改回。
-          out.push(...fnDecl(p, m, fi, !isStatic, name)
-            .map((l) => (l.length ? `    ${l.replace('# noqa: D103', '# noqa: D102')}` : l)));
+          out.push(
+            ...fnDecl(p, m, fi, !isStatic, name).map((l) =>
+              l.length ? `    ${l.replace('# noqa: D103', '# noqa: D102')}` : l,
+            ),
+          );
+        }
+      }
+      // v0.2.73：trait 默认实现（本类型的 impl 未覆盖）也要在类体上 —— interp 语义里实例上的
+      // `x.m()` 落到 trait 默认体；此前类体没有同名方法，生成物 AttributeError。委托到 Protocol
+      // 类上的默认体（单一事实源；默认体译不出时那边如实抛 NotImplementedError）。
+      for (const fi of fileItems) {
+        const impl = fi.item;
+        if (impl.kind !== 'impl' || impl.typeName !== name || !impl.traitSegs) continue;
+        const trait = p.ctx.traits?.get(impl.traitSegs.join('::'));
+        if (!trait) continue;
+        for (const ti of trait.items) {
+          if (ti.kind !== 'fn' || !ti.fn?.body || emittedMethods.has(ti.name)) continue;
+          emittedMethods.add(ti.name);
+          const fn = ti.fn;
+          const isStatic = !fn.params.some((x) => x.self);
+          const argNames = fn.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg');
+          const sig = [
+            ...(isStatic ? [] : ['self']),
+            ...fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`),
+          ];
+          if (isStatic) out.push('    @staticmethod');
+          out.push(
+            `    ${fn.isAsync ? 'async ' : ''}def ${fn.name}(${sig.join(', ')}) -> ${fn.ret ? p.ty(fn.ret) : 'None'}:  # noqa: D102`,
+          );
+          const args = [...(isStatic ? [] : ['self']), ...argNames].join(', ');
+          if (tryTranspile(p, fn, false)) {
+            // 默认体可活体翻译：委托到 Protocol 类上的默认体
+            out.push(
+              `        ${fn.isAsync ? 'return await' : 'return'} ${trait.name}.${fn.name}(${args})`,
+            );
+          } else {
+            // 默认体译不出：Protocol 类上那一侧如实抛 NotImplementedError（pyright 据此把它判成
+            // 抽象成员）—— 这里不能再委托调用（reportAbstractUsage），同样如实抛。不设
+            // @dhv:source-map 围栏：可编辑区在 trait 自己的生成物里，这里只是只读桩。
+            // 抛错消息里不写 trait 名：导入裁剪按「名字是否出现在代码行」判定，名字落进字符串
+            // 字面量会被当成已使用（F401 实测）；trait 名写在上面那行注释里。
+            out.push(
+              `        # ${trait.name} 的默认实现未能活体翻译（逻辑见其生成物的 @dhv:source-map 围栏）`,
+            );
+            out.push(
+              `        raise NotImplementedError('dhv: ${name}_${fn.name} 未翻译 —— trait 默认实现，运行请用 dhv-ts 或 dhv 编译')`,
+            );
+          }
         }
       }
       break;
@@ -814,27 +1288,35 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
       if (fields.length === 0) out.push('  // empty struct');
       for (const f of fields) out.push(`  ${f.name}: ${p.ty(f.ty)};`);
       out.push('}');
-      out.push(`export function ${camel(name)}(${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')}): ${name} {`);
+      out.push(
+        `export function ${camel(name)}(${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')}): ${name} {`,
+      );
       // v0.2.55 L-19：display 规范烘焙（Pt { x: 1, y: 2 }）；as 断言避免 excess property 检查
       if (fields.length === 0) {
         out.push(`  return {} as ${name};`);
       } else {
         const parts = fields.map((f) => `${f.name}: \${_dhvStr(${f.name})}`).join(', ');
-        out.push(`  return { ${fields.map((f) => f.name).join(', ')}, toString() { return \`${name} { ${parts} }\`; } } as ${name};`);
+        out.push(
+          `  return { ${fields.map((f) => f.name).join(', ')}, toString() { return \`${name} { ${parts} }\`; } } as ${name};`,
+        );
       }
       out.push('}');
       break;
     }
     case 'javascript': {
       // JS 无接口：JSDoc 契约 + 工厂函数
-      out.push(`/** @typedef {Object} ${name} HSL struct 契约：${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} */`);
+      out.push(
+        `/** @typedef {Object} ${name} HSL struct 契约：${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} */`,
+      );
       out.push(`export function ${camel(name)}(${fields.map((f) => f.name).join(', ')}) {`);
       // v0.2.55 L-19：display 规范烘焙（Pt { x: 1, y: 2 }）
       if (fields.length === 0) {
         out.push('  return {};');
       } else {
         const parts = fields.map((f) => `${f.name}: \${_dhvStr(${f.name})}`).join(', ');
-        out.push(`  return { ${fields.map((f) => f.name).join(', ')}, toString() { return \`${name} { ${parts} }\`; } };`);
+        out.push(
+          `  return { ${fields.map((f) => f.name).join(', ')}, toString() { return \`${name} { ${parts} }\`; } };`,
+        );
       }
       out.push('}');
       break;
@@ -865,11 +1347,15 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
       break;
     }
     case 'csharp': {
-      out.push(`internal record ${name}(${fields.map((f) => `${p.ty(f.ty)} ${capitalize(f.name)}`).join(', ')});`);
+      out.push(
+        `internal record ${name}(${fields.map((f) => `${p.ty(f.ty)} ${capitalize(f.name)}`).join(', ')});`,
+      );
       break;
     }
     case 'kotlin': {
-      out.push(`data class ${name}(${fields.map((f) => `val ${f.name}: ${p.ty(f.ty)}`).join(', ')})`);
+      out.push(
+        `data class ${name}(${fields.map((f) => `val ${f.name}: ${p.ty(f.ty)}`).join(', ')})`,
+      );
       break;
     }
     case 'swift': {
@@ -879,7 +1365,9 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
       break;
     }
     case 'ruby': {
-      out.push(`${name} = Struct.new(${fields.map((f) => `:${f.name}`).join(', ')}, keyword_init: true)`);
+      out.push(
+        `${name} = Struct.new(${fields.map((f) => `:${f.name}`).join(', ')}, keyword_init: true)`,
+      );
       break;
     }
     case 'php': {
@@ -907,13 +1395,19 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
       break;
     }
     case 'scala': {
-      out.push(`final case class ${name}(${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')})`);
+      out.push(
+        `final case class ${name}(${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')})`,
+      );
       break;
     }
     case 'haskell': {
       out.push(`data ${name} = ${name}`);
       if (fields.length > 0) {
-        out.push('  { ' + fields.map((f) => `${haskellField(name, f.name)} :: ${p.ty(f.ty)}`).join('\n  , ') + ' }');
+        out.push(
+          '  { ' +
+            fields.map((f) => `${haskellField(name, f.name)} :: ${p.ty(f.ty)}`).join('\n  , ') +
+            ' }',
+        );
       }
       out.push('  deriving (Show, Eq)');
       break;
@@ -945,14 +1439,18 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
     case 'crystal': {
       out.push(`class ${name}`);
       for (const f of fields) out.push(`  property ${f.name} : ${p.ty(f.ty)}`);
-      out.push(`  def initialize(${fields.map((f) => `@${f.name} : ${p.ty(f.ty)}`).join(', ')}); end`);
+      out.push(
+        `  def initialize(${fields.map((f) => `@${f.name} : ${p.ty(f.ty)}`).join(', ')}); end`,
+      );
       out.push('end');
       break;
     }
     case 'dart': {
       out.push(`class ${name} {`);
       for (const f of fields) out.push(`  final ${p.ty(f.ty)} ${camel(f.name)};`);
-      out.push(`  const ${name}({${fields.map((f) => `required this.${camel(f.name)}`).join(', ')}});`);
+      out.push(
+        `  const ${name}({${fields.map((f) => `required this.${camel(f.name)}`).join(', ')}});`,
+      );
       out.push('}');
       break;
     }
@@ -984,9 +1482,11 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
     case 'perl': {
       out.push(`package ${name};`);
       out.push(`sub new {`);
-      out.push(`    my (\$class, %args) = @_;`);
-      out.push(`    my \$self = { ${fields.map((f) => `${f.name} => \$args{${f.name}}`).join(', ')} };`);
-      out.push(`    return bless \$self, \$class;`);
+      out.push(`    my ($class, %args) = @_;`);
+      out.push(
+        `    my $self = { ${fields.map((f) => `${f.name} => $args{${f.name}}`).join(', ')} };`,
+      );
+      out.push(`    return bless $self, $class;`);
       out.push(`}`);
       break;
     }
@@ -1002,14 +1502,18 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
       out.push(`defmodule ${name} do`);
       out.push(`  defstruct [${fields.map((f) => `:${snakeAtom(f.name)}`).join(', ')}]`);
       out.push(`  def new(${fields.map((f) => snakeAtom(f.name)).join(', ')}) do`);
-      out.push(`    %__MODULE__{${fields.map((f) => `${snakeAtom(f.name)}: ${snakeAtom(f.name)}`).join(', ')}}`);
+      out.push(
+        `    %__MODULE__{${fields.map((f) => `${snakeAtom(f.name)}: ${snakeAtom(f.name)}`).join(', ')}}`,
+      );
       out.push(`  end`);
       out.push('end');
       break;
     }
     default: {
       // bash/powershell/erlang 等：注释契约
-      out.push(`${lc} struct ${name} { ${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} }`);
+      out.push(
+        `${lc} struct ${name} { ${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} }`,
+      );
       out.push(`${lc} （${p.lang.name} 无静态结构体：按运行期约定使用）`);
     }
   }
@@ -1018,7 +1522,7 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
 
 // ===== enum（和类型）=====
 
-function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string[] {
+function enumDecl(p: P, d: A.Item & { kind: 'enum' }, _pi: ProjectedItem): string[] {
   const out: string[] = [];
   const name = d.name;
   const vs = d.variants;
@@ -1064,7 +1568,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) parts.push(`  | { kind: '${v.name}' }`);
-        else parts.push(`  | { kind: '${v.name}'; ${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join('; ')} }`);
+        else
+          parts.push(
+            `  | { kind: '${v.name}'; ${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join('; ')} }`,
+          );
       }
       out.push(...parts);
       out.push(';');
@@ -1074,7 +1581,9 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
         if (vfields.length === 0) {
           out.push(`export const ${snakeUpper(v.name)}: ${name} = { kind: '${v.name}' };`);
         } else {
-          out.push(`export function ${v.name}(${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')}): ${name} {`);
+          out.push(
+            `export function ${v.name}(${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')}): ${name} {`,
+          );
           out.push(`  return { kind: '${v.name}', ${vfields.map((f) => f.name).join(', ')} };`);
           out.push('}');
         }
@@ -1104,7 +1613,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) out.push(`    ${v.name},`);
-        else if (v.fields && 'named' in v.fields) out.push(`    ${v.name} { ${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} },`);
+        else if (v.fields && 'named' in v.fields)
+          out.push(
+            `    ${v.name} { ${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} },`,
+          );
         else out.push(`    ${v.name}(${vfields.map((f) => p.ty(f.ty)).join(', ')}),`);
       }
       out.push('}');
@@ -1140,7 +1652,9 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       out.push(`sealed interface ${name} permits ${vs.map((v) => v.name).join(', ')} {}`);
       for (const v of vs) {
         const vfields = variantFields(v);
-        out.push(`record ${v.name}(${vfields.map((f) => `${p.ty(f.ty)} ${f.name}`).join(', ')}) implements ${name} {}`);
+        out.push(
+          `record ${v.name}(${vfields.map((f) => `${p.ty(f.ty)} ${f.name}`).join(', ')}) implements ${name} {}`,
+        );
       }
       break;
     }
@@ -1150,7 +1664,9 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       out.push('}');
       for (const v of vs) {
         const vfields = variantFields(v);
-        out.push(`internal record ${v.name}(${vfields.map((f) => `${p.ty(f.ty)} ${capitalize(f.name)}`).join(', ')}) : ${name};`);
+        out.push(
+          `internal record ${v.name}(${vfields.map((f) => `${p.ty(f.ty)} ${capitalize(f.name)}`).join(', ')}) : ${name};`,
+        );
       }
       break;
     }
@@ -1159,7 +1675,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) out.push(`    object ${v.name} : ${name}()`);
-        else out.push(`    data class ${v.name}(${vfields.map((f) => `val ${f.name}: ${p.ty(f.ty)}`).join(', ')}) : ${name}()`);
+        else
+          out.push(
+            `    data class ${v.name}(${vfields.map((f) => `val ${f.name}: ${p.ty(f.ty)}`).join(', ')}) : ${name}()`,
+          );
       }
       out.push('}');
       break;
@@ -1169,7 +1688,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) out.push(`    case ${v.name}`);
-        else out.push(`    case ${v.name}(${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')})`);
+        else
+          out.push(
+            `    case ${v.name}(${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')})`,
+          );
       }
       out.push('}');
       break;
@@ -1179,7 +1701,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) out.push(`case object ${v.name} extends ${name}`);
-        else out.push(`final case class ${v.name}(${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')}) extends ${name}`);
+        else
+          out.push(
+            `final case class ${v.name}(${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')}) extends ${name}`,
+          );
       }
       break;
     }
@@ -1200,7 +1725,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) parts.push(`  | ${v.name}`);
-        else if (v.fields && 'named' in v.fields) parts.push(`  | ${v.name} of { ${vfields.map((f) => `${lowerSnake(f.name)} : ${p.ty(f.ty)}`).join('; ')} }`);
+        else if (v.fields && 'named' in v.fields)
+          parts.push(
+            `  | ${v.name} of { ${vfields.map((f) => `${lowerSnake(f.name)} : ${p.ty(f.ty)}`).join('; ')} }`,
+          );
         else parts.push(`  | ${v.name} of ${vfields.map((f) => p.ty(f.ty)).join(' * ')}`);
       }
       out.push(parts.join('\n'));
@@ -1212,7 +1740,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) parts.push(`    | ${v.name}`);
-        else if (v.fields && 'named' in v.fields) parts.push(`    | ${v.name} of ${vfields.map((f) => `${capitalize(f.name)}: ${p.ty(f.ty)}`).join(' * ')}`);
+        else if (v.fields && 'named' in v.fields)
+          parts.push(
+            `    | ${v.name} of ${vfields.map((f) => `${capitalize(f.name)}: ${p.ty(f.ty)}`).join(' * ')}`,
+          );
         else parts.push(`    | ${v.name} of ${vfields.map((f) => p.ty(f.ty)).join(' * ')}`);
       }
       out.push(parts.join('\n'));
@@ -1223,7 +1754,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) out.push(`    ${v.name},`);
-        else out.push(`    ${v.name}: struct { ${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} },`);
+        else
+          out.push(
+            `    ${v.name}: struct { ${vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} },`,
+          );
       }
       out.push('};');
       break;
@@ -1260,7 +1794,9 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
     }
     case 'elixir': {
       out.push(`defmodule ${name} do`);
-      out.push(`  defstruct [:kind${vs.some((v) => variantFields(v).length > 0) ? ', ' + [...new Set(vs.flatMap((v) => variantFields(v).map((f) => snakeAtom(f.name))))].join(', ') : ''}]`);
+      out.push(
+        `  defstruct [:kind${vs.some((v) => variantFields(v).length > 0) ? ', ' + [...new Set(vs.flatMap((v) => variantFields(v).map((f) => snakeAtom(f.name))))].join(', ') : ''}]`,
+      );
       out.push(`  # 构造器`);
       for (const v of vs) {
         const vfields = variantFields(v);
@@ -1269,7 +1805,9 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
           out.push(`  def ${snakeV}, do: %__MODULE__{kind: :${snakeV}}`);
         } else {
           out.push(`  def ${snakeV}(${vfields.map((f) => snakeAtom(f.name)).join(', ')}) do`);
-          out.push(`    %__MODULE__{kind: :${snakeV}, ${vfields.map((f) => `${snakeAtom(f.name)}: ${snakeAtom(f.name)}`).join(', ')}}`);
+          out.push(
+            `    %__MODULE__{kind: :${snakeV}, ${vfields.map((f) => `${snakeAtom(f.name)}: ${snakeAtom(f.name)}`).join(', ')}}`,
+          );
           out.push(`  end`);
         }
       }
@@ -1280,8 +1818,11 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       out.push(`%% ${name} — tagged tuple 和类型`);
       for (const v of vs) {
         const vfields = variantFields(v);
-        if (vfields.length === 0) out.push(`${snakeUpper(v.name)}() -> {${snakeAtom(v.name)}}.`);  
-        else out.push(`${snakeUpper(v.name)}(${vfields.map((f) => `${snakeAtom(f.name)}`).join(', ')}) -> {${snakeAtom(v.name)}, ${vfields.map((f) => snakeAtom(f.name)).join(', ')}}.`);
+        if (vfields.length === 0) out.push(`${snakeUpper(v.name)}() -> {${snakeAtom(v.name)}}.`);
+        else
+          out.push(
+            `${snakeUpper(v.name)}(${vfields.map((f) => `${snakeAtom(f.name)}`).join(', ')}) -> {${snakeAtom(v.name)}, ${vfields.map((f) => snakeAtom(f.name)).join(', ')}}.`,
+          );
       }
       break;
     }
@@ -1332,7 +1873,9 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
           out.push(`${name}.${v.name} = { kind = '${v.name}' }`);
         } else {
           out.push(`function ${name}.${v.name}(${vfields.map((f) => f.name).join(', ')})`);
-          out.push(`    return { kind = '${v.name}', ${vfields.map((f) => `${f.name} = ${f.name}`).join(', ')} }`);
+          out.push(
+            `    return { kind = '${v.name}', ${vfields.map((f) => `${f.name} = ${f.name}`).join(', ')} }`,
+          );
           out.push('end');
         }
       }
@@ -1344,12 +1887,17 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       out.push(`sealed class ${name} { const ${name}(); }`);
       for (const v of vs) {
         const vfields = variantFields(v);
-        if (vfields.length === 0) out.push(`class ${v.name} extends ${name} { const ${v.name}(); }`);
+        if (vfields.length === 0)
+          out.push(`class ${v.name} extends ${name} { const ${v.name}(); }`);
         else {
           out.push(`class ${v.name} extends ${name} {`);
           // 字段声明行必须以 `;` 结尾（dart format / analyze 实测：Expected to find ';'）
-          out.push(`  final ${vfields.map((f) => `${p.ty(f.ty)} ${camel(f.name)}`).join('; final ')};`);
-          out.push(`  const ${v.name}({${vfields.map((f) => `required this.${camel(f.name)}`).join(', ')}});`);
+          out.push(
+            `  final ${vfields.map((f) => `${p.ty(f.ty)} ${camel(f.name)}`).join('; final ')};`,
+          );
+          out.push(
+            `  const ${v.name}({${vfields.map((f) => `required this.${camel(f.name)}`).join(', ')}});`,
+          );
           out.push('}');
         }
       }
@@ -1373,7 +1921,12 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       out.push(cline(p.lang, `enum ${name}（HSL 和类型）— ${p.lang.name} 契约:`));
       for (const v of vs) {
         const vfields = variantFields(v);
-        out.push(cline(p.lang, `  | ${v.name}${vfields.length ? ' { ' + vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ') + ' }' : ''}`));
+        out.push(
+          cline(
+            p.lang,
+            `  | ${v.name}${vfields.length ? ' { ' + vfields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ') + ' }' : ''}`,
+          ),
+        );
       }
       out.push(...taggedUnionFallback(p, name, vs));
     }
@@ -1400,14 +1953,18 @@ function taggedUnionFallback(p: P, name: string, vs: A.VariantDef[]): string[] {
   } else if (id === 'bash') {
     for (const v of vs) {
       const vf = variantFields(v);
-      out.push(`${mk}_${lower1(v.name)}() { echo "kind=${v.name}${vf.map((f) => ` ${f.name}=\$1`).join('')}"; }`);
+      out.push(
+        `${mk}_${lower1(v.name)}() { echo "kind=${v.name}${vf.map((f) => ` ${f.name}=$1`).join('')}"; }`,
+      );
     }
   } else if (id === 'r') {
     out.push(`${mk} <- function(kind, ...) {`);
     out.push(`  out <- list(...); out$kind <- kind; class(out) <- "${name}"; return(out)`);
     out.push(`}`);
   } else if (id === 'perl') {
-    out.push(`sub ${mk} { my (\$kind, %fields) = @_; return bless { kind => \$kind, %fields }, '${name}'; }`);
+    out.push(
+      `sub ${mk} { my ($kind, %fields) = @_; return bless { kind => $kind, %fields }, '${name}'; }`,
+    );
   } else if (id === 'd') {
     out.push(`struct ${name} {`);
     out.push(`    enum Kind { ${vs.map((v) => lower1(v.name)).join(', ')} }`);
@@ -1439,15 +1996,47 @@ function variantFields(v: A.VariantDef): A.FieldDef[] {
 function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): string[] {
   const out: string[] = [];
   const name = d.name;
-  const methods = d.items.filter((it): it is A.TraitItem & { fn: A.FnDef } => it.kind === 'fn' || (it.kind === 'sig' && !!it.fn));
+  const methods = d.items.filter(
+    (it): it is A.TraitItem & { fn: A.FnDef } => it.kind === 'fn' || (it.kind === 'sig' && !!it.fn),
+  );
   switch (p.lang.id) {
     case 'python': {
       out.push(`class ${name}(Protocol):  # noqa: D101 — HSL trait`);
       if (methods.length === 0) out.push('    pass');
       for (const m of methods) {
-        const params = m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ');
+        // 无 self 的 trait 方法是关联函数 → @staticmethod（与 impl 侧并入类体的口径一致；
+        // 此前一律补 self：Protocol 的 complete(self, request) 对不上实现类的 staticmethod）
+        const isStatic = !m.fn.params.some((x) => x.self);
+        if (isStatic) out.push('    @staticmethod');
+        if (m.kind === 'fn' && !!m.fn.body) {
+          // 默认实现（带方法体）：与 impl 方法同一活体翻译路径（fnDecl；译不出则如实抛
+          // NotImplementedError）。此前不论有无方法体一律降成 `...` 桩 —— 默认方法体静默
+          // 丢失，调用返回 None。
+          out.push(
+            ...fnDecl(
+              p,
+              m.fn,
+              { item: d, module: pi.module, kind: 'trait', name },
+              !isStatic,
+              name,
+            ).map((l) => (l.length ? `    ${l.replace('# noqa: D103', '# noqa: D102')}` : l)),
+          );
+          continue;
+        }
+        const args = [
+          ...(isStatic ? [] : ['self']),
+          ...m.fn.params
+            .filter((x) => !x.self)
+            .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`),
+        ];
         const ret = m.fn.ret ? p.ty(m.fn.ret) : 'None';
-        out.push(`    def ${m.fn.name}(self${params ? ', ' + params : ''}) -> ${ret}: ...  # noqa: D102`);
+        // 桩写成两行：单行 `def …: …  # noqa` 超宽时 black 会改写而 ruff format 不会，两个格式化器结论不一致。
+        // 桩后自带空行：`...` 之后 ruff format 不补方法间空行而 black 会补（E301 同理）
+        out.push(
+          `    ${m.fn.isAsync ? 'async ' : ''}def ${m.fn.name}(${args.join(', ')}) -> ${ret}:  # noqa: D102`,
+        );
+        out.push('        ...');
+        out.push('');
       }
       break;
     }
@@ -1455,7 +2044,10 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       out.push(`export interface ${name} {`);
       if (methods.length === 0) out.push('  // empty trait');
       for (const m of methods) {
-        const params = m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'unknown'}`).join(', ');
+        const params = m.fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'unknown'}`)
+          .join(', ');
         const ret = m.fn.ret ? p.ty(m.fn.ret) : 'void';
         out.push(`  ${m.fn.name}(${params}): ${m.fn.isAsync ? 'Promise<' + ret + '>' : ret};`);
       }
@@ -1466,7 +2058,12 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       // JS：JSDoc 契约（运行期鸭子类型）
       out.push(`/** @interface ${name} — HSL trait 契约（JS 运行期鸭子类型）`);
       for (const m of methods) {
-        out.push(` * ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg').join(', ')})${m.fn.isAsync ? ' [async]' : ''}`);
+        out.push(
+          ` * ${m.fn.name}(${m.fn.params
+            .filter((x) => !x.self)
+            .map((x) => patternName(x.pat) ?? 'arg')
+            .join(', ')})${m.fn.isAsync ? ' [async]' : ''}`,
+        );
       }
       out.push(' */');
       break;
@@ -1475,7 +2072,10 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       out.push(`pub trait ${name} {`);
       if (methods.length === 0) out.push('}');
       for (const m of methods) {
-        const params = m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : '()'}`).join(', ');
+        const params = m.fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : '()'}`)
+          .join(', ');
         const ret = m.fn.ret ? ` -> ${p.ty(m.fn.ret)}` : '';
         const asyn = m.fn.isAsync ? 'async ' : '';
         out.push(`    ${asyn}fn ${m.fn.name}(&self${params ? ', ' + params : ''})${ret};`);
@@ -1487,7 +2087,10 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       out.push(`type ${name} interface {`);
       if (methods.length === 0) out.push('}');
       for (const m of methods) {
-        const params = m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'} ${x.ty ? p.ty(x.ty) : 'any'}`).join(', ');
+        const params = m.fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'} ${x.ty ? p.ty(x.ty) : 'any'}`)
+          .join(', ');
         const rets: string[] = [];
         if (m.fn.ret) rets.push(p.ty(m.fn.ret));
         out.push(`\t${m.fn.name}(${params})${rets.length ? ' ' + rets.join(', ') : ''}`);
@@ -1500,18 +2103,83 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       out.push('public:');
       out.push(`    virtual ~${name}() = default;`);
       for (const m of methods) {
-        const params = m.fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'auto'} ${patternName(x.pat) ?? 'arg'}`).join(', ');
+        const params = m.fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${x.ty ? p.ty(x.ty) : 'auto'} ${patternName(x.pat) ?? 'arg'}`)
+          .join(', ');
         const ret = m.fn.ret ? p.ty(m.fn.ret) : 'void';
         out.push(`    virtual ${ret} ${m.fn.name}(${params}) = 0;`);
       }
       out.push('};');
       break;
     }
-    case 'java': out.push(`interface ${name} {`, ...methods.map((m) => `    ${m.fn.ret ? p.ty(m.fn.ret) : 'Object'} ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'Object'} ${patternName(x.pat) ?? 'arg'}`).join(', ')}) throws Exception;`), '}'); break;
-    case 'csharp': out.push(`internal interface ${name} {`, ...methods.map((m) => `    ${m.fn.ret ? p.ty(m.fn.ret) : 'void'} ${capitalize(m.fn.name)}(${m.fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'object'} ${patternName(x.pat) ?? 'arg'}`).join(', ')});`), '}'); break;
-    case 'kotlin': out.push(`interface ${name} {`, ...methods.map((m) => `    ${m.fn.isAsync ? 'suspend ' : ''}fun ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ')})${m.fn.ret ? `: ${p.ty(m.fn.ret)}` : ''}`), '}'); break;
-    case 'swift': out.push(`protocol ${name} {`, ...methods.map((m) => `    func ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ')})${m.fn.isAsync ? ' async' : ''}${m.fn.ret ? ` -> ${p.ty(m.fn.ret)}` : ''}`), '}'); break;
-    case 'scala': out.push(`trait ${name} {`, ...methods.map((m) => `  def ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ')})${m.fn.ret ? `: ${p.ty(m.fn.ret)}` : ''}`), '}'); break;
+    case 'java':
+      out.push(
+        `interface ${name} {`,
+        ...methods.map(
+          (m) =>
+            `    ${m.fn.ret ? p.ty(m.fn.ret) : 'Object'} ${m.fn.name}(${m.fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${x.ty ? p.ty(x.ty) : 'Object'} ${patternName(x.pat) ?? 'arg'}`)
+              .join(', ')}) throws Exception;`,
+        ),
+        '}',
+      );
+      break;
+    case 'csharp':
+      out.push(
+        `internal interface ${name} {`,
+        ...methods.map(
+          (m) =>
+            `    ${m.fn.ret ? p.ty(m.fn.ret) : 'void'} ${capitalize(m.fn.name)}(${m.fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${x.ty ? p.ty(x.ty) : 'object'} ${patternName(x.pat) ?? 'arg'}`)
+              .join(', ')});`,
+        ),
+        '}',
+      );
+      break;
+    case 'kotlin':
+      out.push(
+        `interface ${name} {`,
+        ...methods.map(
+          (m) =>
+            `    ${m.fn.isAsync ? 'suspend ' : ''}fun ${m.fn.name}(${m.fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`)
+              .join(', ')})${m.fn.ret ? `: ${p.ty(m.fn.ret)}` : ''}`,
+        ),
+        '}',
+      );
+      break;
+    case 'swift':
+      out.push(
+        `protocol ${name} {`,
+        ...methods.map(
+          (m) =>
+            `    func ${m.fn.name}(${m.fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`)
+              .join(
+                ', ',
+              )})${m.fn.isAsync ? ' async' : ''}${m.fn.ret ? ` -> ${p.ty(m.fn.ret)}` : ''}`,
+        ),
+        '}',
+      );
+      break;
+    case 'scala':
+      out.push(
+        `trait ${name} {`,
+        ...methods.map(
+          (m) =>
+            `  def ${m.fn.name}(${m.fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`)
+              .join(', ')})${m.fn.ret ? `: ${p.ty(m.fn.ret)}` : ''}`,
+        ),
+        '}',
+      );
+      break;
     case 'haskell': {
       out.push(`class ${name} m where`);
       for (const m of methods) {
@@ -1522,19 +2190,39 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
     case 'ruby': {
       out.push(`module ${name}  # HSL trait`);
       for (const m of methods) {
-        const params = m.fn.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg').join(', ');
-        out.push(`  def ${m.fn.name}(${params}) raise NotImplementedError, '${name}#${m.fn.name}' end`);
+        const params = m.fn.params
+          .filter((x) => !x.self)
+          .map((x) => patternName(x.pat) ?? 'arg')
+          .join(', ');
+        out.push(
+          `  def ${m.fn.name}(${params}) raise NotImplementedError, '${name}#${m.fn.name}' end`,
+        );
       }
       out.push('end');
       break;
     }
-    case 'php': out.push(`interface ${name} {`, ...methods.map((m) => `    public function ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'mixed'} $${patternName(x.pat) ?? 'arg'}`).join(', ')})${m.fn.ret ? `: ${p.ty(m.fn.ret)}` : ''};`), '}'); break;
+    case 'php':
+      out.push(
+        `interface ${name} {`,
+        ...methods.map(
+          (m) =>
+            `    public function ${m.fn.name}(${m.fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${x.ty ? p.ty(x.ty) : 'mixed'} $${patternName(x.pat) ?? 'arg'}`)
+              .join(', ')})${m.fn.ret ? `: ${p.ty(m.fn.ret)}` : ''};`,
+        ),
+        '}',
+      );
+      break;
     case 'dart': {
       out.push(`abstract interface class ${name} {`);
       for (const m of methods) {
         const baseRet = m.fn.ret ? p.ty(m.fn.ret) : 'void';
         const retTy = m.fn.isAsync ? `Future<${baseRet}>` : baseRet;
-        const params = m.fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'dynamic'} ${patternName(x.pat) ?? 'arg'}`).join(', ');
+        const params = m.fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${x.ty ? p.ty(x.ty) : 'dynamic'} ${patternName(x.pat) ?? 'arg'}`)
+          .join(', ');
         out.push(`  ${retTy} ${camel(m.fn.name)}(${params});`);
       }
       out.push('}');
@@ -1547,13 +2235,28 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
     }
     case 'crystal': {
       out.push(`module ${name}`);
-      for (const m of methods) out.push(`  abstract def ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg').join(', ')})`);
+      for (const m of methods)
+        out.push(
+          `  abstract def ${m.fn.name}(${m.fn.params
+            .filter((x) => !x.self)
+            .map((x) => patternName(x.pat) ?? 'arg')
+            .join(', ')})`,
+        );
       out.push('end');
       break;
     }
     default: {
       out.push(cline(p.lang, `trait ${name}（HSL trait）— 方法契约:`));
-      for (const m of methods) out.push(cline(p.lang, `  · ${m.fn.name}(${m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ')})${m.fn.ret ? ' -> ' + p.ty(m.fn.ret) : ''}`));
+      for (const m of methods)
+        out.push(
+          cline(
+            p.lang,
+            `  · ${m.fn.name}(${m.fn.params
+              .filter((x) => !x.self)
+              .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`)
+              .join(', ')})${m.fn.ret ? ' -> ' + p.ty(m.fn.ret) : ''}`,
+          ),
+        );
     }
   }
   return out;
@@ -1561,7 +2264,12 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
 
 // ===== impl =====
 
-function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileItems: ProjectedItem[]): string[] {
+function implDecl(
+  p: P,
+  d: A.Item & { kind: 'impl' },
+  pi: ProjectedItem,
+  _fileItems: ProjectedItem[],
+): string[] {
   const out: string[] = [];
   const typeName = d.typeName;
   const traitNote = d.traitSegs ? ` for ${d.traitSegs.join('::')}` : '';
@@ -1573,7 +2281,8 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
       }
       break;
     }
-    case 'typescript': case 'javascript': {
+    case 'typescript':
+    case 'javascript': {
       for (const m of d.methods) out.push(...fnDecl(p, m, pi, true, typeName));
       break;
     }
@@ -1583,7 +2292,11 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
         // 无 self 的 fn 是关联函数（不加接收者参数）；impl 内成员一律 pub（跨模块 `crate::..`
         // 路径要可见）。此前恒按方法处理：关联函数被加上 `self: &T`，rustc 必拒。
         const hasSelf = m.params.some((x) => x.self);
-        out.push(...fnDecl(p, m, pi, hasSelf, typeName).map((l) => `    ${l.replace(/^(async )?fn /, '$1pub fn ')}`));
+        out.push(
+          ...fnDecl(p, m, pi, hasSelf, typeName).map(
+            (l) => `    ${l.replace(/^(async )?fn /, '$1pub fn ')}`,
+          ),
+        );
       }
       out.push('}');
       break;
@@ -1591,7 +2304,10 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     case 'go': {
       // 方法接收者
       for (const m of d.methods) {
-        const params = m.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'} ${x.ty ? p.ty(x.ty) : 'any'}`).join(', ');
+        const params = m.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'} ${x.ty ? p.ty(x.ty) : 'any'}`)
+          .join(', ');
         const rets = m.ret ? ` ${goRet(p.ty(m.ret))}` : '';
         out.push(`func (self *${typeName}) ${m.name}(${params})${rets} {`);
         out.push(...tryBody(p, m, pi, typeName));
@@ -1601,7 +2317,10 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     }
     case 'cpp': {
       for (const m of d.methods) {
-        const params = m.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'auto'} ${patternName(x.pat) ?? 'arg'}`).join(', ');
+        const params = m.params
+          .filter((x) => !x.self)
+          .map((x) => `${x.ty ? p.ty(x.ty) : 'auto'} ${patternName(x.pat) ?? 'arg'}`)
+          .join(', ');
         const ret = m.ret ? p.ty(m.ret) : 'void';
         out.push(`${ret} ${typeName}::${m.name}(${params}) {`);
         out.push(...tryBody(p, m, pi, typeName));
@@ -1612,8 +2331,13 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     case 'swift': {
       out.push(`extension ${typeName} {`);
       for (const m of d.methods) {
-        const params = m.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ');
-        out.push(`    func ${m.name}(${params})${m.isAsync ? ' async' : ''}${m.ret ? ` -> ${p.ty(m.ret)}` : ''} {`);
+        const params = m.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`)
+          .join(', ');
+        out.push(
+          `    func ${m.name}(${params})${m.isAsync ? ' async' : ''}${m.ret ? ` -> ${p.ty(m.ret)}` : ''} {`,
+        );
         out.push(...tryBody(p, m, pi, typeName).map((l) => '        ' + l));
         out.push('    }');
       }
@@ -1622,7 +2346,10 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     }
     case 'kotlin': {
       for (const m of d.methods) {
-        const params = m.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ');
+        const params = m.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`)
+          .join(', ');
         out.push(`fun ${typeName}.${m.name}(${params})${m.ret ? `: ${p.ty(m.ret)}` : ''} {`);
         out.push(...tryBody(p, m, pi, typeName));
         out.push('}');
@@ -1632,7 +2359,10 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     case 'ruby': {
       out.push(`class ${typeName}  # HSL impl${traitNote}`);
       for (const m of d.methods) {
-        const params = m.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg').join(', ');
+        const params = m.params
+          .filter((x) => !x.self)
+          .map((x) => patternName(x.pat) ?? 'arg')
+          .join(', ');
         out.push(`  def ${m.name}(${params})`);
         out.push(...tryBody(p, m, pi, typeName));
         out.push('  end');
@@ -1642,7 +2372,10 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     }
     case 'php': {
       for (const m of d.methods) {
-        const params = m.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'mixed'} $${patternName(x.pat) ?? 'arg'}`).join(', ');
+        const params = m.params
+          .filter((x) => !x.self)
+          .map((x) => `${x.ty ? p.ty(x.ty) : 'mixed'} $${patternName(x.pat) ?? 'arg'}`)
+          .join(', ');
         out.push(`function ${typeName}_${m.name}(${params}) {`);
         out.push(...tryBody(p, m, pi, typeName));
         out.push('}');
@@ -1652,7 +2385,12 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
     case 'scala': {
       out.push(`object ${typeName}Ops {  // HSL impl${traitNote}`);
       for (const m of d.methods) {
-        const params = [`self: ${typeName}`, ...m.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`)].join(', ');
+        const params = [
+          `self: ${typeName}`,
+          ...m.params
+            .filter((x) => !x.self)
+            .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`),
+        ].join(', ');
         out.push(`  def ${m.name}(${params})${m.ret ? `: ${p.ty(m.ret)}` : ''} = {`);
         out.push(...tryBody(p, m, pi, typeName).map((l) => '    ' + l));
         out.push('  }');
@@ -1667,13 +2405,22 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
           out.push(`  ${m.name} _ = error "dhv: ${typeName}.${m.name}"`);
         }
       } else {
-        for (const m of d.methods) out.push(`${snakeLower(typeName)}_${m.name} :: HSLFn`, `${snakeLower(typeName)}_${m.name} = error "dhv: ${typeName}.${m.name}"`);
+        for (const m of d.methods)
+          out.push(
+            `${snakeLower(typeName)}_${m.name} :: HSLFn`,
+            `${snakeLower(typeName)}_${m.name} = error "dhv: ${typeName}.${m.name}"`,
+          );
       }
       break;
     }
     case 'julia': {
       for (const m of d.methods) {
-        const params = [`self::${typeName}`, ...m.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}::${x.ty ? p.ty(x.ty) : 'Any'}`)].join(', ');
+        const params = [
+          `self::${typeName}`,
+          ...m.params
+            .filter((x) => !x.self)
+            .map((x) => `${patternName(x.pat) ?? 'arg'}::${x.ty ? p.ty(x.ty) : 'Any'}`),
+        ].join(', ');
         out.push(`function ${m.name}(${params})`);
         out.push(...tryBody(p, m, pi, typeName));
         out.push('end');
@@ -1693,30 +2440,55 @@ function implDecl(p: P, d: A.Item & { kind: 'impl' }, pi: ProjectedItem, fileIte
 
 // ===== fn =====
 
-export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, selfType?: string): string[] {
-  const out: string[] = [];
-  const L = p.lang.id;
-  const { head, ret } = fnHeader(p, fn, { isMethod, selfType });
-  const name = isMethod && selfType && ['python', 'typescript', 'javascript'].includes(L) === false && ['java', 'csharp'].includes(L)
-    ? fn.name : fn.name;
-
-  // full/logic 语言尝试活体翻译
-  let body: string[] | null = null;
-  if ((p.lang.body === 'full' || p.lang.body === 'logic') && fn.body) {
-    try {
-      body = transpileBody(fn, p.lang, {
+/**
+ * 尝试活体翻译函数体；译不出返回 null（fnDecl 的唯一判定点）。`report = false` 用于只问
+ * 「能否翻译」的预判（如实现类型是否给 trait 默认方法补委托）：不重复上报 emit 期告警。
+ */
+function tryTranspile(p: P, fn: A.FnDef, report: boolean): string[] | null {
+  if (!((p.lang.body === 'full' || p.lang.body === 'logic') && fn.body)) return null;
+  try {
+    return transpileBody(
+      fn,
+      p.lang,
+      {
         ty: p.ty,
         enums: p.ctx.enums,
         strLit: p.strLit,
-        warn: p.ctx.warn,
+        warn: report ? p.ctx.warn : undefined,
         userImpls: p.ctx.userImpls,
-      }, p.ind);
-    } catch (err) {
-      if (!(err instanceof TranspileError)) throw err;
-      if (process.env.DHV_DEBUG_BODY) console.error(`[body] ${fn.name} -> ${err.message}`);
-      body = null;
-    }
+        traits: p.ctx.traits,
+        traitDefaults: p.ctx.traitDefaults,
+        userFns: p.ctx.userFns,
+      },
+      p.ind,
+    );
+  } catch (err) {
+    if (!(err instanceof TranspileError)) throw err;
+    if (report && process.env.DHV_DEBUG_BODY) console.error(`[body] ${fn.name} -> ${err.message}`);
+    return null;
   }
+}
+
+export function fnDecl(
+  p: P,
+  fn: A.FnDef,
+  pi: ProjectedItem,
+  isMethod: boolean,
+  selfType?: string,
+): string[] {
+  const out: string[] = [];
+  const L = p.lang.id;
+  const { head, ret } = fnHeader(p, fn, { isMethod, selfType });
+  const name =
+    isMethod &&
+    selfType &&
+    ['python', 'typescript', 'javascript'].includes(L) === false &&
+    ['java', 'csharp'].includes(L)
+      ? fn.name
+      : fn.name;
+
+  // full/logic 语言尝试活体翻译
+  const body = tryTranspile(p, fn, true);
 
   // 围栏块名：方法（含并入类体的关联函数）带类型名前缀，避免不同类型的同名方法在 sync 回写时撞名
   const fenceName = selfType ? `${selfType}_${fn.name}` : fn.name;
@@ -1738,11 +2510,17 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
       out.push(`${head}${ret}:  # noqa: ${isMethod ? 'D102' : 'D103'}`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
       if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
-      else if (fn.ret && !/None|->\s*$/.test(ret)) { /* python 隐式返回尾表达式 */ }
+      else if (fn.ret && !/None|->\s*$/.test(ret)) {
+        /* python 隐式返回尾表达式 */
+      }
       if (isEntryForm) {
         out.push('');
-        out.push('# @dhv:generated — 入口守卫（L-15）：直接运行本文件 = 执行 main()，退出码 = 返回值；');
-        out.push('# 被 import / exec 消费时不触发（globals().get 防 exec 命名空间缺 __name__ 锭）。');
+        out.push(
+          '# @dhv:generated — 入口守卫（L-15）：直接运行本文件 = 执行 main()，退出码 = 返回值；',
+        );
+        out.push(
+          '# 被 import / exec 消费时不触发（globals().get 防 exec 命名空间缺 __name__ 锭）。',
+        );
         out.push("if globals().get('__name__') == '__main__':");
         // 无返回值的入口：先调用再以 0 退出 —— `SystemExit(main())` 把 None 当值用，
         // mypy strict 报 func-returns-value（生成物实测）。
@@ -1762,7 +2540,9 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
       out.push('}');
       if (isEntryForm) {
         out.push('');
-        out.push('// @dhv:generated — 入口守卫（L-15）：仅直接运行本文件时执行 main()，退出码 = 返回值；');
+        out.push(
+          '// @dhv:generated — 入口守卫（L-15）：仅直接运行本文件时执行 main()，退出码 = 返回值；',
+        );
         out.push('// 被 import 消费时不触发（import.meta.url 与实际入口比对）。');
         out.push("import { pathToFileURL } from 'node:url';");
         out.push("import { realpathSync } from 'node:fs';");
@@ -1787,7 +2567,9 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
       out.push('}');
       if (isEntryForm) {
         out.push('');
-        out.push('// @dhv:generated — 入口守卫（L-15）：仅直接运行本文件时执行 main()，退出码 = 返回值；');
+        out.push(
+          '// @dhv:generated — 入口守卫（L-15）：仅直接运行本文件时执行 main()，退出码 = 返回值；',
+        );
         out.push('// 被 import 消费时不触发（import.meta.url 与实际入口比对）。');
         out.push("import { pathToFileURL } from 'node:url';");
         out.push("import { realpathSync } from 'node:fs';");
@@ -1840,7 +2622,13 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
       out.push('}');
       break;
     }
-    case 'swift': case 'kotlin': case 'scala': case 'julia': case 'crystal': case 'dart': case 'groovy': {
+    case 'swift':
+    case 'kotlin':
+    case 'scala':
+    case 'julia':
+    case 'crystal':
+    case 'dart':
+    case 'groovy': {
       if (L === 'scala') {
         out.push(`${head}${ret} = {`);
         out.push(...p.fence(pi.item, fenceName, null, p.ind));
@@ -1853,7 +2641,10 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
         out.push('}');
       } else if (L === 'dart') {
         const retTy = fn.ret ? p.ty(fn.ret) : 'dynamic';
-        const params = fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'dynamic'} ${patternName(x.pat) ?? 'arg'}`).join(', ');
+        const params = fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${x.ty ? p.ty(x.ty) : 'dynamic'} ${patternName(x.pat) ?? 'arg'}`)
+          .join(', ');
         out.push(`${retTy} ${fn.name}(${params}) {`);
         out.push(...p.fence(pi.item, fenceName, null, p.ind));
         out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
@@ -1881,7 +2672,10 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
       break;
     }
     case 'lua': {
-      const params = fn.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg').join(', ');
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => patternName(x.pat) ?? 'arg')
+        .join(', ');
       out.push(`function ${fn.name}(${params})`);
       out.push(...p.fence(pi.item, fenceName, null, p.ind));
       out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
@@ -1890,7 +2684,12 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
     }
     case 'perl': {
       out.push(head);
-      out.push(`    my (${fn.params.filter((x) => !x.self).map((x) => '$' + (patternName(x.pat) ?? 'arg')).join(', ')}) = @_;`);
+      out.push(
+        `    my (${fn.params
+          .filter((x) => !x.self)
+          .map((x) => '$' + (patternName(x.pat) ?? 'arg'))
+          .join(', ')}) = @_;`,
+      );
       out.push(...p.fence(pi.item, fenceName, null, p.ind));
       out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
       out.push('}');
@@ -1906,7 +2705,12 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
     case 'powershell': {
       out.push(head);
       // p.ty 对 PowerShell 已返回 `[long]` 形式 —— 外面再套一层就是 `[[long]]`（Parser 实测报错）
-      out.push(`    param(${fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : '[object]'}$${patternName(x.pat) ?? 'arg'}`).join(', ')})`);
+      out.push(
+        `    param(${fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${x.ty ? p.ty(x.ty) : '[object]'}$${patternName(x.pat) ?? 'arg'}`)
+          .join(', ')})`,
+      );
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('}');
@@ -1927,49 +2731,80 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
       break;
     }
     case 'erlang': {
-      out.push(`${snakeLower(name)}(${fn.params.filter((x) => !x.self).map((x) => snakeLower(patternName(x.pat) ?? 'Arg')).join(', ')}) ->`);
+      out.push(
+        `${snakeLower(name)}(${fn.params
+          .filter((x) => !x.self)
+          .map((x) => snakeLower(patternName(x.pat) ?? 'Arg'))
+          .join(', ')}) ->`,
+      );
       out.push(...p.fence(pi.item, fenceName, null, ''));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       break;
     }
     case 'haskell': {
-      out.push(`-- ${fn.name} :: ${fn.ret ? p.ty(fn.ret) : 'IO ()'}（${fn.name} ${fn.params.map((x) => patternName(x.pat) ?? 'arg').join(' ')}）`);
+      out.push(
+        `-- ${fn.name} :: ${fn.ret ? p.ty(fn.ret) : 'IO ()'}（${fn.name} ${fn.params.map((x) => patternName(x.pat) ?? 'arg').join(' ')}）`,
+      );
       out.push(`${snakeLower(fn.name)} :: HSLFn`);
       out.push(`${snakeLower(fn.name)} = error "dhv: ${fenceName} 未翻译"`);
       out.push(...p.fence(pi.item, fenceName, null, ''));
       break;
     }
     case 'ocaml': {
-      const params = fn.params.filter((x) => !x.self).map((x) => `(${patternName(x.pat) ?? 'arg'} : ${x.ty ? p.ty(x.ty) : 'obj'})`).join(' ');
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => `(${patternName(x.pat) ?? 'arg'} : ${x.ty ? p.ty(x.ty) : 'obj'})`)
+        .join(' ');
       out.push(`let ${fn.name} ${params} =`);
       out.push(...p.fence(pi.item, fenceName, null, '  '));
       out.push(p.unimpl('  ', `${fenceName} 未翻译`));
       break;
     }
     case 'fsharp': {
-      const params = fn.params.filter((x) => !x.self).map((x) => `(${patternName(x.pat) ?? 'arg'} : ${x.ty ? p.ty(x.ty) : 'obj'})`).join(' ');
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => `(${patternName(x.pat) ?? 'arg'} : ${x.ty ? p.ty(x.ty) : 'obj'})`)
+        .join(' ');
       out.push(`let ${fn.name} ${params} =`);
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       break;
     }
     case 'zig': {
-      out.push(`pub fn ${fn.name}(${fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'anytype'}`).join(', ')})${fn.ret ? ` ${p.ty(fn.ret)}` : ' void'} {`);
+      const argNames = fn.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg');
+      out.push(
+        `pub fn ${fn.name}(${fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'anytype'}`)
+          .join(', ')})${fn.ret ? ` ${p.ty(fn.ret)}` : ' void'} {`,
+      );
       out.push(...p.fence(pi.item, fenceName, null, '    '));
+      // zig 把「未使用的函数参数」判为编译错误（实测 zig build-obj）：桩体显式丢弃参数
+      for (const n of argNames) out.push(`    _ = ${n};`);
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('}');
       break;
     }
     case 'nim': {
-      out.push(`proc ${fn.name}*(${fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'auto'}`).join(', ')})${fn.ret ? `: ${p.ty(fn.ret)}` : ''} =`);
+      out.push(
+        `proc ${fn.name}*(${fn.params
+          .filter((x) => !x.self)
+          .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'auto'}`)
+          .join(', ')})${fn.ret ? `: ${p.ty(fn.ret)}` : ''} =`,
+      );
       out.push(...p.fence(pi.item, fenceName, null, '  '));
       out.push(p.unimpl('  ', `${fenceName} 未翻译`));
       break;
     }
     case 'java': {
       const retTy = fn.ret ? p.ty(fn.ret) : 'Object';
-      const params = fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'Object'} ${patternName(x.pat) ?? 'arg'}`).join(', ');
-      out.push(`static ${fn.isAsync ? 'java.util.concurrent.CompletableFuture<' + retTy + '>' : retTy} ${fn.name}(${params}) throws Exception {`);
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => `${x.ty ? p.ty(x.ty) : 'Object'} ${patternName(x.pat) ?? 'arg'}`)
+        .join(', ');
+      out.push(
+        `static ${fn.isAsync ? 'java.util.concurrent.CompletableFuture<' + retTy + '>' : retTy} ${camel(fn.name)}(${params}) throws Exception {`,
+      );
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('}');
@@ -1977,8 +2812,13 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
     }
     case 'csharp': {
       const retTy = fn.ret ? p.ty(fn.ret) : 'void';
-      const params = fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'object'} ${patternName(x.pat) ?? 'arg'}`).join(', ');
-      out.push(`public static ${fn.isAsync ? 'async System.Threading.Tasks.Task<' + retTy + '>' : retTy} ${capitalize(fn.name)}(${params}) {`);
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => `${x.ty ? p.ty(x.ty) : 'object'} ${patternName(x.pat) ?? 'arg'}`)
+        .join(', ');
+      out.push(
+        `public static ${fn.isAsync ? 'async System.Threading.Tasks.Task<' + retTy + '>' : retTy} ${capitalize(fn.name)}(${params}) {`,
+      );
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('}');
@@ -1986,16 +2826,22 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
     }
     case 'objectivec': {
       const retTy = fn.ret ? p.ty(fn.ret) : 'void';
-      const params = fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'id'} ${patternName(x.pat) ?? 'arg'}`).join(' ');
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => `${x.ty ? p.ty(x.ty) : 'id'} ${patternName(x.pat) ?? 'arg'}`)
+        .join(' ');
       out.push(`static ${retTy} ${fn.name}(${params}) {`);
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('}');
       break;
     }
-    case 'd': case 'groovy': {
-      const retTy = fn.ret ? p.ty(fn.ret) : (L === 'groovy' ? 'def' : 'void');
-      const params = fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : 'auto'} ${patternName(x.pat) ?? 'arg'}`).join(', ');
+    case 'd': {
+      const retTy = fn.ret ? p.ty(fn.ret) : 'void';
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => `${x.ty ? p.ty(x.ty) : 'auto'} ${patternName(x.pat) ?? 'arg'}`)
+        .join(', ');
       out.push(`${retTy} ${fn.name}(${params}) {`);
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
@@ -2004,7 +2850,10 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
     }
     case 'vb': {
       const retTy = fn.ret ? p.ty(fn.ret) : 'Object';
-      const params = fn.params.filter((x) => !x.self).map((x) => `ByVal ${patternName(x.pat) ?? 'arg'} As ${x.ty ? p.ty(x.ty) : 'Object'}`).join(', ');
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => `ByVal ${patternName(x.pat) ?? 'arg'} As ${x.ty ? p.ty(x.ty) : 'Object'}`)
+        .join(', ');
       out.push(`Function ${capitalize(fn.name)}(${params}) As ${retTy}`);
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
@@ -2033,7 +2882,21 @@ function goZero(ty: string): string {
 function tryBody(p: P, fn: A.FnDef, pi: ProjectedItem, selfType: string): string[] {
   if ((p.lang.body === 'full' || p.lang.body === 'logic') && fn.body) {
     try {
-      const lines = transpileBody(fn, p.lang, { ty: p.ty, enums: p.ctx.enums, strLit: p.strLit, warn: p.ctx.warn, userImpls: p.ctx.userImpls }, p.ind);
+      const lines = transpileBody(
+        fn,
+        p.lang,
+        {
+          ty: p.ty,
+          enums: p.ctx.enums,
+          strLit: p.strLit,
+          warn: p.ctx.warn,
+          userImpls: p.ctx.userImpls,
+          traits: p.ctx.traits,
+          traitDefaults: p.ctx.traitDefaults,
+          userFns: p.ctx.userFns,
+        },
+        p.ind,
+      );
       return p.fence(pi.item, `${selfType}_${fn.name}`, lines, p.ind);
     } catch {
       /* fallthrough */
@@ -2044,56 +2907,130 @@ function tryBody(p: P, fn: A.FnDef, pi: ProjectedItem, selfType: string): string
 
 // ===== const / typealias =====
 
-function constDecl(p: P, d: A.Item & { kind: 'const' }, pi: ProjectedItem): string[] {
+function constDecl(p: P, d: A.Item & { kind: 'const' }, _pi: ProjectedItem): string[] {
   const out: string[] = [];
   const val = exprLitText(d.value);
   const ty = d.ty ? p.ty(d.ty) : '';
   switch (p.lang.id) {
-    case 'python': out.push(`${snakeUpper(d.name)} = ${val ?? 'None'}  # ${ty}`); break;
-    case 'typescript': out.push(`export const ${snakeUpper(d.name)} = ${val ?? 'undefined'} as any;`); break;
-    case 'javascript': out.push(`export const ${snakeUpper(d.name)} = ${val ?? 'undefined'};`); break;
-    case 'rust': out.push(`pub const ${d.name.toUpperCase()}: ${ty || 'i64'} = ${val ?? '0'};`); break;
-    case 'go': out.push(`const ${d.name} = ${val ?? 'nil'}  // ${ty}`); break;
-    case 'cpp': out.push(`static const ${ty || 'int64_t'} ${d.name} = ${val ?? '0'};`); break;
-    case 'java': out.push(`static final ${ty || 'Object'} ${d.name.toUpperCase()} = ${val ?? 'null'};`); break;
-    case 'csharp': out.push(`internal const ${ty || 'object'} ${d.name} = ${val ?? 'null'};`); break;
-    case 'kotlin': out.push(`const val ${d.name.toUpperCase()}: ${ty || 'Any'} = ${val ?? 'TODO()'};`); break;
-    case 'swift': out.push(`let ${snakeUpper(d.name)}: ${ty || 'Any'} = ${val ?? 'TODO()'}`); break;
-    case 'haskell': out.push(`${snakeLower(d.name)} :: ${ty || 'HSLVal'}`); out.push(`${snakeLower(d.name)} = ${val ?? 'undefined'}`); break;
-    case 'erlang': out.push(`-define(${snakeUpper(d.name)}, ${val ?? 'undefined'}).`); break;
-    case 'elixir': out.push(`@${snakeLower(d.name)} ${val ?? 'nil'}  # ${ty}`); break;
-    case 'vb': out.push(`Const ${d.name} As ${ty || 'Object'} = ${val ?? 'Nothing'}`); break;
-    case 'lua': out.push(`${d.name} = ${val ?? 'nil'}  -- ${ty}`); break;
-    case 'ruby': out.push(`${snakeUpper(d.name)} = ${val ?? 'nil'}  # ${ty}`); break;
-    case 'php': out.push(`const ${d.name.toUpperCase()} = ${val ?? 'null'};`); break;
-    default: out.push(cline(p.lang, `const ${d.name}: ${ty} = ${val ?? '?'}（契约）`));
+    case 'python':
+      out.push(`${snakeUpper(d.name)} = ${val ?? 'None'}  # ${ty}`);
+      break;
+    case 'typescript':
+      out.push(`export const ${snakeUpper(d.name)} = ${val ?? 'undefined'} as any;`);
+      break;
+    case 'javascript':
+      out.push(`export const ${snakeUpper(d.name)} = ${val ?? 'undefined'};`);
+      break;
+    case 'rust':
+      out.push(`pub const ${d.name.toUpperCase()}: ${ty || 'i64'} = ${val ?? '0'};`);
+      break;
+    case 'go':
+      out.push(`const ${d.name} = ${val ?? 'nil'}  // ${ty}`);
+      break;
+    case 'cpp':
+      out.push(`static const ${ty || 'int64_t'} ${d.name} = ${val ?? '0'};`);
+      break;
+    case 'java':
+      out.push(`static final ${ty || 'Object'} ${d.name.toUpperCase()} = ${val ?? 'null'};`);
+      break;
+    case 'csharp':
+      out.push(`internal const ${ty || 'object'} ${d.name} = ${val ?? 'null'};`);
+      break;
+    case 'kotlin':
+      out.push(`const val ${d.name.toUpperCase()}: ${ty || 'Any'} = ${val ?? 'TODO()'};`);
+      break;
+    case 'swift':
+      out.push(`let ${snakeUpper(d.name)}: ${ty || 'Any'} = ${val ?? 'TODO()'}`);
+      break;
+    case 'haskell':
+      out.push(`${snakeLower(d.name)} :: ${ty || 'HSLVal'}`);
+      out.push(`${snakeLower(d.name)} = ${val ?? 'undefined'}`);
+      break;
+    case 'erlang':
+      out.push(`-define(${snakeUpper(d.name)}, ${val ?? 'undefined'}).`);
+      break;
+    case 'elixir':
+      out.push(`@${snakeLower(d.name)} ${val ?? 'nil'}  # ${ty}`);
+      break;
+    case 'vb':
+      out.push(`Const ${d.name} As ${ty || 'Object'} = ${val ?? 'Nothing'}`);
+      break;
+    case 'lua':
+      out.push(`${d.name} = ${val ?? 'nil'}  -- ${ty}`);
+      break;
+    case 'ruby':
+      out.push(`${snakeUpper(d.name)} = ${val ?? 'nil'}  # ${ty}`);
+      break;
+    case 'php':
+      out.push(`const ${d.name.toUpperCase()} = ${val ?? 'null'};`);
+      break;
+    default:
+      out.push(cline(p.lang, `const ${d.name}: ${ty} = ${val ?? '?'}（契约）`));
   }
   return out;
 }
 
-function typealiasDecl(p: P, d: A.Item & { kind: 'typealias' }, pi: ProjectedItem): string[] {
+function typealiasDecl(p: P, d: A.Item & { kind: 'typealias' }, _pi: ProjectedItem): string[] {
   const out: string[] = [];
   const ty = p.ty(d.value);
   switch (p.lang.id) {
-    case 'python': out.push(`${d.name} = ${ty}  # type alias`); break;
-    case 'typescript': out.push(`export type ${d.name} = ${ty};`); break;
-    case 'javascript': out.push(`// typealias ${d.name} = ${ty}`); break;
-    case 'rust': out.push(`pub type ${d.name} = ${ty};`); break;
-    case 'go': out.push(`type ${d.name} = ${ty}`); break;
-    case 'cpp': out.push(`using ${d.name} = ${ty};`); break;
-    case 'csharp': out.push(`using ${d.name} = ${ty};`); break;
-    case 'kotlin': out.push(`typealias ${d.name} = ${ty}`); break;
-    case 'swift': out.push(`typealias ${d.name} = ${ty}`); break;
-    case 'scala': out.push(`type ${d.name} = ${ty}`); break;
-    case 'ocaml': case 'fsharp': out.push(`type ${lower1(d.name)} = ${ty}`); break;
-    case 'haskell': out.push(`type ${d.name} = ${ty}`); break;
-    case 'julia': out.push(`const ${d.name} = ${ty}`); break;
-    case 'dart': out.push(`typedef ${d.name} = ${ty};`); break;
-    case 'zig': out.push(`pub const ${d.name} = ${ty};`); break;
-    case 'nim': out.push(`type ${d.name}* = ${ty}`); break;
-    case 'd': out.push(`alias ${d.name} = ${ty};`); break;
-    case 'vb': out.push(`' typealias ${d.name} = ${ty}`); break;
-    default: out.push(cline(p.lang, `typealias ${d.name} = ${ty}`));
+    case 'python':
+      out.push(`${d.name} = ${ty}  # type alias`);
+      break;
+    case 'typescript':
+      out.push(`export type ${d.name} = ${ty};`);
+      break;
+    case 'javascript':
+      out.push(`// typealias ${d.name} = ${ty}`);
+      break;
+    case 'rust':
+      out.push(`pub type ${d.name} = ${ty};`);
+      break;
+    case 'go':
+      out.push(`type ${d.name} = ${ty}`);
+      break;
+    case 'cpp':
+      out.push(`using ${d.name} = ${ty};`);
+      break;
+    case 'csharp':
+      out.push(`using ${d.name} = ${ty};`);
+      break;
+    case 'kotlin':
+      out.push(`typealias ${d.name} = ${ty}`);
+      break;
+    case 'swift':
+      out.push(`typealias ${d.name} = ${ty}`);
+      break;
+    case 'scala':
+      out.push(`type ${d.name} = ${ty}`);
+      break;
+    case 'ocaml':
+    case 'fsharp':
+      out.push(`type ${lower1(d.name)} = ${ty}`);
+      break;
+    case 'haskell':
+      out.push(`type ${d.name} = ${ty}`);
+      break;
+    case 'julia':
+      out.push(`const ${d.name} = ${ty}`);
+      break;
+    case 'dart':
+      out.push(`typedef ${d.name} = ${ty};`);
+      break;
+    case 'zig':
+      out.push(`pub const ${d.name} = ${ty};`);
+      break;
+    case 'nim':
+      out.push(`type ${d.name}* = ${ty}`);
+      break;
+    case 'd':
+      out.push(`alias ${d.name} = ${ty};`);
+      break;
+    case 'vb':
+      out.push(`' typealias ${d.name} = ${ty}`);
+      break;
+    default:
+      out.push(cline(p.lang, `typealias ${d.name} = ${ty}`));
   }
   return out;
 }
@@ -2105,7 +3042,9 @@ function graphDecl(p: P, d: A.Item & { kind: 'graph' }, pi: ProjectedItem): stri
   const g = d.graph;
   const nodes = g.body.filter((s) => s.t === 'node').map((s) => s.decl as A.NodeDecl);
   const edges = g.body.filter((s) => s.t === 'edge').map((s) => s.decl as A.EdgeDecl);
-  const hasLoop = g.body.some((s) => s.t === 'stmt' && s.stmt.kind === 'expr' && s.stmt.expr.kind === 'loop');
+  const hasLoop = g.body.some(
+    (s) => s.t === 'stmt' && s.stmt.kind === 'expr' && s.stmt.expr.kind === 'loop',
+  );
   const lg = p.lang;
 
   out.push(cline(lg, ''));
@@ -2208,7 +3147,8 @@ function microkernelScaffold(p: P, name: string, nodes: A.NodeDecl[]): string[] 
     out.push(`}`);
     out.push(`pub fn ${snakeLower(name)}_run() {`);
     out.push(`    let mut bus: Vec<${name}Plugin> = Vec::new();`);
-    for (const n of nodes) out.push(`    bus.push(${name}Plugin { name: "${n.name}".into(), on_event: todo!() });`);
+    for (const n of nodes)
+      out.push(`    bus.push(${name}Plugin { name: "${n.name}".into(), on_event: todo!() });`);
     out.push(`    loop {`);
     out.push(`        // 事件总线驱动 AgentLoop`);
     out.push(`        break;`);

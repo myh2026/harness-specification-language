@@ -4,7 +4,7 @@
 > 你写 HSL，它真的跑起来——包括接真实 LLM 的 Agent harness；
 > 你声明 project{}，它把逻辑真实转译到 38 个后端语言。
 
-```
+```text
   ┌─────────────────────────────────────────────────┐
   │  dhv-ts — HSL 参考解释器          v0.2.72       │
   │  Harness Specification Language · BNF v1.5.0    │
@@ -54,7 +54,7 @@ bun dhv-ts/src/main.ts watch <entry.hsl> --out DIR
 
 **run 的常用参数**：
 
-```
+```text
 --workspace DIR     Agent 工作区（路径监狱：所有 fs 操作限制在内）
 --task TEXT         任务描述
 --model NAME        scripted（确定性剧本）| deepseek（真实 LLM）
@@ -70,7 +70,7 @@ bun dhv-ts/src/main.ts watch <entry.hsl> --out DIR
 
 ## 架构
 
-```
+```text
 .hsl 源文件
    │
    ▼
@@ -105,7 +105,7 @@ parser.ts ─────► AST（BNF §2/§3 全构件：graph/edge/node/proje
 
 真实 LLM 运行的事件流（节选，完整见 `examples/dsh` README）：
 
-```
+```text
 run_start → node(model/executor/reviewer) → edge(model→executor on Tool)×7
 → observed×7 → capability_denied×2（模型尝试 deno/cd 被白名单拦截）
 → edge(model→reviewer on Done) → run_end(ok)
@@ -187,7 +187,7 @@ maxTokens 余量）。
 
 ## 目录
 
-```
+```text
 dhv-ts/
 ├── src/
 │   ├── main.ts     CLI（check / run / emit）
@@ -302,7 +302,7 @@ dhv-ts/
   返回 kind；`case 'macro'` 识别 `vec!` 宏返回 'vec' kind —— 后续方法分发可正确感知
 - **Option 链式家族扩至 cpp/go**（Task 21 移交建议①）：map / and_then / or /
   unwrap_or_else / expect 五方法。cpp 用模板助手 `_dhvOptMap`（`std::optional<decltype(f(*opt)>`）
-  / `_dhvOptAndThen`（lambda 须返回 std::optional）/ `_dhvOptOr`（同型选择）/ 
+  / `_dhvOptAndThen`（lambda 须返回 std::optional）/ `_dhvOptOr`（同型选择）/
   `_dhvOptUnwrapOrElse`（零参 lambda）/ `_dhvOptExpect`（throw std::runtime_error）；
   go 仅扩非闭包方法 `_dhvOptOr` / `_dhvOptExpect`（HSL 闭包无类型注解，go func literal
   需显式类型 —— 诚实回退 contract；map/and_then/unwrap_or_else 暂不映射 go）

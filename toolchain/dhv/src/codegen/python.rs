@@ -133,7 +133,7 @@ impl CodegenBackend for PythonBackend {
                                 if fields.is_empty() {
                                     out.push_str("    pass\n");
                                 }
-                                out.push_str("\n");
+                                out.push('\n');
                             }
                             StructKind::Tuple(_) => {
                                 out.push_str(&format!("class {}({}):\n", v.name.name, e.name.name));
@@ -298,7 +298,7 @@ pub fn py_type(ty: &Type) -> String {
                 "HashMap" => format!(
                     "dict[{}, {}]",
                     p.generic_args
-                        .get(0)
+                        .first()
                         .map(map_generic)
                         .unwrap_or_else(|| "str".into()),
                     p.generic_args
@@ -947,7 +947,7 @@ fn py_pattern(pat: &Pattern) -> String {
                     let pat = f
                         .pattern
                         .as_ref()
-                        .map(|p| py_pattern(p))
+                        .map(py_pattern)
                         .unwrap_or_else(|| py_ident(&snake_case(&f.name.name)));
                     format!("{}={}", f.name.name, pat)
                 })
@@ -1222,7 +1222,7 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             } else {
                 out.push_str("None");
             }
-            out.push_str(")");
+            out.push(')');
             out
         }
         ExprKind::Match { scrutinee, .. } => {
@@ -1236,11 +1236,9 @@ pub fn emit_expr_py(expr: &Expr) -> String {
         }
         ExprKind::Loop { .. } => {
             // loop 作为表达式 → 无意义，返回 None
-            format!("(lambda: (_ for _ in []).__next__())()  # loop expression")
+            "(lambda: (_ for _ in []).__next__())()  # loop expression".to_string()
         }
-        ExprKind::While { .. } => {
-            format!("None  # while expression")
-        }
+        ExprKind::While { .. } => "None  # while expression".to_string(),
         ExprKind::WhileLet { .. } => "None  # while-let expression".into(),
         ExprKind::For { .. } => "None  # for expression".into(),
         ExprKind::Closure { params, body, .. } => {
@@ -1337,7 +1335,7 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                     let val = f
                         .value
                         .as_ref()
-                        .map(|v| emit_expr_py(v))
+                        .map(emit_expr_py)
                         .unwrap_or_else(|| fname.clone());
                     format!("{}={}", snake_case(&fname), val)
                 })
@@ -1970,8 +1968,8 @@ fn py_top_level_defs(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in content.lines() {
         let t = line.trim_end();
-        if t.starts_with("class ") {
-            if let Some(name) = t["class ".len()..].split(['(', ':', ' ']).next() {
+        if let Some(rest) = t.strip_prefix("class ") {
+            if let Some(name) = rest.split(['(', ':', ' ']).next() {
                 if !name.is_empty() {
                     out.push(name.to_string());
                 }
@@ -1999,14 +1997,16 @@ fn py_top_level_defs(content: &str) -> Vec<String> {
                 let name = &t[..name_end];
                 let rest = &t[name_end..];
                 let rest_trim = rest.trim_start();
-                if rest_trim.starts_with("= ")
+                if (rest_trim.starts_with("= ")
                     || rest_trim.starts_with(": ")
                     || rest_trim == "="
-                    || rest_trim.starts_with(": ")
+                    || rest_trim.starts_with(": "))
+                    && !name.is_empty()
+                    && name != "if"
+                    && name != "while"
+                    && name != "for"
                 {
-                    if !name.is_empty() && name != "if" && name != "while" && name != "for" {
-                        out.push(name.to_string());
-                    }
+                    out.push(name.to_string());
                 }
             }
         }

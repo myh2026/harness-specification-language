@@ -6,7 +6,7 @@
 
 ## 它做什么
 
-```
+```text
 用户问题
    │
    ▼
@@ -32,9 +32,9 @@
 
 ## 目录结构
 
-```
+```text
 nova/
-├── nova.hsl                 # 入口：主编排 graph + scale + project（11 目标投射）
+├── nova.hsl                 # 入口：主编排 graph + scale + project（19 目标投射）
 ├── types/
 │   ├── actions.hsl          # Action 枚举家族（编排/研究/验证词汇 + 事件 + 进度）
 │   ├── state.hsl            # ResearchState 全局状态 + Task DAG + Finding/Citation
@@ -70,7 +70,11 @@ dhv emit nova.hsl           # 投射生成：
 #   src/main.rs                (rust)      主编排入口
 #   src/agents/*.rs            (rust)      五个 agent graph
 #   src/providers/deepseek.py  (python)    LLM 客户端
+#   src/providers/llm_provider.py (python) LLM 契约层：trait + Message / CompletionRequest /
+#                                          TokenBudget / ProviderError（trait impl 随结构体并入
+#                                          产物，其签名引用的类型须同语言、同目录投射）
 #   src/tools/web_search.py    (python)    检索工具
+#   src/tools/tool_executor.py (python)    工具契约层：ToolExecutor trait + ToolError
 #   src/tools/code_runner.rs   (rust)      沙盒工具
 #   config/nova.yml            (yaml)      运行配置（插值已求值）
 #   .harness/AGENTS.md         (markdown)  Agent 纪律提示词
@@ -96,7 +100,7 @@ dhv emit nova.hsl           # 投射生成：
 | `{{}}` 编译期插值 | §3.2 N4 | nova_config ×3 处 | 常量注入配置，改一处全量更新 |
 | `native python` | §3.3 | llm/tools/embed | 直接吃 Python 生态（openai/tavily/faiss） |
 | `native rust` | §3.3 | coder 沙盒 | 子进程隔离 + 超时击杀，零 FFI |
-| `project` 11 目标 | §3.4 P1-P7 | nova.hsl | rust/python 双活 + 3 静态后端 |
+| `project` 19 目标 | §3.4 P1-P7 | nova.hsl | rust/python 双活 + 3 静态后端；trait impl 引用的契约类型同语言投射 |
 | `scale = microkernel` | §3.5 P6 | nova.hsl（唯一入口） | 事件总线架构一键切换 |
 | `#[capability(...)]` | §3.6 | 5 处 | 能力域编译期处决（net_connect/process_spawn/file_read） |
 | `#[cfg(lang: rust)]` | §3.6 | OllamaClient | 条件编译：python 投射时剥离 |

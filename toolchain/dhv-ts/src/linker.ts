@@ -17,7 +17,10 @@ export interface LoadedProgram {
 }
 
 export class LinkError extends Error {
-  constructor(msg: string, public file?: string) {
+  constructor(
+    msg: string,
+    public file?: string,
+  ) {
     super(msg);
   }
 }

@@ -6,8 +6,21 @@
 // ============================================================================
 
 import {
-  HEnum, HValue, HRuntimeError, display, debug, deepEq, cloneValue,
-  isEnum, isStruct, someV, noneV, okV, errV, isResult, isOption,
+  HEnum,
+  HValue,
+  HRuntimeError,
+  display,
+  debug,
+  deepEq,
+  cloneValue,
+  isEnum,
+  isStruct,
+  someV,
+  noneV,
+  okV,
+  errV,
+  isResult,
+  isOption,
 } from './values';
 
 export interface MethodCtx {
@@ -49,7 +62,10 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
     mutating: true,
     fn: (r, a, ctx) => {
       const nv = S(r) + S(a[0]);
-      if (ctx.setRecv) { ctx.setRecv(nv); return undefined; }
+      if (ctx.setRecv) {
+        ctx.setRecv(nv);
+        return undefined;
+      }
       return nv;
     },
   },
@@ -60,7 +76,10 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
     mutating: true,
     fn: (r, a, ctx) => {
       const nv = S(r) + S(a[0]);
-      if (ctx.setRecv) { ctx.setRecv(nv); return undefined; }
+      if (ctx.setRecv) {
+        ctx.setRecv(nv);
+        return undefined;
+      }
       return nv;
     },
   },
@@ -75,7 +94,13 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
   ends_with: { fn: (r, a) => S(r).endsWith(S(a[0])) },
   replace: { fn: (r, a) => S(r).split(S(a[0])).join(S(a[1])) },
   split: { fn: (r, a) => S(r).split(S(a[0])) },
-  split_whitespace: { fn: (r) => S(r).trim().split(/\s+/).filter((s) => s.length > 0) },
+  split_whitespace: {
+    fn: (r) =>
+      S(r)
+        .trim()
+        .split(/\s+/)
+        .filter((s) => s.length > 0),
+  },
   lines: { fn: (r) => S(r).split('\n') },
   to_lowercase: { fn: (r) => S(r).toLowerCase() },
   to_uppercase: { fn: (r) => S(r).toUpperCase() },
@@ -83,13 +108,15 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
   repeat: { fn: (r, a) => S(r).repeat(N(a[0])) },
   strip_prefix: {
     fn: (r, a) => {
-      const s = S(r), p = S(a[0]);
+      const s = S(r),
+        p = S(a[0]);
       return s.startsWith(p) ? someV(s.slice(p.length)) : noneV();
     },
   },
   strip_suffix: {
     fn: (r, a) => {
-      const s = S(r), p = S(a[0]);
+      const s = S(r),
+        p = S(a[0]);
       return s.endsWith(p) ? someV(s.slice(0, s.length - p.length)) : noneV();
     },
   },
@@ -100,14 +127,19 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
   // 码点口径与 len/char_at 的既有行为一致，属破坏面最小的对齐方向。
   find: {
     fn: (r, a) => {
-      const s = S(r), needle = S(a[0]);
+      const s = S(r),
+        needle = S(a[0]);
       if (needle === '') return someV(0);
-      const hay = [...s], nee = [...needle];
+      const hay = [...s],
+        nee = [...needle];
       const n = nee.length;
       for (let i = 0; i + n <= hay.length; i++) {
         let hit = true;
         for (let j = 0; j < n; j++) {
-          if (hay[i + j] !== nee[j]) { hit = false; break; }
+          if (hay[i + j] !== nee[j]) {
+            hit = false;
+            break;
+          }
         }
         if (hit) return someV(i);
       }
@@ -121,8 +153,10 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
       try {
         if (ty.startsWith('u') || ty.startsWith('i')) {
           if (!/^[+-]?\d+$/.test(s)) return errV(`parse_int 错误："${s}"`);
-          const n = ty === 'u64' || ty === 'i64' || ty === 'usize' || ty === 'isize'
-            ? BigInt(s) : Number(s);
+          const n =
+            ty === 'u64' || ty === 'i64' || ty === 'usize' || ty === 'isize'
+              ? BigInt(s)
+              : Number(s);
           if (ty.startsWith('u') && BigInt(n) < 0n) return errV(`parse 负数到 ${ty}：${s}`);
           return okV(n);
         }
@@ -148,7 +182,8 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
   // `match s.split_once(":") { Some((k, v)) => ... }` 直接解构。
   split_once: {
     fn: (r, a) => {
-      const s = S(r), sep = S(a[0]);
+      const s = S(r),
+        sep = S(a[0]);
       if (sep === '') throw new HRuntimeError('split_once：空分隔符（Rust 语义为 panic）');
       const i = s.indexOf(sep);
       return i < 0 ? noneV() : someV([s.slice(0, i), s.slice(i + sep.length)]);
@@ -156,7 +191,8 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
   },
   rsplit_once: {
     fn: (r, a) => {
-      const s = S(r), sep = S(a[0]);
+      const s = S(r),
+        sep = S(a[0]);
       if (sep === '') throw new HRuntimeError('rsplit_once：空分隔符（Rust 语义为 panic）');
       const i = s.lastIndexOf(sep);
       return i < 0 ? noneV() : someV([s.slice(0, i), s.slice(i + sep.length)]);
@@ -167,7 +203,10 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
   clear: {
     mutating: true,
     fn: (r, _a, ctx) => {
-      if (ctx.setRecv) { ctx.setRecv(''); return undefined; }
+      if (ctx.setRecv) {
+        ctx.setRecv('');
+        return undefined;
+      }
       return '';
     },
   },
@@ -177,7 +216,10 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
       const n = N(a[0]);
       if (n < 0) throw new HRuntimeError(`truncate：负长度 ${n}`);
       const nv = [...S(r)].slice(0, n).join('');
-      if (ctx.setRecv) { ctx.setRecv(nv); return undefined; }
+      if (ctx.setRecv) {
+        ctx.setRecv(nv);
+        return undefined;
+      }
       return nv;
     },
   },
@@ -187,7 +229,10 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
       const kept: string[] = [];
       for (const ch of [...S(r)]) if (B(await ctx.call(a[0]!, [ch]))) kept.push(ch);
       const nv = kept.join('');
-      if (ctx.setRecv) { ctx.setRecv(nv); return undefined; }
+      if (ctx.setRecv) {
+        ctx.setRecv(nv);
+        return undefined;
+      }
       return nv;
     },
   },
@@ -198,10 +243,14 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
       const idx = N(a[0]);
       const ch = S(a[1]);
       if (ch.length !== 1) throw new HRuntimeError(`insert：期望单字符，得到 "${ch}"`);
-      if (idx < 0 || idx > chars.length) throw new HRuntimeError(`insert：索引 ${idx} 越界（长度 ${chars.length}）`);
+      if (idx < 0 || idx > chars.length)
+        throw new HRuntimeError(`insert：索引 ${idx} 越界（长度 ${chars.length}）`);
       chars.splice(idx, 0, ch);
       const nv = chars.join('');
-      if (ctx.setRecv) { ctx.setRecv(nv); return undefined; }
+      if (ctx.setRecv) {
+        ctx.setRecv(nv);
+        return undefined;
+      }
       return nv;
     },
   },
@@ -210,7 +259,8 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
     fn: (r, a, ctx) => {
       const chars = [...S(r)];
       const idx = N(a[0]);
-      if (idx < 0 || idx >= chars.length) throw new HRuntimeError(`remove：索引 ${idx} 越界（长度 ${chars.length}）`);
+      if (idx < 0 || idx >= chars.length)
+        throw new HRuntimeError(`remove：索引 ${idx} 越界（长度 ${chars.length}）`);
       const [out] = chars.splice(idx, 1);
       const nv = chars.join('');
       if (ctx.setRecv) ctx.setRecv(nv);
@@ -223,7 +273,13 @@ export const STRING_METHODS: Record<string, BuiltinMethod> = {
 export const VEC_METHODS: Record<string, BuiltinMethod> = {
   len: { fn: (r) => (r as unknown[]).length },
   is_empty: { fn: (r) => (r as unknown[]).length === 0 },
-  push: { mutating: true, fn: (r, a) => { (r as unknown[]).push(a[0]); return undefined; } },
+  push: {
+    mutating: true,
+    fn: (r, a) => {
+      (r as unknown[]).push(a[0]);
+      return undefined;
+    },
+  },
   pop: {
     fn: (r) => {
       const arr = r as unknown[];
@@ -233,7 +289,10 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
   },
   clone: { fn: (r) => cloneValue(r) },
   first: { fn: (r) => ((r as unknown[]).length > 0 ? someV((r as unknown[])[0]) : noneV()) },
-  last: { fn: (r) => ((r as unknown[]).length > 0 ? someV((r as unknown[])[(r as unknown[]).length - 1]) : noneV()) },
+  last: {
+    fn: (r) =>
+      (r as unknown[]).length > 0 ? someV((r as unknown[])[(r as unknown[]).length - 1]) : noneV(),
+  },
   get: {
     fn: (r, a) => {
       const i = N(a[0]);
@@ -285,8 +344,18 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
       return undefined;
     },
   },
-  any: { fn: async (r, a, ctx) => { for (const x of r as unknown[]) if (B(await ctx.call(a[0]!, [x]))) return true; return false; } },
-  all: { fn: async (r, a, ctx) => { for (const x of r as unknown[]) if (!B(await ctx.call(a[0]!, [x]))) return false; return true; } },
+  any: {
+    fn: async (r, a, ctx) => {
+      for (const x of r as unknown[]) if (B(await ctx.call(a[0]!, [x]))) return true;
+      return false;
+    },
+  },
+  all: {
+    fn: async (r, a, ctx) => {
+      for (const x of r as unknown[]) if (!B(await ctx.call(a[0]!, [x]))) return false;
+      return true;
+    },
+  },
   fold: {
     fn: async (r, a, ctx) => {
       let acc = a[0];
@@ -300,20 +369,37 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
   rev: { fn: (r) => [...(r as unknown[])].reverse() },
   sort: {
     mutating: true,
-    fn: (r) => { (r as unknown[]).sort((a, b) => (N(a) < N(b) ? -1 : N(a) > N(b) ? 1 : 0)); return undefined; },
+    fn: (r) => {
+      (r as unknown[]).sort((a, b) => (N(a) < N(b) ? -1 : N(a) > N(b) ? 1 : 0));
+      return undefined;
+    },
   },
   sort_by: {
     mutating: true,
     fn: async (r, a, ctx) => {
       const arr = r as unknown[];
-      const decorated = await Promise.all(arr.map(async (x) => ({ x, k: N(await ctx.call(a[0]!, [x])) })));
+      const decorated = await Promise.all(
+        arr.map(async (x) => ({ x, k: N(await ctx.call(a[0]!, [x])) })),
+      );
       decorated.sort((p, q) => p.k - q.k);
       for (let i = 0; i < arr.length; i++) arr[i] = decorated[i]!.x;
       return undefined;
     },
   },
-  append: { mutating: true, fn: (r, a) => { (r as unknown[]).push(...(a[0] as unknown[])); return undefined; } },
-  extend: { mutating: true, fn: (r, a) => { (r as unknown[]).push(...(a[0] as unknown[])); return undefined; } },
+  append: {
+    mutating: true,
+    fn: (r, a) => {
+      (r as unknown[]).push(...(a[0] as unknown[]));
+      return undefined;
+    },
+  },
+  extend: {
+    mutating: true,
+    fn: (r, a) => {
+      (r as unknown[]).push(...(a[0] as unknown[]));
+      return undefined;
+    },
+  },
   sum: { fn: (r) => (r as unknown[]).reduce<number>((acc: number, x: unknown) => acc + N(x), 0) },
   collect: {
     fn: (r, _a, ctx) => {
@@ -322,7 +408,13 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
       return r;
     },
   },
-  clear: { mutating: true, fn: (r) => { (r as unknown[]).length = 0; return undefined; } },
+  clear: {
+    mutating: true,
+    fn: (r) => {
+      (r as unknown[]).length = 0;
+      return undefined;
+    },
+  },
   is_sorted: {
     fn: (r) => {
       const v = r as unknown[];
@@ -332,7 +424,10 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
   },
   sort_desc: {
     mutating: true,
-    fn: (r) => { (r as unknown[]).sort((a, b) => (N(a) < N(b) ? 1 : N(a) > N(b) ? -1 : 0)); return undefined; },
+    fn: (r) => {
+      (r as unknown[]).sort((a, b) => (N(a) < N(b) ? 1 : N(a) > N(b) ? -1 : 0));
+      return undefined;
+    },
   },
   position: {
     fn: async (r, a, ctx) => {
@@ -342,7 +437,13 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
       return noneV();
     },
   },
-  insert: { mutating: true, fn: (r, a) => { (r as unknown[]).splice(N(a[0]), 0, a[1]); return undefined; } },
+  insert: {
+    mutating: true,
+    fn: (r, a) => {
+      (r as unknown[]).splice(N(a[0]), 0, a[1]);
+      return undefined;
+    },
+  },
   remove: { mutating: true, fn: (r, a) => (r as unknown[]).splice(N(a[0]), 1)[0] },
   // v0.2.58 修复（B-6）：迭代器对等方法缺失 —— find / filter_map / flat_map /
   // flatten / count / min / max / zip / chain / step_by（Rust Iterator 家族中
@@ -376,7 +477,8 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
       const out: unknown[] = [];
       for (const x of r as unknown[]) {
         const v = await ctx.call(a[0]!, [x]);
-        if (!Array.isArray(v)) throw new HRuntimeError(`flat_map：闭包必须返回 Vec，得到 ${debug(v)}`);
+        if (!Array.isArray(v))
+          throw new HRuntimeError(`flat_map：闭包必须返回 Vec，得到 ${debug(v)}`);
         out.push(...v);
       }
       return out;
@@ -399,7 +501,8 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
     fn: (r, a) => {
       const xs = r as unknown[];
       const ys = a[0] as unknown[];
-      if (!Array.isArray(ys)) throw new HRuntimeError(`zip：右操作数必须是 Vec，得到 ${debug(a[0])}`);
+      if (!Array.isArray(ys))
+        throw new HRuntimeError(`zip：右操作数必须是 Vec，得到 ${debug(a[0])}`);
       const n = Math.min(xs.length, ys.length);
       const out: unknown[] = [];
       for (let i = 0; i < n; i++) out.push([xs[i], ys[i]]);
@@ -409,7 +512,8 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
   chain: {
     fn: (r, a) => {
       const ys = a[0] as unknown[];
-      if (!Array.isArray(ys)) throw new HRuntimeError(`chain：右操作数必须是 Vec，得到 ${debug(a[0])}`);
+      if (!Array.isArray(ys))
+        throw new HRuntimeError(`chain：右操作数必须是 Vec，得到 ${debug(a[0])}`);
       return [...(r as unknown[]), ...ys];
     },
   },
@@ -424,7 +528,13 @@ export const VEC_METHODS: Record<string, BuiltinMethod> = {
   // 变形与分块。reverse 此前缺失时既不落到内建也不落到 foreign 直通
   // （foreign 分支显式排除数组）→ 必崩；dedup 按 Rust 语义去「连续」重复
   // （deepEq 比较）；chunks 返回 Vec<Vec<T>>（尾块允许不足 n）。
-  reverse: { mutating: true, fn: (r) => { (r as unknown[]).reverse(); return undefined; } },
+  reverse: {
+    mutating: true,
+    fn: (r) => {
+      (r as unknown[]).reverse();
+      return undefined;
+    },
+  },
   dedup: {
     mutating: true,
     fn: (r) => {
@@ -478,7 +588,13 @@ export const MAP_METHODS: Record<string, BuiltinMethod> = {
   // 内建构造）。集合语义的 `insert(v)` 单实参形态因此按 `set(v, true)` 落地 ——
   // 此前单实参 insert 把 value 存成 undefined（`s.insert("a")` 后取不到），且
   // 集合的 `contains(v)` 在方法面上不存在（LANG-NOTES 陷阱 2：HashSet 是假的）。
-  insert: { mutating: true, fn: (r, a) => { (r as Map<unknown, unknown>).set(a[0], a.length > 1 ? a[1] : true); return undefined; } },
+  insert: {
+    mutating: true,
+    fn: (r, a) => {
+      (r as Map<unknown, unknown>).set(a[0], a.length > 1 ? a[1] : true);
+      return undefined;
+    },
+  },
   contains: { fn: (r, a) => (r as Map<unknown, unknown>).has(a[0]) },
   get: {
     fn: (r, a) => {
@@ -498,7 +614,13 @@ export const MAP_METHODS: Record<string, BuiltinMethod> = {
       return someV(v);
     },
   },
-  clear: { mutating: true, fn: (r) => { (r as Map<unknown, unknown>).clear(); return undefined; } },
+  clear: {
+    mutating: true,
+    fn: (r) => {
+      (r as Map<unknown, unknown>).clear();
+      return undefined;
+    },
+  },
   keys: { fn: (r) => [...(r as Map<unknown, unknown>).keys()] },
   values: { fn: (r) => [...(r as Map<unknown, unknown>).values()] },
   clone: { fn: (r) => cloneValue(r) },
@@ -529,20 +651,43 @@ function enumPayload(v: HEnum): unknown {
 }
 
 export const OPTION_METHODS: Record<string, BuiltinMethod> = {
-  unwrap: { fn: (r) => (isOption(r) && r.variant === 'Some' ? enumPayload(r) : throwRuntime(' unwrap：None 值（S2 裸 unwrap）')) },
-  expect: { fn: (r, a) => (isOption(r) && r.variant === 'Some' ? enumPayload(r) : throwRuntime(`${S(a[0])}：expect None`)) },
+  unwrap: {
+    fn: (r) =>
+      isOption(r) && r.variant === 'Some'
+        ? enumPayload(r)
+        : throwRuntime(' unwrap：None 值（S2 裸 unwrap）'),
+  },
+  expect: {
+    fn: (r, a) =>
+      isOption(r) && r.variant === 'Some'
+        ? enumPayload(r)
+        : throwRuntime(`${S(a[0])}：expect None`),
+  },
   unwrap_or: { fn: (r, a) => (isOption(r) && r.variant === 'Some' ? enumPayload(r) : a[0]) },
-  unwrap_or_else: { fn: async (r, a, ctx) => (isOption(r) && r.variant === 'Some' ? enumPayload(r) : await ctx.call(a[0]!, [])) },
+  unwrap_or_else: {
+    fn: async (r, a, ctx) =>
+      isOption(r) && r.variant === 'Some' ? enumPayload(r) : await ctx.call(a[0]!, []),
+  },
   is_some: { fn: (r) => isOption(r) && r.variant === 'Some' },
   is_none: { fn: (r) => isOption(r) && r.variant === 'None' },
-  map: { fn: async (r, a, ctx) => (isOption(r) && r.variant === 'Some' ? someV(await ctx.call(a[0]!, [enumPayload(r)])) : noneV()) },
-  and_then: { fn: async (r, a, ctx) => (isOption(r) && r.variant === 'Some' ? await ctx.call(a[0]!, [enumPayload(r)]) : noneV()) },
+  map: {
+    fn: async (r, a, ctx) =>
+      isOption(r) && r.variant === 'Some'
+        ? someV(await ctx.call(a[0]!, [enumPayload(r)]))
+        : noneV(),
+  },
+  and_then: {
+    fn: async (r, a, ctx) =>
+      isOption(r) && r.variant === 'Some' ? await ctx.call(a[0]!, [enumPayload(r)]) : noneV(),
+  },
   ok_or: { fn: (r, a) => (isOption(r) && r.variant === 'Some' ? okV(enumPayload(r)) : errV(a[0])) },
   or: { fn: (r, a) => (isOption(r) && r.variant === 'Some' ? r : a[0]) },
   // v0.2.58（B-6）：and 缺失（or 已在，同族不对称）。Some(x) → 返回右操作数，
   // None → None（右侧惰性求值在解释器闭包模型下不做 —— 右侧已是值）。
   and: { fn: (r, a) => (isOption(r) && r.variant === 'Some' ? a[0] : noneV()) },
-  cloned: { fn: (r) => (isOption(r) && r.variant === 'Some' ? someV(cloneValue(enumPayload(r))) : noneV()) },
+  cloned: {
+    fn: (r) => (isOption(r) && r.variant === 'Some' ? someV(cloneValue(enumPayload(r))) : noneV()),
+  },
   // v0.2.57 修复（Bug #4）：Option 缺 clone —— 自定义 derive(Clone) 枚举有
   // clone 而内置 Option/Result 没有（Rust 语义：Option<T: Clone> 实现 Clone；
   // .cloned() 是 Option<&T> 的另一方法，不能替代）。与用户枚举的 clone 同走
@@ -550,24 +695,49 @@ export const OPTION_METHODS: Record<string, BuiltinMethod> = {
   clone: { fn: (r) => cloneValue(r) },
   // v1.4.9 新增：Option::filter（Rust 语义：Some(x) 且 f(x) 真 → 保留原 Some；否则 None）
   filter: {
-    fn: async (r, a, ctx) => (isOption(r) && r.variant === 'Some' && B(await ctx.call(a[0]!, [enumPayload(r)])) ? r : noneV()),
+    fn: async (r, a, ctx) =>
+      isOption(r) && r.variant === 'Some' && B(await ctx.call(a[0]!, [enumPayload(r)]))
+        ? r
+        : noneV(),
   },
 };
 
 export const RESULT_METHODS: Record<string, BuiltinMethod> = {
-  unwrap: { fn: (r) => (isResult(r) && r.variant === 'Ok' ? enumPayload(r) : throwRuntime(`unwrap：Err(${display(isResult(r) ? enumPayload(r) : r)})`)) },
-  expect: { fn: (r, a) => (isResult(r) && r.variant === 'Ok' ? enumPayload(r) : throwRuntime(`${S(a[0])}：Err(${display(isResult(r) ? enumPayload(r) : r)})`)) },
+  unwrap: {
+    fn: (r) =>
+      isResult(r) && r.variant === 'Ok'
+        ? enumPayload(r)
+        : throwRuntime(`unwrap：Err(${display(isResult(r) ? enumPayload(r) : r)})`),
+  },
+  expect: {
+    fn: (r, a) =>
+      isResult(r) && r.variant === 'Ok'
+        ? enumPayload(r)
+        : throwRuntime(`${S(a[0])}：Err(${display(isResult(r) ? enumPayload(r) : r)})`),
+  },
   is_ok: { fn: (r) => isResult(r) && r.variant === 'Ok' },
   is_err: { fn: (r) => isResult(r) && r.variant === 'Err' },
   ok: { fn: (r) => (isResult(r) && r.variant === 'Ok' ? someV(enumPayload(r)) : noneV()) },
   err: { fn: (r) => (isResult(r) && r.variant === 'Err' ? someV(enumPayload(r)) : noneV()) },
-  map: { fn: async (r, a, ctx) => (isResult(r) && r.variant === 'Ok' ? okV(await ctx.call(a[0]!, [enumPayload(r)])) : r) },
-  map_err: { fn: async (r, a, ctx) => (isResult(r) && r.variant === 'Err' ? errV(await ctx.call(a[0]!, [enumPayload(r)])) : r) },
+  map: {
+    fn: async (r, a, ctx) =>
+      isResult(r) && r.variant === 'Ok' ? okV(await ctx.call(a[0]!, [enumPayload(r)])) : r,
+  },
+  map_err: {
+    fn: async (r, a, ctx) =>
+      isResult(r) && r.variant === 'Err' ? errV(await ctx.call(a[0]!, [enumPayload(r)])) : r,
+  },
   unwrap_or: { fn: (r, a) => (isResult(r) && r.variant === 'Ok' ? enumPayload(r) : a[0]) },
   // v0.2.57（Bug #4 同修）：Result 缺 clone
   clone: { fn: (r) => cloneValue(r) },
-  and_then: { fn: async (r, a, ctx) => (isResult(r) && r.variant === 'Ok' ? await ctx.call(a[0]!, [enumPayload(r)]) : r) },
-  or_else: { fn: async (r, a, ctx) => (isResult(r) && r.variant === 'Err' ? await ctx.call(a[0]!, [enumPayload(r)]) : r) },
+  and_then: {
+    fn: async (r, a, ctx) =>
+      isResult(r) && r.variant === 'Ok' ? await ctx.call(a[0]!, [enumPayload(r)]) : r,
+  },
+  or_else: {
+    fn: async (r, a, ctx) =>
+      isResult(r) && r.variant === 'Err' ? await ctx.call(a[0]!, [enumPayload(r)]) : r,
+  },
   // v0.2.58（B-6）：unwrap_or_else / unwrap_err 缺失 —— Option 侧早有
   // unwrap_or_else 而 Result 侧没有（同族不对称）；unwrap_err 是测试与错误
   // 检视路径的常用写法，Ok 时报运行期错误（Rust panic 的对应物）。
@@ -579,7 +749,12 @@ export const RESULT_METHODS: Record<string, BuiltinMethod> = {
       return r.variant === 'Ok' ? enumPayload(r) : await ctx.call(a[0]!, [enumPayload(r)]);
     },
   },
-  unwrap_err: { fn: (r) => (isResult(r) && r.variant === 'Err' ? enumPayload(r) : throwRuntime(`unwrap_err：Ok(${display(isResult(r) ? enumPayload(r) : r)})`)) },
+  unwrap_err: {
+    fn: (r) =>
+      isResult(r) && r.variant === 'Err'
+        ? enumPayload(r)
+        : throwRuntime(`unwrap_err：Ok(${display(isResult(r) ? enumPayload(r) : r)})`),
+  },
 };
 
 function throwRuntime(msg: string): never {
@@ -599,8 +774,12 @@ function ordFold(arr: unknown[], which: 'min' | 'max'): unknown {
   let best = arr[0]!;
   for (const x of arr.slice(1)) {
     const better = allNum
-      ? (which === 'min' ? N(x) < N(best) : N(x) > N(best))
-      : (which === 'min' ? S(x) < S(best) : S(x) > S(best));
+      ? which === 'min'
+        ? N(x) < N(best)
+        : N(x) > N(best)
+      : which === 'min'
+        ? S(x) < S(best)
+        : S(x) > S(best);
     if (better) best = x;
   }
   return someV(best);
@@ -630,17 +809,26 @@ export const CHAR_METHODS: Record<string, BuiltinMethod> = {
   // 单字符接收者（长度 > 1 在运行期取首码点判定的旧口径不适用：这里按
   // 「整串是否全为 ASCII 域」不做全串判定 —— 与 interp 的 char 回退面一致，
   // 接收者作为单个码点看待，空串一律 false）。
-  is_ascii: { fn: (r) => { const c = S(r); return c.length > 0 && [...c].every((ch) => ch.charCodeAt(0) < 0x80); } },
+  is_ascii: {
+    fn: (r) => {
+      const c = S(r);
+      return c.length > 0 && [...c].every((ch) => ch.charCodeAt(0) < 0x80);
+    },
+  },
   is_ascii_digit: { fn: (r) => /^[0-9]$/.test(S(r)) },
   is_ascii_alphabetic: { fn: (r) => /^[A-Za-z]$/.test(S(r)) },
   is_ascii_alphanumeric: { fn: (r) => /^[0-9A-Za-z]$/.test(S(r)) },
   is_ascii_uppercase: { fn: (r) => /^[A-Z]$/.test(S(r)) },
   is_ascii_lowercase: { fn: (r) => /^[a-z]$/.test(S(r)) },
-  // 空白域与 rust 的 is_ascii_whitespace 一致（含 \t \n \x0C \r 空格；不含 VT）
+  // 空白域与 rust 的 is_ascii_whitespace 一致（含 \t \n \x0C \r 空格；不含 VT）。
+  // 控制字符是规则本身要匹配的对象：此处关闭 no-control-regex（唯一允许的例外）
+  // eslint-disable-next-line no-control-regex
   is_ascii_whitespace: { fn: (r) => /^[ \t\n\x0C\r]$/.test(S(r)) },
-  is_ascii_punctuation: { fn: (r) => /^[!-/:-@\[-`{-~]$/.test(S(r)) },
+  // `\[` / `-` 在字符类里的转义是刻意写法（可读性：与 `-` 区间端点区分）
+  is_ascii_punctuation: { fn: (r) => /^[!-/:-@[-`{-~]$/.test(S(r)) },
   is_ascii_hexdigit: { fn: (r) => /^[0-9A-Fa-f]$/.test(S(r)) },
   // rust 的 is_ascii_control：C0（0x00-0x1F）与 DEL（0x7F）
+  // eslint-disable-next-line no-control-regex
   is_ascii_control: { fn: (r) => /^[\x00-\x1F\x7F]$/.test(S(r)) },
   is_ascii_graphic: { fn: (r) => /^[!-~]$/.test(S(r)) },
   clone: { fn: (r) => S(r) },

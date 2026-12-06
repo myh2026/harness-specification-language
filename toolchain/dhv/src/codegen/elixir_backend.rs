@@ -206,8 +206,7 @@ fn ex_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "list({})",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(ex_generic_arg)
                         .unwrap_or_else(|| "any()".into())
                 ),
@@ -218,8 +217,7 @@ fn ex_type(ty: &Type) -> String {
                 "HashSet" | "BTreeSet" => format!(
                     "MapSet.t({})",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(ex_generic_arg)
                         .unwrap_or_else(|| "any()".into())
                 ),
@@ -510,12 +508,8 @@ fn ex_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         "round" => Some(format!("round({})", receiver)),
         "sqrt" => Some(format!(":math.sqrt({})", receiver)),
         "parse" => {
-            // String.parse::<i32>() -> Integer.parse/Float.parse
-            if args_str.is_empty() {
-                Some(format!("String.to_integer({})", receiver))
-            } else {
-                Some(format!("String.to_integer({})", receiver))
-            }
+            // String.parse::<i32>() -> String.to_integer（参数（进制）暂不支持，忽略）
+            Some(format!("String.to_integer({})", receiver))
         }
         "clone" => Some(receiver.to_string()),
         "into" => Some(receiver.to_string()),
@@ -770,11 +764,7 @@ fn ex_fn(f: &FnDef) -> String {
         o.push_str("  # async \n");
     }
     // @spec type annotation
-    let ret_type = f
-        .ret
-        .as_ref()
-        .map(|t| ex_type(t))
-        .unwrap_or_else(|| ":ok".into());
+    let ret_type = f.ret.as_ref().map(ex_type).unwrap_or_else(|| ":ok".into());
     o.push_str(&format!(
         "  @spec {}({}) :: {}\n",
         name,
@@ -839,7 +829,7 @@ fn ex_impl(imp: &ImplDef) -> String {
             ImplItem::Fn(f) => {
                 let fn_ = ex_ident(&f.name.name);
                 let ps: Vec<String> = f.params.iter().filter_map(ex_param).collect();
-                o.push_str(&format!("    @impl true\n"));
+                o.push_str("    @impl true\n");
                 o.push_str(&format!("    def {}({}) do\n", fn_, ps.join(", ")));
                 if let Some(body) = &f.body {
                     o.push_str(&emit_block_ex(body, 3));
@@ -1029,10 +1019,9 @@ pub fn emit_expr_ex(expr: &Expr, indent: usize) -> String {
             };
             let recv = emit_expr_ex(base, 0);
             // Elixir struct field access: struct.field_name or Map.get
-            if fn_.starts_with("field_") {
-                format!("elem({}, {})", recv, &fn_[6..])
-            } else {
-                format!("{}.{}", recv, fn_)
+            match fn_.strip_prefix("field_") {
+                Some(idx) => format!("elem({}, {})", recv, idx),
+                None => format!("{}.{}", recv, fn_),
             }
         }
         ExprKind::Index { base, index } => {
@@ -1095,7 +1084,7 @@ pub fn emit_expr_ex(expr: &Expr, indent: usize) -> String {
                 o.push_str(&format!("{}end", ind));
                 match &els.kind {
                     ExprKind::If { .. } => {
-                        o.push_str(&format!(" else "));
+                        o.push_str(" else ");
                         o.push_str(&emit_expr_ex(els, indent));
                     }
                     ExprKind::Block(b) => {
@@ -1503,7 +1492,7 @@ fn ex_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| ex_pattern(p))
+                        .map(ex_pattern)
                         .unwrap_or_else(|| ex_ident(&f.name.name));
                     format!("{}: {}", fn_, p)
                 })
@@ -1518,11 +1507,7 @@ fn ex_pattern(pat: &Pattern) -> String {
             let es: Vec<String> = elems.iter().map(ex_pattern).collect();
             format!("{{{}}}", es.join(", "))
         }
-        PatternKind::Or(elems) => elems
-            .iter()
-            .map(|e| ex_pattern(e))
-            .collect::<Vec<_>>()
-            .join(" | "),
+        PatternKind::Or(elems) => elems.iter().map(ex_pattern).collect::<Vec<_>>().join(" | "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = ex_pattern(lo);
             let r = ex_pattern(hi);
@@ -1584,7 +1569,7 @@ pub fn emit_block_ex(be: &BlockExpr, indent: usize) -> String {
     if let Some(tail) = &be.tail {
         match &tail.kind {
             ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
-                o.push_str(&format!("{}", emit_expr_ex(tail, indent)));
+                o.push_str(&emit_expr_ex(tail, indent).to_string());
             }
             _ => {
                 o.push_str(&format!("{}{}\n", ind, emit_expr_ex(tail, 0)));

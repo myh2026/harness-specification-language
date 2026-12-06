@@ -56,7 +56,7 @@ bun dhv-ts/src/main.ts emit examples/sentry/sentry.hsl --out /tmp/sentry-emit
 
 ## 它长什么样
 
-```
+```text
 toolchain/examples/sentry/
 ├── sentry.hsl                 入口：graph 编排 + main + project{} 投射声明
 ├── types/                     errors / messages / signals / state
@@ -73,7 +73,7 @@ toolchain/examples/sentry/
 
 数据流（G3 条件环，环上每条边都带 `on` guard）：
 
-```
+```text
 analyzer ──Signal::EvidenceReady──> model
 model    ──Action::Tool───────────> executor
 executor ──Event::Observed────────> model

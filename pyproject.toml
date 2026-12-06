@@ -13,7 +13,6 @@ dependencies = []
 dev = [
     "bandit>=1.9.4",
     "black>=26.10.1",
-    "checkov>=3.4.14",
     "clang-format>=23.1.5",
     "cpplint>=2.0.2",
     "flake8>=7.5.0",
@@ -29,6 +28,8 @@ dev = [
     "reuse>=4.0",
     "ruff>=0.17.6",
     "taplo>=0.9.3",
+    # pre-commit 的传递依赖钉在 21.14.x（pip-audit 报告 6 条 PYSEC）；显式提到已修复版本
+    "virtualenv>=21.16.0",
     "yamllint>=1.38.0",
 ]
 
@@ -71,11 +72,10 @@ exclude_lines = [
 ]
 
 # ----------------------------------------------------------------------------
-# ruff 基线（仓库自身代码与 python 生成物共用）
-# 口径 = 用户 Python CI 模板（E,F,I,UP,B,SIM,D,ANN · Google docstring · 行宽 100）
-#      ∪ MegaLinter python 矩阵里 ruff 的默认规则集（0.17 的 407 条默认规则）
-#      ∪ 参考仓库增量（httpx / click：W）。
-# 例外必须写在这里并注明原因 —— 不靠散落的 noqa。
+# ruff 基线（仓库自身代码）
+# 最严口径：全部规则显式启用（不依赖 ruff 各版本的默认集），例外逐条写明原因 ——
+# 不靠散落的 noqa。用户 Python CI 模板要求的 E,F,I,UP,B,SIM,D,ANN 全部包含在内；
+# python 生成物另有 toolchain/ruff.generated.toml（继承本配置，只豁免生成物结构性规则）。
 # ----------------------------------------------------------------------------
 [tool.ruff]
 line-length = 100
@@ -83,16 +83,24 @@ target-version = "py311"
 src = ["scripts", "tests/python"]
 
 [tool.ruff.lint]
-extend-select = [
-    "E",    # pycodestyle 错误（默认集只有 E4/E7/E9）
-    "W",    # pycodestyle 警告
-    "D",    # pydocstyle —— Google 约定（见下）
-    "I",    # isort（显式钉住，跨 ruff 版本可复现）
-    "ANN",  # 类型注解完整性（模板同款）
+select = ["ALL"]
+ignore = [
+    "RUF001",  # 中文全角标点（，（）：；）被 ruff 判为「易混淆 Unicode」—— 本仓库的文档语言是中文
+    "RUF002",  # 同上（docstring）
+    "RUF003",  # 同上（注释）
+    "CPY001",  # 版权头由 REUSE（reuse lint）权威校验；SPDX-FileCopyrightText 写法 flake8-copyright 不识别
+    "COM812",  # 与 ruff format 冲突（格式化器不补的尾逗号）：ruff 官方建议使用格式化器时关闭
+    "ISC001",  # 同上（隐式字符串拼接的折行）：与格式化器冲突，ruff 官方建议关闭
+    # 错误消息即用户界面：这是命令行工具 / 校验框架，中文诊断直接写在 raise 处（带上下文），
+    # 给每个抛错点建异常类只会把消息搬远、降低可读性；异常类型本身已按语义选（ValueError /
+    # TypeError / RuntimeError）。测试断言同理（空消息 = 断言失败即信号）。
+    "TRY003",
+    "EM101",
+    "EM102",
 ]
 
 [tool.ruff.lint.pydocstyle]
-convention = "google"
+convention = "google"  # 同时自动关闭与之冲突的 D203 / D212 旧写法
 
 # E501 判定上限 140 = 镜像围栏里最长 HSL 源行（131 列）+ 注释前缀。
 # 围栏内容必须逐行与 .hsl 源码一致（dhv sync 的回写依据），格式化器不能折行；
@@ -105,7 +113,23 @@ combine-as-imports = true
 
 [tool.ruff.lint.per-file-ignores]
 # 测试代码：断言即文档，不强制 docstring / 注解（与模板一致）
-"tests/**/*.py" = ["D", "ANN"]
+"tests/**/*.py" = [
+    "D",
+    "ANN",
+    "S101",      # assert 就是 pytest 的断言手段
+    "PLR2004",   # 期望值本来就该写成字面量
+    "SLF001",    # 测试直接验证模块内部助手（_ident / _c 等）
+    "PT018",     # `assert a and b` 在测试里表达「同一断言的合取」，拆开反而丢语境
+    "ARG001",    # pytest 夹具以参数形式请求（即便函数体不用也要保留签名）
+    "PLC0415",   # 测试内局部导入：避免 conftest 与模块导入期的循环依赖
+    "FBT003",    # Check(..., fail_on_output=True) 这类带名布尔参数在字面量测试里可读性更好
+    "PT011",     # pytest.raises(ValueError) 的 match 在参数化用例里由断言值覆盖
+    "PLR0913",   # 假执行器要镜像 subprocess.run 的完整签名（关键字全传）
+]
+# 命令行的 print 就是输出通道；engine 的 scaffold 是 8 种脚手架的集中分派（单函数更清晰）
+"scripts/hq/cli.py" = ["T201"]
+"scripts/hq/engine.py" = ["C901", "PLR0912", "PLR0915"]
+"scripts/hq/table.py" = ["PLR0913"]
 
 # mypy 基线：五个参考仓库（black / httpx / click / hypothesis / pytest）全部 strict = true
 [tool.mypy]
@@ -119,6 +143,12 @@ files = ["scripts", "tests/python"]
 typeCheckingMode = "standard"
 pythonVersion = "3.11"
 include = ["scripts", "tests/python"]
+# 测试里 `from hq.cli import ...` 与 pytest 的 pythonpath 同口径（不加会在报告里变成
+# reportMissingImports，掩盖真实的类型问题）
+extraPaths = ["scripts"]
+# 依赖（pytest 等）在 uv 建的本仓库虚拟环境里；不指路时 pyright 找不到第三方包
+venvPath = "."
+venv = ".venv"
 
 # black / isort：跟随 ruff format 的行宽（两者必须同时是格式化不动点）
 [tool.black]

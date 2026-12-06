@@ -5,11 +5,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from typing import TYPE_CHECKING
 
 from .engine import FAIL, MISSING, PASS, Result
 from .table import LANGS
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 RANK = {PASS: 0, MISSING: 1, FAIL: 2}
 MARK = {PASS: "✓", MISSING: "–", FAIL: "✗"}
@@ -106,7 +109,9 @@ def stale(summary: Mapping[str, Mapping[str, str]], baseline: Baseline) -> list[
     out: list[str] = []
     for name, status in baseline.items():
         lang, _, check = name.partition("/")
-        if summary.get(lang, {}).get(check) != status:
+        cells = summary.get(lang, {})
+        # 只评估本次实际跑过的检查：--lang / --lane 过滤时，没跑的不算「已不再成立」
+        if check in cells and cells[check] != status:
             out.append(name)
     return out
 

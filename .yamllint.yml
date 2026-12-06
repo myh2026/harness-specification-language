@@ -1,0 +1,17 @@
+---
+# yamllint 配置（仓库自身 YAML：GitHub Actions 工作流 / 配置样例）
+extends: default
+
+rules:
+  # 工作流里的长命令行 / 矩阵列表很常见：120 列；含完整仓库 URL 的 release-notes
+  # 行（GitHub 绝对地址）无法再短，上限放到 160
+  line-length:
+    max: 160
+  # GitHub Actions 的 on: 键会被 YAML 解析成布尔键，truthy 规则误报
+  truthy:
+    check-keys: false
+  # 工作流文件不需要文档起始标记
+  document-start: disable
+  # 注释与内容的空格：默认 2 格起；保持默认
+  comments:
+    min-spaces-from-content: 1

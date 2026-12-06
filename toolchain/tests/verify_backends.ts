@@ -25,13 +25,19 @@ const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 
 
 let failed = 0;
 const ok = (m: string) => console.log('  ✓ ' + m);
-const bad = (m: string) => { failed++; console.error('  ✗ ' + m); };
+const bad = (m: string) => {
+  failed++;
+  console.error('  ✗ ' + m);
+};
 
 // ---- 1. 全部文件语法校验通过 ----
 {
   const badSyntax = manifest.files.filter((f: any) => f.syntax_check !== 'pass');
   if (badSyntax.length === 0) ok(`全部 ${manifest.files.length} 个文件语法校验通过`);
-  else bad(`${badSyntax.length} 个文件语法校验未通过：${badSyntax.map((f: any) => f.path).join(', ')}`);
+  else
+    bad(
+      `${badSyntax.length} 个文件语法校验未通过：${badSyntax.map((f: any) => f.path).join(', ')}`,
+    );
 }
 
 // ---- 2. 零告警 ----
@@ -58,11 +64,18 @@ const bad = (m: string) => { failed++; console.error('  ✗ ' + m); };
 {
   let parsed = 0;
   for (const f of manifest.files.filter((f: any) => f.lang === 'json')) {
-    try { JSON.parse(fs.readFileSync(path.join(outDir, f.path), 'utf8')); parsed++; }
-    catch (e) { bad(`JSON 产物解析失败: ${f.path} — ${(e as Error).message}`); }
+    try {
+      JSON.parse(fs.readFileSync(path.join(outDir, f.path), 'utf8'));
+      parsed++;
+    } catch (e) {
+      bad(`JSON 产物解析失败: ${f.path} — ${(e as Error).message}`);
+    }
   }
   if (parsed > 0) ok(`静态 JSON 后端内容级校验：${parsed} 个文件全部可解析`);
 }
 
 if (failed === 0) console.log('✓ 38 后端全量覆盖校验通过');
-else { console.error(`✗ ${failed} 项失败`); process.exit(1); }
+else {
+  console.error(`✗ ${failed} 项失败`);
+  process.exit(1);
+}

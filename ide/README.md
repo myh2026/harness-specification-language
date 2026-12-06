@@ -71,7 +71,7 @@ npm install && gulp vscode-darwin-arm64   # 或 vscode-linux-x64 / vscode-win32-
 4. 工作区 `<ws>/toolchain/dhv-ts/src/main.ts`（打开了 HSL 仓库时）
 5. 兄弟仓库克隆（`../harness-specification-language` / `../hsl`）
 
-运行时 bun 不在场时：给出安装指引（https://bun.sh），可用 `hsl.bunPath`
+运行时 bun 不在场时：给出安装指引（<https://bun.sh），可用> `hsl.bunPath`
 指向已有二进制。
 
 ## 配置项

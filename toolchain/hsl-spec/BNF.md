@@ -5,6 +5,7 @@
 > 是 DHV 编译器（Parser / Type Check / Codegen / Lint）的唯一权威语法依据。
 >
 > 本 BNF 覆盖两大部分：
+>
 > 1. **通用语言全量构件**——类型系统、函数、控制流、模式匹配、闭包、宏、模块……（现代编译型语言的完备集）
 > 2. **HSL 专属构件**——`graph`/`edge` 拓扑、graph 内 `loop`、`project {}` 投射、`scale` 尺度、`block{}`/`static{}` 静态资源、`native lang {}` 逃生舱、`#[capability]` 能力域。
 >
@@ -87,7 +88,7 @@ IdentContinue::= "XID_Continue"
 
 **严格关键字（不可作标识符，除非 `r#` 前缀）：**
 
-```
+```text
 as async await block break const continue dyn edge else enum export
 false fn for from graph if impl import in let loop match mod mut
 native on project return r# scale static struct trait true type
@@ -96,7 +97,7 @@ while where move use
 
 **上下文关键字（仅特定位置具有语法含义，其他位置可作普通标识符）：**
 
-```
+```text
 monolith microkernel node with                  (* scale 值 / graph 声明 *)
 rust python typescript yaml markdown json toml  (* 语言标识，native/project 中 *)
 ```
@@ -1049,7 +1050,7 @@ bash 经 `bash -n`（Lint 第 2 层，emit 时自动执行）。
 
 | 优先级 | 运算符 | 结合性 | 类别 |
 |:---:|:---|:---|:---|
-| 1（最低） | `=` `+=` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | 右结合 | 赋值 |
+| 1（最低） | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | 右结合 | 赋值 |
 | 2 | `..` `..=` | 不结合（仅范围位置） | 范围 |
 | 3 | `\|\|` | 左结合 | 逻辑或 |
 | 4 | `&&` | 左结合 | 逻辑与 |
@@ -1252,7 +1253,7 @@ project {
 
 | 版本 | 日期 | 变更 |
 |:---|:---|:---|
-| v1.5.0 | 2026-08 | **工程化扩展版**（dhv Rust 编译器与 dhv-ts 参考解释器双端对齐实现）。全部为**增量扩展 + 修正性澄清**，不破坏 v1.4 语法：
+| v1.5.0 | 2026-08 | **工程化扩展版**（dhv Rust 编译器与 dhv-ts 参考解释器双端对齐实现）。全部为**增量扩展 + 修正性澄清**，不破坏 v1.4 语法： |
 
   1. **§3.4 投射规则组（rules）正式化**：`rules { kind -> "path/{name}.ext" : lang }` 按项类型批量投射，显式映射优先（R1）；占位符白名单（R2）、类型唯一（R3）、类型注册（R4）、展开池（R5）、诊断一致性（R6）；新增诊断系列 **P5**。
   2. **§2.11.7 无结构体字面量语境成文**：if/while 条件、if let/while let 的 `=` 右侧、match 待匹配对象、for 迭代对象中禁用结构体字面量（Rust 规则）。此前 PEG 的贪婪匹配使 `if x < lo { 1 }` 中 `lo { 1 }` 被解析为元组结构体字面量吞掉 if 块——dhv 实现已按本规则重构（ns_* 阶梯），并与 dhv-ts `parseExprNoStruct` 行为对齐；结构体字面量字段形态与 dhv-ts `looksLikeStructLiteral` 启发式对齐（移除裸整数字段）。
@@ -1268,50 +1269,49 @@ project {
 | v1.2 | 2025-08 | 词法歧义消解规则（L1-L5）与原始代码区词法模式（§1.9 模式 A/B）成文；文法验收基准明确为 32 组样例。 |
 | v1.3 | 2025-08 | **参考实现驱动修订**（dhv-ts 解释器实现 NOVA/DSH 两个真实项目过程中发现的规范缺口，全部为澄清性/修正性变更，不破坏 v1.2 语法）：
 
-  1. **`from` 降级为上下文关键字**（§1.4 修正）：`from` 作为严格关键字与 `String::from(...)` 及 `From` trait 生态直接冲突（NOVA 代码已在使用）。v1.3 起 `from` 仅在 `import ... from "..."` 子句位置具有语法含义，其余位置为普通标识符。
-  2. **graph 调用约定正式化**（§3.1 语义注记）：graph 的调用形式为 `GraphName::run(args)`（或入口文件内裸 `GraphName(args)`），与 P7「graph 投射为目标语言入口函数」对齐。
-  3. **闭包参数模式禁用顶层 or-**（§2.11.5 注记）：`|x|` 的收尾 `|` 与 or-模式分隔符产生不可消解歧义。闭包参数模式不得包含顶层 `|`；需要 or-模式时加括号 `|(a | b)|`。（与 Rust 一致。）
-  4. **带块表达式语句分号规则澄清**（§2.12 注记）：`ExpressionWithBlock` 单独作为语句时**可省略分号**（`ExpressionStatement ::= Expression ";" | ExpressionWithBlock`）；块尾无分号的任意表达式为块的值。
-  5. **模式 A（资源块）字符串定界规则明确**（§1.9 模式 A 注记）：资源块体内**只有双引号字符串**参与大括号跳过计数；单引号是 Markdown 文本中的撇号（如 `user's`），不是定界符。
-  6. **枚举变体结构模式的变体名校验**（§5.1 语义澄清）：`Enum::Variant { fields }` 模式匹配必须同时校验枚举名与**变体名**——仅按字段形状匹配是错误的（不同变体可能共享同名字段）。dhv-ts 参考实现曾在此出错（`ToolCall::ReadFile { path }` 误匹配了 `EditFile` 值），已修复并回归。
-  7. **G6 运行期观测语义**（§5.3 注记）：microkernel 尺度下，AgentLoop 内 match 所选分支若与某条 `edge ... on Variant` 的变体一致，运行时向事件总线发射 `edge {from, to, on}` 事件；monolith 尺度下等价为直接调用轨迹。语义等价性由 codegen/运行时共同保证。
-  8. **R-1 运行入口约定**：`dhv run <entry.hsl>` 调用入口文件中名为 `main` 的 `fn main() -> ...`（入口文件内可见即可，无需 export）。
-  9. **附录 A（std 预导入库方法面）与附录 B（native 运行时 ABI）** 成文（见下）。
+  11. **`from` 降级为上下文关键字**（§1.4 修正）：`from` 作为严格关键字与 `String::from(...)` 及 `From` trait 生态直接冲突（NOVA 代码已在使用）。v1.3 起 `from` 仅在 `import ... from "..."` 子句位置具有语法含义，其余位置为普通标识符。
+  12. **graph 调用约定正式化**（§3.1 语义注记）：graph 的调用形式为 `GraphName::run(args)`（或入口文件内裸 `GraphName(args)`），与 P7「graph 投射为目标语言入口函数」对齐。
+  13. **闭包参数模式禁用顶层 or-**（§2.11.5 注记）：`|x|` 的收尾 `|` 与 or-模式分隔符产生不可消解歧义。闭包参数模式不得包含顶层 `|`；需要 or-模式时加括号 `|(a | b)|`。（与 Rust 一致。）
+  14. **带块表达式语句分号规则澄清**（§2.12 注记）：`ExpressionWithBlock` 单独作为语句时**可省略分号**（`ExpressionStatement ::= Expression ";" | ExpressionWithBlock`）；块尾无分号的任意表达式为块的值。
+  15. **模式 A（资源块）字符串定界规则明确**（§1.9 模式 A 注记）：资源块体内**只有双引号字符串**参与大括号跳过计数；单引号是 Markdown 文本中的撇号（如 `user's`），不是定界符。
+  16. **枚举变体结构模式的变体名校验**（§5.1 语义澄清）：`Enum::Variant { fields }` 模式匹配必须同时校验枚举名与**变体名**——仅按字段形状匹配是错误的（不同变体可能共享同名字段）。dhv-ts 参考实现曾在此出错（`ToolCall::ReadFile { path }` 误匹配了 `EditFile` 值），已修复并回归。
+  17. **G6 运行期观测语义**（§5.3 注记）：microkernel 尺度下，AgentLoop 内 match 所选分支若与某条 `edge ... on Variant` 的变体一致，运行时向事件总线发射 `edge {from, to, on}` 事件；monolith 尺度下等价为直接调用轨迹。语义等价性由 codegen/运行时共同保证。
+  18. **R-1 运行入口约定**：`dhv run <entry.hsl>` 调用入口文件中名为 `main` 的 `fn main() -> ...`（入口文件内可见即可，无需 export）。
+  19. **附录 A（std 预导入库方法面）与附录 B（native 运行时 ABI）** 成文（见下）。
 | v1.4 | 2025-08 | **开源发布版**：38 后端注册表、标准库 10 模块、双向工程围栏协议、运行期修复。变更全部为**增量扩展 + 修正性修复**，不破坏 v1.3 语法：
 
-  1. **§5.2.1 后端语言注册表成文**：32 编程语言（4 tier）+ 6 静态格式 = 38 后端；能力分级 full/logic/contract/raw 与诚实边界（写入 manifest）。`dhv-ts targets` / `dhv targets` 打印注册表。原 P-4 仅允许 3 编程语言的规定废止。
-  2. **附录 C：std 标准库（10 模块）成文**：`import { f } from "std/<mod>";` 语法正式化 —— std/core、std/collections、std/text、std/math、std/io、std/json、std/time、std/random、std/env、std/iter（共约 60 函数 + 2 常量）。虚拟模块解析（不触文件系统）；std/io 走宿主路径监狱并以 `Result` 返回；std/random 为可复现 PRNG（mulberry32，默认种子 42，`seed(n)` 重置）。
-  3. **双向工程围栏协议正式化**：三标记协议 `@dhv:source-map: <module>:<line>, block: <name> [(live)]` / `@dhv:hsl-mirror` / `@dhv:end-source-map`。live 围栏 = [活体翻译区（内核，重编译覆盖）] + [HSL 源镜像（可编辑，`dhv sync` 回写依据）]；contract 围栏仅含镜像。回写按 block 名定位，回写后重新解析校验，失败回滚。
-  4. **运行期修复（? 的 From 转换接线）**：v1.3 中 `?` 的 `impl From<E1> for E2` 转换因类型解析器丢弃泛型实参而从未生效（规范 §5.9 声明的语义与实现不符）。v1.4 修复：类型路径解析保留末段泛型实参，`From` 特化注册表生效，`?` 传播真实执行转换（回归用例见 tests/hsl）。
-  5. **宿主运行时陷阱记录（工程注记）**：bun 转译器会静默丢弃**语句位置**的 `declare(...)` 调用（TypeScript ambient 关键字冲突）——曾导致检查器 S-7/S-8 规则从未真正执行。任何以 bun 为宿主的 HSL 工具链实现禁止在语句位置调用名为 `declare` 的函数。此类宿主陷阱是「编译器自举前必须跑真实测试套件」的直接论据。
-  6. **S 规则运行期修正**：S-7 使用标记沿作用域祖先链向上传播（子块中的使用对父块声明可见）；S-7 对宏实参下探（println!/format! 内的使用不再误报）；S-7 对 native 块按名词法捕获语义标记；S-8 豁免 `_` 通配重复绑定（Rust 语义）。
-  7. **CLI 扩面**：`check` / `run` / `emit` / `targets` / `sync` / `watch` 六命令（emit 支持 38 后端真实代码生成 + 交叉语法校验 python3/bun/bash -n + manifest.json；watch 为总纲 §6 File Watcher 的实现）。
+  20. **§5.2.1 后端语言注册表成文**：32 编程语言（4 tier）+ 6 静态格式 = 38 后端；能力分级 full/logic/contract/raw 与诚实边界（写入 manifest）。`dhv-ts targets` / `dhv targets` 打印注册表。原 P-4 仅允许 3 编程语言的规定废止。
+  21. **附录 C：std 标准库（10 模块）成文**：`import { f } from "std/<mod>";` 语法正式化 —— std/core、std/collections、std/text、std/math、std/io、std/json、std/time、std/random、std/env、std/iter（共约 60 函数 + 2 常量）。虚拟模块解析（不触文件系统）；std/io 走宿主路径监狱并以 `Result` 返回；std/random 为可复现 PRNG（mulberry32，默认种子 42，`seed(n)` 重置）。
+  22. **双向工程围栏协议正式化**：三标记协议 `@dhv:source-map: <module>:<line>, block: <name> [(live)]` / `@dhv:hsl-mirror` / `@dhv:end-source-map`。live 围栏 = [活体翻译区（内核，重编译覆盖）] + [HSL 源镜像（可编辑，`dhv sync` 回写依据）]；contract 围栏仅含镜像。回写按 block 名定位，回写后重新解析校验，失败回滚。
+  23. **运行期修复（? 的 From 转换接线）**：v1.3 中 `?` 的 `impl From<E1> for E2` 转换因类型解析器丢弃泛型实参而从未生效（规范 §5.9 声明的语义与实现不符）。v1.4 修复：类型路径解析保留末段泛型实参，`From` 特化注册表生效，`?` 传播真实执行转换（回归用例见 tests/hsl）。
+  24. **宿主运行时陷阱记录（工程注记）**：bun 转译器会静默丢弃**语句位置**的 `declare(...)` 调用（TypeScript ambient 关键字冲突）——曾导致检查器 S-7/S-8 规则从未真正执行。任何以 bun 为宿主的 HSL 工具链实现禁止在语句位置调用名为 `declare` 的函数。此类宿主陷阱是「编译器自举前必须跑真实测试套件」的直接论据。
+  25. **S 规则运行期修正**：S-7 使用标记沿作用域祖先链向上传播（子块中的使用对父块声明可见）；S-7 对宏实参下探（println!/format! 内的使用不再误报）；S-7 对 native 块按名词法捕获语义标记；S-8 豁免 `_` 通配重复绑定（Rust 语义）。
+  26. **CLI 扩面**：`check` / `run` / `emit` / `targets` / `sync` / `watch` 六命令（emit 支持 38 后端真实代码生成 + 交叉语法校验 python3/bun/bash -n + manifest.json；watch 为总纲 §6 File Watcher 的实现）。
 | v1.4.1 | 2025-08 | **语义修正轮**（测试驱动发现，4 项修正 + 1 项扩面）：
 
-  1. **S-6 通配语义修正（§5.1）**：`_` arm 在普通函数内视为穷尽覆盖（与 Rust 一致，v1.4 前的实现比规范更严）；**graph AgentLoop 内仍拒绝 `_` 兜底**（铁律不变——Agent 核心决策循环必须显式直面每个新变体）。
-  2. **构造器补全**：`String::new()` / `HashSet::new()` / `Vec::with_capacity()` / `String::with_capacity()` / `HashMap::with_capacity()` 运行期可用（与 `Vec::new` / `HashMap::new` 对齐）。
-  3. **std 方法面扩充（附录 A/C）**：Vec（clear/is_sorted/sort_desc）、HashMap（clear）、String（char_count）、Option（expect 生成端映射 + 预置助手 `_dhv_expect`/`_dhvExpect`）。活体翻译器方法映射表新增 12 项（pop/clear/sort/is_sorted/remove/char_count/split_whitespace/lines/repeat/expect/and_then），其中 position/find 因 Option 返回语义在生成端不映射（诚实回退 contract）。
-  4. **测试套件扩至 43 用例**（tests/hsl/run-all.ts）：新增 translator-tour 巡览 / 构造器回归 / S-6 正反边界 3 例 / 新方法映射生成代码语义级验证（python exec 实测断言）。
-  5. 教程（HSL-GUIDE.md）同步更新 S-6 与 String::new 相关章节/FAQ/已知限制清单。
+  27. **S-6 通配语义修正（§5.1）**：`_` arm 在普通函数内视为穷尽覆盖（与 Rust 一致，v1.4 前的实现比规范更严）；**graph AgentLoop 内仍拒绝 `_` 兜底**（铁律不变——Agent 核心决策循环必须显式直面每个新变体）。
+  28. **构造器补全**：`String::new()` / `HashSet::new()` / `Vec::with_capacity()` / `String::with_capacity()` / `HashMap::with_capacity()` 运行期可用（与 `Vec::new` / `HashMap::new` 对齐）。
+  29. **std 方法面扩充（附录 A/C）**：Vec（clear/is_sorted/sort_desc）、HashMap（clear）、String（char_count）、Option（expect 生成端映射 + 预置助手 `_dhv_expect`/`_dhvExpect`）。活体翻译器方法映射表新增 12 项（pop/clear/sort/is_sorted/remove/char_count/split_whitespace/lines/repeat/expect/and_then），其中 position/find 因 Option 返回语义在生成端不映射（诚实回退 contract）。
+  30. **测试套件扩至 43 用例**（tests/hsl/run-all.ts）：新增 translator-tour 巡览 / 构造器回归 / S-6 正反边界 3 例 / 新方法映射生成代码语义级验证（python exec 实测断言）。
+  31. 教程（HSL-GUIDE.md）同步更新 S-6 与 String::new 相关章节/FAQ/已知限制清单。
 | v1.4.2 | 2025-08 | **模式匹配扩面轮**（活体翻译器能力增强，6 项变更，无语法破坏）：
 
-  1. **if-let / while-let 模式扩展（§2.11.6 / §2.11.8）**：原活体翻译器仅支持 `Option::Some(x)` 单一模式，本轮扩展至：(a) 枚举 tuple 变体 `Enum::V(a, b)`、(b) 枚举 struct 变体 `Enum::V { x, y }`、(c) 无负载变体 `Enum::Unit`、(d) `Result::Ok(v)` / `Result::Err(e)`、(e) binding 与 `_` 通配（恒真条件 + 单纯绑定）。Rust 后端走原生 `if let` / `while let` 语法；python/ts/js 后端合成 `isinstance` / `.kind ===` 比较 + 临时变量绑定。
-  2. **Some(x) / Ok(x) / None / Err(e) 单段简写归一化**：用户可写 `if let Some(x) = ...` 或 `if let Option::Some(x) = ...`，二者编译期归一为同一 AST（Pattern 归一化 helper `normalizePattern`），下游 armInfo / rustPattern 无需重复特化。
-  3. **Scrutinee 表达式 hoist（避免副作用多次求值）**：if-let / while-let 中若 scrutinee 表达式含运算符或方法调用（如 `cur.pop()` / `results.get(i)`），活体翻译器先缓存到 `_scrut_N` / `_wl_N` 临时变量，再用于条件检查与字段绑定，避免 `next()` 等副作用表达式在 cond 检查与字段绑定中被多次求值。
-  4. **解析器修正（§2.11.2）：块表达式不能作为二元 LHS**：原解析器的所有二元层（parseOr/parseAnd/parseBitOr/parseBitXor/parseBitAnd/parseEquality/parseRelational/parseShift/parseAdditive/parseMultiplicative/parseCast/parseAssign）会在拿到块表达式（if/match/while/loop/for/whilelet/block/iflet/native）LHS 后继续消费运算符，导致 `while let Some(x) = next() { ... } -1` 被错误解析为 `binary(whilelet, '-', 1)`。本轮在所有二元层入口加 `if (exprIsWithBlock(lhs)) return lhs;` 守卫，与 Rust 语义一致（块表达式不能作二元运算的 LHS）。
-  5. **std 方法面：get(i) 在生成端映射为 subscript**（pre-existing，本轮通过 while-let 副作用测试覆盖）；position/find 仍诚实回退 contract（Option 语义在生成端无法廉价复现）。
-  6. **测试套件扩至 49 用例**（tests/hsl/run-all.ts）：新增 pattern-tour run / pattern-tour check+emit / if-let 枚举变体语义级验证（python exec）/ while-let 副作用 scrutinee 验证 / 单段简写归一化等价验证 / 解析器块-尾表达式分离回归（共 6 例）。所有生成代码均经 python3 真实 exec 实测断言。
+  32. **if-let / while-let 模式扩展（§2.11.6 / §2.11.8）**：原活体翻译器仅支持 `Option::Some(x)` 单一模式，本轮扩展至：(a) 枚举 tuple 变体 `Enum::V(a, b)`、(b) 枚举 struct 变体 `Enum::V { x, y }`、(c) 无负载变体 `Enum::Unit`、(d) `Result::Ok(v)` / `Result::Err(e)`、(e) binding 与 `_` 通配（恒真条件 + 单纯绑定）。Rust 后端走原生 `if let` / `while let` 语法；python/ts/js 后端合成 `isinstance` / `.kind ===` 比较 + 临时变量绑定。
+  33. **Some(x) / Ok(x) / None / Err(e) 单段简写归一化**：用户可写 `if let Some(x) = ...` 或 `if let Option::Some(x) = ...`，二者编译期归一为同一 AST（Pattern 归一化 helper `normalizePattern`），下游 armInfo / rustPattern 无需重复特化。
+  34. **Scrutinee 表达式 hoist（避免副作用多次求值）**：if-let / while-let 中若 scrutinee 表达式含运算符或方法调用（如 `cur.pop()` / `results.get(i)`），活体翻译器先缓存到 `_scrut_N` / `_wl_N` 临时变量，再用于条件检查与字段绑定，避免 `next()` 等副作用表达式在 cond 检查与字段绑定中被多次求值。
+  35. **解析器修正（§2.11.2）：块表达式不能作为二元 LHS**：原解析器的所有二元层（parseOr/parseAnd/parseBitOr/parseBitXor/parseBitAnd/parseEquality/parseRelational/parseShift/parseAdditive/parseMultiplicative/parseCast/parseAssign）会在拿到块表达式（if/match/while/loop/for/whilelet/block/iflet/native）LHS 后继续消费运算符，导致 `while let Some(x) = next() { ... } -1` 被错误解析为 `binary(whilelet, '-', 1)`。本轮在所有二元层入口加 `if (exprIsWithBlock(lhs)) return lhs;` 守卫，与 Rust 语义一致（块表达式不能作二元运算的 LHS）。
+  36. **std 方法面：get(i) 在生成端映射为 subscript**（pre-existing，本轮通过 while-let 副作用测试覆盖）；position/find 仍诚实回退 contract（Option 语义在生成端无法廉价复现）。
+  37. **测试套件扩至 49 用例**（tests/hsl/run-all.ts）：新增 pattern-tour run / pattern-tour check+emit / if-let 枚举变体语义级验证（python exec）/ while-let 副作用 scrutinee 验证 / 单段简写归一化等价验证 / 解析器块-尾表达式分离回归（共 6 例）。所有生成代码均经 python3 真实 exec 实测断言。
 | v1.4.3 | 2025-08 | **值语义完备 + 类型感知映射轮**（活体翻译器 3 处 bug 修复 + 扩面，无语法破坏）：
 
-  1. **if-let 尾位置值语义（§2.11.6）**：`if let PAT = EXPR { A } else { B }` 在函数尾位置现为值语义（分支产出 `return`，与 match/if 对齐）；无 else 的 if-let 在值语境诚实回退 contract（Rust 语义：无 else 的 if let 表达式类型为 `()`）。同时修复：值语义块（match 臂 / if 分支）尾部的嵌套 if/match 此前被降级为语句导致**静默丢失 return**（生成代码返回 None 而非分支值——比回退更危险的错误类）。
-  2. **else if let / else if 链**：`if let ... {} else if let ... {} else {}` 现可活体翻译（python `elif` 改写 / brace 语言 `} else if` 改写 / Rust 原生）；此前 else 分支为 if/iflet 表达式时直接回退 contract。
-  3. **Vec::get / HashMap::get 生成端 Option 语义（闭合 v1.4.2 #5）**：python 映射为 `_dhv_get(c, k)` 助手（try/except 越界/缺键 → None）；ts/js 按静态类型感知分发（Vec → `v[i] ?? null`，HashMap → `m.get(k) ?? null`，未知 → `instanceof Map` 多态）；rust 用原生 `.get()`。生成端与解释器语义对齐：`v.get(0)` 越界返回 None 而非 panic。
-  4. **类型感知同名方法分发**：翻译器类型环境扩展容器/包装类 kind（vec/map/option/result），`map` 按接收者分发为 Vec::map（列表推导）或 Option::map（None 短路）——此前 Option::map 会**静默生成 Vec 风格代码**（对 Some([1,2]) 迭代负载——错误类：静默语义偏移）。
-  5. **方法映射表 +20 项**（46→66）：数值 pow/sqrt/floor/ceil/round/clamp（python round 用 `int((x+0.5)//1)` 避免 banker's rounding 偏差）；Vec any/all（python 生成器表达式）/fold（参数序适配：HSL `fold(init, f)` → python `reduce(f, v, init)`）/for_each（ts/js/rust）/extend/iter/collect/cloned（rust 链拼块）；String as_str/trim_start/trim_end/char_at（python 切片 `[i:i+1]` 天然 OOB→'' 对齐 interp）/is_alphabetic/is_numeric；Option or/unwrap_or_else；Vec sort_by（key 语义：python `sort(key=f)` / rust `sort_by_key`——interp 实现即按 f(x) 数值装饰排序）/sort_desc。first/last 的 ts 映射升级为 `(v.length > 0 ? v[0] : null)`（Option 精确）。
-  6. **contract 后端声明质量（java/kotlin/swift）**：kotlin/swift/scala 函数参数改为类型后置冒号语法（`fun f(x: T)` / `func f(x: T)`，此前误用 C 风格 `f(T x)` 生成非法 Kotlin/Swift）；Java 全部顶层项包进 `public class <Module> {}`（顶层函数/常量在 Java 非法）。
-  7. **macro_rules! 定义名尾 `!` 容错（§2.13）**：`macro_rules! name! { ... }` 与 `macro_rules! name { ... }` 等价（Rust 习惯迁移）；parser 与 token 级展开器（macro.ts）同步容错。
-  8. **测试套件扩至 57 用例**：新增 if-let 尾值语义（含 OOB → None）/ match 臂嵌套 if 值语义回归（防静默丢失 return）/ else-if-let 链 / 新方法映射 6 函数语义级验证（python exec 12 断言）/ Option::map 类型感知分发 / java-kotlin-swift 声明质量断言 / ts get 类型感知 / macro 尾 ! 双形态展开（共 8 例）。
-
+  38. **if-let 尾位置值语义（§2.11.6）**：`if let PAT = EXPR { A } else { B }` 在函数尾位置现为值语义（分支产出 `return`，与 match/if 对齐）；无 else 的 if-let 在值语境诚实回退 contract（Rust 语义：无 else 的 if let 表达式类型为 `()`）。同时修复：值语义块（match 臂 / if 分支）尾部的嵌套 if/match 此前被降级为语句导致**静默丢失 return**（生成代码返回 None 而非分支值——比回退更危险的错误类）。
+  39. **else if let / else if 链**：`if let ... {} else if let ... {} else {}` 现可活体翻译（python `elif` 改写 / brace 语言 `} else if` 改写 / Rust 原生）；此前 else 分支为 if/iflet 表达式时直接回退 contract。
+  40. **Vec::get / HashMap::get 生成端 Option 语义（闭合 v1.4.2 #5）**：python 映射为 `_dhv_get(c, k)` 助手（try/except 越界/缺键 → None）；ts/js 按静态类型感知分发（Vec → `v[i] ?? null`，HashMap → `m.get(k) ?? null`，未知 → `instanceof Map` 多态）；rust 用原生 `.get()`。生成端与解释器语义对齐：`v.get(0)` 越界返回 None 而非 panic。
+  41. **类型感知同名方法分发**：翻译器类型环境扩展容器/包装类 kind（vec/map/option/result），`map` 按接收者分发为 Vec::map（列表推导）或 Option::map（None 短路）——此前 Option::map 会**静默生成 Vec 风格代码**（对 Some([1,2]) 迭代负载——错误类：静默语义偏移）。
+  42. **方法映射表 +20 项**（46→66）：数值 pow/sqrt/floor/ceil/round/clamp（python round 用 `int((x+0.5)//1)` 避免 banker's rounding 偏差）；Vec any/all（python 生成器表达式）/fold（参数序适配：HSL `fold(init, f)` → python `reduce(f, v, init)`）/for_each（ts/js/rust）/extend/iter/collect/cloned（rust 链拼块）；String as_str/trim_start/trim_end/char_at（python 切片 `[i:i+1]` 天然 OOB→'' 对齐 interp）/is_alphabetic/is_numeric；Option or/unwrap_or_else；Vec sort_by（key 语义：python `sort(key=f)` / rust `sort_by_key`——interp 实现即按 f(x) 数值装饰排序）/sort_desc。first/last 的 ts 映射升级为 `(v.length > 0 ? v[0] : null)`（Option 精确）。
+  43. **contract 后端声明质量（java/kotlin/swift）**：kotlin/swift/scala 函数参数改为类型后置冒号语法（`fun f(x: T)` / `func f(x: T)`，此前误用 C 风格 `f(T x)` 生成非法 Kotlin/Swift）；Java 全部顶层项包进 `public class <Module> {}`（顶层函数/常量在 Java 非法）。
+  44. **macro_rules! 定义名尾 `!` 容错（§2.13）**：`macro_rules! name! { ... }` 与 `macro_rules! name { ... }` 等价（Rust 习惯迁移）；parser 与 token 级展开器（macro.ts）同步容错。
+  45. **测试套件扩至 57 用例**：新增 if-let 尾值语义（含 OOB → None）/ match 臂嵌套 if 值语义回归（防静默丢失 return）/ else-if-let 链 / 新方法映射 6 函数语义级验证（python exec 12 断言）/ Option::map 类型感知分发 / java-kotlin-swift 声明质量断言 / ts get 类型感知 / macro 尾 ! 双形态展开（共 8 例）。
 
 | v1.4.4 | 2025-08 | **跨文件类型依赖 + 单次求值轮**（物理层依赖解析 + 双 bug 修复 + 扩面，无语法破坏）：
 
@@ -1325,44 +1325,44 @@ project {
   8. **测试套件扩至 66 用例**：新增 v1.4.4 方法映射语义级验证（python exec 12 断言）/ 元组下标修复（py/ts/rs 三语言）/ 跨文件类型依赖接线断言（py from-import + ts import + rs use + cpp 内联）/ X-1 告警回归 / cpp g++ 编译级验证 ×2 / ts Map::remove Option 语义（bun exec）/ 副作用单次求值（drain 双重求值探针）/ dhv Rust 源码一致性守护（共 9 例）。
 | v1.4.5 | 2025-08 | **cpp/go 模式活体化 + Java 结构合法化 + dhv 语法补全轮**（4 个高危 bug 修复，无语法破坏）：
 
-  1. **修复：dhv Rust `hsl.pest` 引用未定义规则（编译失败级）**：`expression = { expression_with_block | assignment_expression }` 引用的 `expression_with_block` 此前**从未定义** —— pest_derive 无法编译（源码全树扫描确认仅此一处）。现补全定义：`expression_with_block = { block_primary ~ postfix_op* }`，block_primary 覆盖全部 10 类含块表达式（block/async/native/if/iflet/match/loop/while/whilelet/for）。**语义同时达成 v1.4.2 #4 对齐**：PEG 有序选择使块表达式块尾自终止 —— `while let Some(x) = e { } - 1` 的 `- 1` 不再被吞进二元链（与 dhv-ts 二元层 `exprIsWithBlock` 守卫同源）；后缀链（.field/.method()/?/.await/[i]）仍允许跟块后。parser.rs Pair 树契约同步（block_primary + apply_postfix 循环）。已知分歧（记录）：带括号块-LHS 二元 `(if c {1} else {2}) + 3` —— dhv-ts 拒绝（守卫不区分括号），pest 接受（实现比规格多，符合"只能多不能少"）。
-  2. **if-let / while-let 活体翻译扩展至 cpp/go**（v1.4.2 #1 的 5 语言 → 7 语言）：cpp 走 `std::holds_alternative<V>(s)` + `auto& _v = std::get<V>(s)`（与 matchDispatch 同构）；go 走类型断言 init-statement `if _ifv_N, _ok_M := s.(V); _ok_M {`（无绑定时 blank 标识符防 go unused 编译错误）。while-let：cpp `while (true) { if (!(cond)) break; … }` / go `for { … }`——scrutinee 需 hoist 时在循环体内每迭代求值一次（Rust 语义同源）。模式覆盖：用户 enum tuple/struct/无负载变体 + Option::Some/None + binding + 通配；**Result::Ok/Err 对 cpp/go 诚实回退 contract**（类型映射无变体通道：cpp Result→%T 裸值 / go→(T, error) 多返回值——宁缺毋滥纪律）。
-  3. **修复 4 个生成端非法代码 bug**（if-let 活体化暴露的预存缺陷，此前被 contract 回退掩盖）：① cpp/go Option 条件 `v != null`（cpp 无 null / go 用 nil）→ `has_value()` / `!= nil`；② cpp/go Option 绑定 `const x = v`（双非法）→ `auto x = *v;` / `x := *v`（解引用）；③ go 变体字段大小写错位（binds 生成 `s.f0` 但 decls 声明 `F0` → 编译失败）→ armInfo go 分支 capitalize；④ 裸 `None` 值所有语言输出字面 `None`（cpp/go/ts/js 全非法）→ py None / ts-js null / rust None / cpp std::nullopt / go nil。
-  4. **Some 构造映射（cpp/go）**：cpp 模板助手 `template<typename T> std::optional<T> _dhvSome(const T&)`（类型推导 + include guard 兜底单 TU 拼接）；go 泛型助手 `func _dhvSome[T any](v T) *T`（go 1.18+）。附带修复：cpp `String::to_string()` 字符串接收者此前生成 `std::to_string("x")`（非法——只接受数值）→ `std::string(recv)`。
-  5. **Java contract 生成物结构合法化**（重构）：旧版全项嵌进 `public class <模块名>` 含两个非法点 —— ① public 类名必须匹配文件名（`ToolResult.java` 内 `public class Model` = javac 报错）；② 同模块多文件共享 wrapper 名（同包重名冲突）。新结构：类型项（record/sealed interface/interface）**顶层声明**（同包裸名互见 → 跨文件引用无需限定名）；仅 fn/const/impl 需宿主 `class Dhv<文件stem>`（每文件唯一 + 前缀防碰撞 + package-private 免文件名约束）。Java 同步加入 X-1 告警（被引用未投射类型）。
-  6. **M3 静态化（check 阶段 import 校验）**：`import { X } from "..."` 中 X 未被源模块 export 此前只在 run/emit 期报错（check 全绿的盲区——nova 项目实录：8 个定义缺 export 导致 run/emit 双失败）。现 checkProgram 新增静态 M3：import 名未被源模块 export 即报 `error[M3]`（标准库虚拟模块豁免）。
-  7. **cpp 后端编译级验证扩面**：pattern-tour describe/classify/count_down（新活体能力）g++ 编译 + 链接运行语义与解释器对齐（`describe(Circle 3)="circle r=3"` / `classify(Point)="point (1,2)"` / `count_down(4)=10` / `count_down(None)=0`）；Some/None 构造语义级（make(5)→Some(10) / use_opt(Some(42))=43 / use_opt(None)=-1）。
-  8. **测试套件扩至 74 用例**：新增 cpp Some/None g++ 编译+链接+运行 / cpp-go if-let 变体链+while-let 循环结构断言+python exec / cpp Option match has_value / cpp to_string 字符串接收者 / go 变体字段大小写 / Java 顶层类型+Dhv 宿主结构 / M3 静态检查正反 / nova emit 回归（共 8 例）；pattern-tour 扩容 count_down 函数 + classify→go + count_down→5 语言（24→30 文件）。
+  9. **修复：dhv Rust `hsl.pest` 引用未定义规则（编译失败级）**：`expression = { expression_with_block | assignment_expression }` 引用的 `expression_with_block` 此前**从未定义** —— pest_derive 无法编译（源码全树扫描确认仅此一处）。现补全定义：`expression_with_block = { block_primary ~ postfix_op* }`，block_primary 覆盖全部 10 类含块表达式（block/async/native/if/iflet/match/loop/while/whilelet/for）。**语义同时达成 v1.4.2 #4 对齐**：PEG 有序选择使块表达式块尾自终止 —— `while let Some(x) = e { } - 1` 的 `- 1` 不再被吞进二元链（与 dhv-ts 二元层 `exprIsWithBlock` 守卫同源）；后缀链（.field/.method()/?/.await/[i]）仍允许跟块后。parser.rs Pair 树契约同步（block_primary + apply_postfix 循环）。已知分歧（记录）：带括号块-LHS 二元 `(if c {1} else {2}) + 3` —— dhv-ts 拒绝（守卫不区分括号），pest 接受（实现比规格多，符合"只能多不能少"）。
+  10. **if-let / while-let 活体翻译扩展至 cpp/go**（v1.4.2 #1 的 5 语言 → 7 语言）：cpp 走 `std::holds_alternative<V>(s)` + `auto& _v = std::get<V>(s)`（与 matchDispatch 同构）；go 走类型断言 init-statement `if _ifv_N, _ok_M := s.(V); _ok_M {`（无绑定时 blank 标识符防 go unused 编译错误）。while-let：cpp `while (true) { if (!(cond)) break; … }` / go `for { … }`——scrutinee 需 hoist 时在循环体内每迭代求值一次（Rust 语义同源）。模式覆盖：用户 enum tuple/struct/无负载变体 + Option::Some/None + binding + 通配；**Result::Ok/Err 对 cpp/go 诚实回退 contract**（类型映射无变体通道：cpp Result→%T 裸值 / go→(T, error) 多返回值——宁缺毋滥纪律）。
+  11. **修复 4 个生成端非法代码 bug**（if-let 活体化暴露的预存缺陷，此前被 contract 回退掩盖）：① cpp/go Option 条件 `v != null`（cpp 无 null / go 用 nil）→ `has_value()` / `!= nil`；② cpp/go Option 绑定 `const x = v`（双非法）→ `auto x = *v;` / `x := *v`（解引用）；③ go 变体字段大小写错位（binds 生成 `s.f0` 但 decls 声明 `F0` → 编译失败）→ armInfo go 分支 capitalize；④ 裸 `None` 值所有语言输出字面 `None`（cpp/go/ts/js 全非法）→ py None / ts-js null / rust None / cpp std::nullopt / go nil。
+  12. **Some 构造映射（cpp/go）**：cpp 模板助手 `template<typename T> std::optional<T> _dhvSome(const T&)`（类型推导 + include guard 兜底单 TU 拼接）；go 泛型助手 `func _dhvSome[T any](v T) *T`（go 1.18+）。附带修复：cpp `String::to_string()` 字符串接收者此前生成 `std::to_string("x")`（非法——只接受数值）→ `std::string(recv)`。
+  13. **Java contract 生成物结构合法化**（重构）：旧版全项嵌进 `public class <模块名>` 含两个非法点 —— ① public 类名必须匹配文件名（`ToolResult.java` 内 `public class Model` = javac 报错）；② 同模块多文件共享 wrapper 名（同包重名冲突）。新结构：类型项（record/sealed interface/interface）**顶层声明**（同包裸名互见 → 跨文件引用无需限定名）；仅 fn/const/impl 需宿主 `class Dhv<文件stem>`（每文件唯一 + 前缀防碰撞 + package-private 免文件名约束）。Java 同步加入 X-1 告警（被引用未投射类型）。
+  14. **M3 静态化（check 阶段 import 校验）**：`import { X } from "..."` 中 X 未被源模块 export 此前只在 run/emit 期报错（check 全绿的盲区——nova 项目实录：8 个定义缺 export 导致 run/emit 双失败）。现 checkProgram 新增静态 M3：import 名未被源模块 export 即报 `error[M3]`（标准库虚拟模块豁免）。
+  15. **cpp 后端编译级验证扩面**：pattern-tour describe/classify/count_down（新活体能力）g++ 编译 + 链接运行语义与解释器对齐（`describe(Circle 3)="circle r=3"` / `classify(Point)="point (1,2)"` / `count_down(4)=10` / `count_down(None)=0`）；Some/None 构造语义级（make(5)→Some(10) / use_opt(Some(42))=43 / use_opt(None)=-1）。
+  16. **测试套件扩至 74 用例**：新增 cpp Some/None g++ 编译+链接+运行 / cpp-go if-let 变体链+while-let 循环结构断言+python exec / cpp Option match has_value / cpp to_string 字符串接收者 / go 变体字段大小写 / Java 顶层类型+Dhv 宿主结构 / M3 静态检查正反 / nova emit 回归（共 8 例）；pattern-tour 扩容 count_down 函数 + classify→go + count_down→5 语言（24→30 文件）。
 | v1.4.6 | 2025-08 | **cpp/go Vec 方法扩面 + matchDispatch 副作用 hoist + C# 宿主类合法化轮**（2 个真实 bug 修复 + 5 项扩面，无语法破坏）：
 
-  1. **修复：matchDispatch 副作用 scrutinee 未 hoist（match v.pop() 多次求值）**：match 分发链（python/cpp if-elif 路径）每臂 cond 与 binds 都引用 scrut；`match v.pop() { Some(x) => ..., None => ... }` 此前生成 `_dhvPop(v).has_value() { auto x = *_dhvPop(v); ... }`（pop 调用 **2 次**——第二次得 None 或不同值，破坏副作用语义）。修复：matchDispatch 入口对 python/cpp 路径 hoist 非标识符 scrut 到 `_m_N`（与 while-let hoistScrut 同源，Task 17 引入；match 路径本轮补齐）。rust/ts/js/go 路径仅在 match/switch 头求值一次（原生语义保证），无需 hoist。
-  2. **修复：validate balanceCheck 误判 `(*ptr)` 解引用为注释**：balanceCheck 之前对所有语言把 `(*` 视作块注释起始（OCaml/FSharp 方言）—— go/cpp 生成代码的 `(*v)[n]`（解引用 + 下标）被误报 "(* ... *) 注释未闭合"。修复：仅 ocaml/fsharp/pascal 方言识别 `(*` 为注释；go/cpp/ts/js/python 等的 `(*ptr)` 正确视为解引用表达式。pop/first/last 等 cpp/go 助手函数（含 `(*v)[n]`）此前会被误判语法失败，本轮闭合。
-  3. **Vec::pop / Vec::first / Vec::last / clone 活体映射扩至 cpp/go**（v1.4.5 #2 的 5 方法 → 4 方法 × 7 语言）：cpp 模板助手 `_dhvPop<T>(std::vector<T>&) → std::optional<T>` / `_dhvFirst/_dhvLast`（include guard 兜底单 TU 拼接）；go 泛型助手 `_dhvPop[T any](*[]T) → *T` / `_dhvFirst/_dhvLast`（指针传递副作用通道，go 1.18+）。clone 为 cpp 拷贝构造 / go slice header 拷贝（共享 backing array，与 interp 浅拷贝语义对齐）。`while let Some(x) = v.pop() { ... }` drain 场景（Task 19 移交建议 #2）从 contract 回退升级为活体翻译。
-  4. **Option 方法族扩至 cpp/go**：unwrap_or（cpp `std::optional::value_or` / go `(recv != nil ? *recv : d)`）/ unwrap（cpp `*recv` / go `*recv`）/ is_some（cpp `recv.has_value()` / go `recv != nil`）/ is_none（cpp `!recv.has_value()` / go `recv == nil`）。链式 `v.pop().unwrap_or(d)` 在 cpp/go 现可活体翻译（此前因 unwrap_or 缺失而回退 contract）。
-  5. **C# contract 生成物结构合法化**（v1.4.5 #5 Java 的同构修复）：旧版 C# 把 fn/const 投射为顶层 `public static T F(...)` / `internal const T K = ...` —— C# 顶层函数/常量非法（必须属于 class）。新结构：类型项（struct/enum/trait/typealias，`internal record`/`abstract record`/`interface`/`using`）**顶层声明**（同命名空间裸名互见，跨文件引用无需限定名）；仅 fn/const 包装进 `internal static class Dhv<文件stem>`（与 Java `class Dhv<Stem>` 同构；static class：所有成员必须 static，与 fn/const 投射形态一致；防实例化；每文件唯一防重名冲突）。
-  6. **跨文件类型告警 X-1 扩展至 C#**：Java v1.4.5 #5 的 warnJavaTypeRefs 重构为 warnTopLevelTypeRefs，覆盖 java/csharp。被引用未投射到 C# 的类型诚实报 X-1（与 Java 同纪律）。
-  7. **pattern-tour drain → cpp/go 扩面**：v1.4.5 新增的 drain 函数（Vec::pop while-let 累加）此前未投至 cpp/go（因 pop 缺映射）；本轮扩面后 pattern-tour 30 → 32 文件。
-  8. **测试套件扩至 82 用例**：新增 cpp Vec::pop g++ 编译+链接+运行（drain=15/0/7）/ cpp-go first/last/clone + 结构断言 + g++ 编译级 / matchDispatch 副作用 hoist（match v.pop() 单次求值，cpp+python exec）/ cpp pop 副作用对接收者可见（pop+peek=302/-100）/ balanceCheck (*ptr) 解引用不误判（go/cpp/ocaml 三方言）/ C# 宿主类合法化（internal static class Dhv<Stem>）/ Kotlin-Swift contract 结构断言（sealed class/enum case）/ 宏 token 树嵌套 delim 类型收集（vec![Tool{...}] 跨文件接线 + 零 X-1）（共 8 例）。
-  9. **dhv Rust codegen 一致性 review**（Task 19 移交⑥）：dhv/src/codegen/{mod.rs,contract.rs,static_res.rs,python.rs,rust_backend.rs,typescript.rs} 与 langs.rs 38 后端注册表逐项核对一致 —— mod.rs 注册 6 命名后端（rust/python/typescript/yaml/markdown/json）+ 循环 LANGS 注册其余 32 为 ContractBackend（共 38）；ContractBackend emit_item 处理 struct/enum/trait/fn/graph 签名契约（与 dhv-ts decls.ts 同构）；static_res 三个命名后端（yaml/markdown/json）覆盖静态资源，toml/ini/xml 经默认 emit_static_resource 实现（原文 + 编译期插值）。
+  17. **修复：matchDispatch 副作用 scrutinee 未 hoist（match v.pop() 多次求值）**：match 分发链（python/cpp if-elif 路径）每臂 cond 与 binds 都引用 scrut；`match v.pop() { Some(x) => ..., None => ... }` 此前生成 `_dhvPop(v).has_value() { auto x = *_dhvPop(v); ... }`（pop 调用 **2 次**——第二次得 None 或不同值，破坏副作用语义）。修复：matchDispatch 入口对 python/cpp 路径 hoist 非标识符 scrut 到 `_m_N`（与 while-let hoistScrut 同源，Task 17 引入；match 路径本轮补齐）。rust/ts/js/go 路径仅在 match/switch 头求值一次（原生语义保证），无需 hoist。
+  18. **修复：validate balanceCheck 误判 `(*ptr)` 解引用为注释**：balanceCheck 之前对所有语言把 `(*` 视作块注释起始（OCaml/FSharp 方言）—— go/cpp 生成代码的 `(*v)[n]`（解引用 + 下标）被误报 "(*...*) 注释未闭合"。修复：仅 ocaml/fsharp/pascal 方言识别 `(*` 为注释；go/cpp/ts/js/python 等的 `(*ptr)` 正确视为解引用表达式。pop/first/last 等 cpp/go 助手函数（含 `(*v)[n]`）此前会被误判语法失败，本轮闭合。
+  19. **Vec::pop / Vec::first / Vec::last / clone 活体映射扩至 cpp/go**（v1.4.5 #2 的 5 方法 → 4 方法 × 7 语言）：cpp 模板助手 `_dhvPop<T>(std::vector<T>&) → std::optional<T>` / `_dhvFirst/_dhvLast`（include guard 兜底单 TU 拼接）；go 泛型助手 `_dhvPop[T any](*[]T) → *T` / `_dhvFirst/_dhvLast`（指针传递副作用通道，go 1.18+）。clone 为 cpp 拷贝构造 / go slice header 拷贝（共享 backing array，与 interp 浅拷贝语义对齐）。`while let Some(x) = v.pop() { ... }` drain 场景（Task 19 移交建议 #2）从 contract 回退升级为活体翻译。
+  20. **Option 方法族扩至 cpp/go**：unwrap_or（cpp `std::optional::value_or` / go `(recv != nil ? *recv : d)`）/ unwrap（cpp `*recv` / go `*recv`）/ is_some（cpp `recv.has_value()` / go `recv != nil`）/ is_none（cpp `!recv.has_value()` / go `recv == nil`）。链式 `v.pop().unwrap_or(d)` 在 cpp/go 现可活体翻译（此前因 unwrap_or 缺失而回退 contract）。
+  21. **C# contract 生成物结构合法化**（v1.4.5 #5 Java 的同构修复）：旧版 C# 把 fn/const 投射为顶层 `public static T F(...)` / `internal const T K = ...` —— C# 顶层函数/常量非法（必须属于 class）。新结构：类型项（struct/enum/trait/typealias，`internal record`/`abstract record`/`interface`/`using`）**顶层声明**（同命名空间裸名互见，跨文件引用无需限定名）；仅 fn/const 包装进 `internal static class Dhv<文件stem>`（与 Java `class Dhv<Stem>` 同构；static class：所有成员必须 static，与 fn/const 投射形态一致；防实例化；每文件唯一防重名冲突）。
+  22. **跨文件类型告警 X-1 扩展至 C#**：Java v1.4.5 #5 的 warnJavaTypeRefs 重构为 warnTopLevelTypeRefs，覆盖 java/csharp。被引用未投射到 C# 的类型诚实报 X-1（与 Java 同纪律）。
+  23. **pattern-tour drain → cpp/go 扩面**：v1.4.5 新增的 drain 函数（Vec::pop while-let 累加）此前未投至 cpp/go（因 pop 缺映射）；本轮扩面后 pattern-tour 30 → 32 文件。
+  24. **测试套件扩至 82 用例**：新增 cpp Vec::pop g++ 编译+链接+运行（drain=15/0/7）/ cpp-go first/last/clone + 结构断言 + g++ 编译级 / matchDispatch 副作用 hoist（match v.pop() 单次求值，cpp+python exec）/ cpp pop 副作用对接收者可见（pop+peek=302/-100）/ balanceCheck (*ptr) 解引用不误判（go/cpp/ocaml 三方言）/ C# 宿主类合法化（internal static class Dhv<Stem>）/ Kotlin-Swift contract 结构断言（sealed class/enum case）/ 宏 token 树嵌套 delim 类型收集（vec![Tool{...}] 跨文件接线 + 零 X-1）（共 8 例）。
+  25. **dhv Rust codegen 一致性 review**（Task 19 移交⑥）：dhv/src/codegen/{mod.rs,contract.rs,static_res.rs,python.rs,rust_backend.rs,typescript.rs} 与 langs.rs 38 后端注册表逐项核对一致 —— mod.rs 注册 6 命名后端（rust/python/typescript/yaml/markdown/json）+ 循环 LANGS 注册其余 32 为 ContractBackend（共 38）；ContractBackend emit_item 处理 struct/enum/trait/fn/graph 签名契约（与 dhv-ts decls.ts 同构）；static_res 三个命名后端（yaml/markdown/json）覆盖静态资源，toml/ini/xml 经默认 emit_static_resource 实现（原文 + 编译期插值）。
 | v1.4.7 | 2025-08 | **String::contains 类型感知修复 + cpp/go Vec/HashMap/String 全表面 + let 块初始化轮**（1 个编译错误级 bug 修复 + 1 个全语言能力缺口闭合 + 4 项扩面，无语法破坏）：
 
-  1. **修复：String::contains 在 cpp/go 生成编译错误代码（类型感知分发缺口）**：`s.contains("x")` 此前 cpp 走 Vec 表生成 `std::find(s.begin(), s.end(), "x")`（char 与 const char* 比较 = g++ 编译错误，已实测复现）、go 生成 `slices.Contains(s, "x")`（string 非切片 = 编译错误）—— 均通过启发式平衡校验但真机编译必炸。修复：contains 增加类型感知分发（kind === 'str' 时 cpp `(s.find(x) != std::string::npos)` / go `strings.Contains(s, x)`；Vec 路径保持不变）。与 v1.4.5 #3 to_string 字符串接收者同源的「同名方法跨类型错配」类缺陷。
-  2. **修复：let 块初始化（let x = if/match/if-let）全语言能力缺口**：`let base = if b { 100 } else { 0 };` 在 interp 一直可用，但生成端全部 7 语言回退 contract（expr() 遇块表达式直接 throw）。修复：新增「声明 + 分支尾赋值」模式 —— python 免声明（分支内首次赋值）；ts/js `let x;`；rust `let x;`（延迟初始化合法）；cpp/go 需显式类型（注解在场照实投射，否则按分支尾 kind 推导基元类型 int64_t/double/std::string/bool —— 宽松策略取首个可推导分支钉住类型，iflet 的 then 分支常引用模式绑定 kind unknown 但 else 字面量可推导）。值语义分支必须齐全（无 else 的 if/if-let 类型为 ()，诚实 throw 回退）。asValue 机制从 boolean 扩展为 `boolean | string`（true → return；string → 分支尾赋值；false → 表达式语句），ifChain/ifLet/matchDispatch/armBlock/blockIntoValue 全链路贯通。
-  3. **Vec::insert / Vec::remove 活体映射扩至 cpp/go**（v1.4.6 Task 21 移交①）：cpp `_dhvInsert`（越界 clean throw，Rust 同语义）/ `_dhvRemoveAt`（返回被删元素 —— std::vector::erase 返回 iterator 非元素）；go `_dhvInsert(&v, i, x)`（三语句 append+copy+赋值不可内联）/ `_dhvRemoveAt(&v, i)`（append 切片拼接；越界 panic 与 Rust 同语义）。
-  4. **HashMap 全表面活体映射扩至 cpp/go**（Task 21 移交②）：insert（cpp `m[k] = v`）/ contains_key（cpp `m.find(k) != m.end()`，map/unordered_map 通用）/ keys/values（cpp 模板 `_dhvKeys/_dhvValues`（M::key_type/mapped_type 推导）；go 泛型 `_dhvKeys/_dhvValues`）/ remove（Option 旧值：cpp `_dhvMapRemove` 模板助手；go 从匿名函数 `func() any` **升级**为 `_dhvMapRemove` 泛型助手 —— 旧版返回 any，链式 `.unwrap_or(d)` 解引用 any 是编译错误；新返回 *V 与 Option 指针表示一致）。
-  5. **Vec::get / HashMap::get Option 语义扩至 cpp/go（关闭 v1.4.3 遗留「下标近似」）**：kind 感知分发 —— vec → `_dhvVecGet`（越界 nullopt/nil）；map → `_dhvMapGet`（缺键 nullopt/nil）；unknown kind → 维持下标近似（静态类型无运行时分发通道，围栏纪律保障）。此前 cpp 越界 UB / go 缺键零值，与 interp None 语义漂移。
-  6. **String 方法族活体映射扩至 cpp（Task 21 移交⑥）**：trim/_dhvTrim（C++ 标准库无 trim）/ to_lowercase/to_uppercase/_dhvToLower/_dhvToUpper（std::transform）/ starts_with/ends_with（C++20 原生）/ replace/_dhvReplaceAll（std::string::replace 是下标式非查找式）/ split/_dhvSplit（py 语义：含空串分隔）/ split_whitespace/_dhvSplitWS / lines/_dhvSplit(s, "\n")（py 语义含尾空串）/ char_count/_dhvCharCount（UTF-8 前导字节计数 —— std::string::size 是字节数非码点数）/ repeat/_dhvRepeat / join/_dhvJoin（if constexpr 分发 string/数值元素）。
-  7. **测试套件扩至 88 用例**（+6）：String::contains 类型感知（g++ 编译+运行 1 0 1 0）/ cpp Vec::insert+remove+HashMap 全表面（g++ 编译+链接+运行 ir=10/mo=107 与 interp 对齐）/ cpp-go get Option 语义（OOB/缺键 → 默认值 6 -1 -1 1 -7）/ let 块初始化（py/rs/ts/cpp 全活体 + python exec 语义级）/ cpp String 方法族（12 方法 g++ 编译+运行 hello hsl|3|3|3|9|3|a-b-c 与 interp 逐字对齐）/ go HashMap+Vec 助手族结构断言（含「不应再有 func() any」回归断言）。
-  8. **translator-tour 扩容**：新增 vec_surgery（insert/remove/get 链）+ map_census（HashMap 全表面 + let 块初始化 if）函数 + main 巡览段（vec_surgery=109 / map_census=106 / let_block=110）。
+  26. **修复：String::contains 在 cpp/go 生成编译错误代码（类型感知分发缺口）**：`s.contains("x")` 此前 cpp 走 Vec 表生成 `std::find(s.begin(), s.end(), "x")`（char 与 const char* 比较 = g++ 编译错误，已实测复现）、go 生成 `slices.Contains(s, "x")`（string 非切片 = 编译错误）—— 均通过启发式平衡校验但真机编译必炸。修复：contains 增加类型感知分发（kind === 'str' 时 cpp `(s.find(x) != std::string::npos)` / go `strings.Contains(s, x)`；Vec 路径保持不变）。与 v1.4.5 #3 to_string 字符串接收者同源的「同名方法跨类型错配」类缺陷。
+  27. **修复：let 块初始化（let x = if/match/if-let）全语言能力缺口**：`let base = if b { 100 } else { 0 };` 在 interp 一直可用，但生成端全部 7 语言回退 contract（expr() 遇块表达式直接 throw）。修复：新增「声明 + 分支尾赋值」模式 —— python 免声明（分支内首次赋值）；ts/js `let x;`；rust `let x;`（延迟初始化合法）；cpp/go 需显式类型（注解在场照实投射，否则按分支尾 kind 推导基元类型 int64_t/double/std::string/bool —— 宽松策略取首个可推导分支钉住类型，iflet 的 then 分支常引用模式绑定 kind unknown 但 else 字面量可推导）。值语义分支必须齐全（无 else 的 if/if-let 类型为 ()，诚实 throw 回退）。asValue 机制从 boolean 扩展为 `boolean | string`（true → return；string → 分支尾赋值；false → 表达式语句），ifChain/ifLet/matchDispatch/armBlock/blockIntoValue 全链路贯通。
+  28. **Vec::insert / Vec::remove 活体映射扩至 cpp/go**（v1.4.6 Task 21 移交①）：cpp `_dhvInsert`（越界 clean throw，Rust 同语义）/ `_dhvRemoveAt`（返回被删元素 —— std::vector::erase 返回 iterator 非元素）；go `_dhvInsert(&v, i, x)`（三语句 append+copy+赋值不可内联）/ `_dhvRemoveAt(&v, i)`（append 切片拼接；越界 panic 与 Rust 同语义）。
+  29. **HashMap 全表面活体映射扩至 cpp/go**（Task 21 移交②）：insert（cpp `m[k] = v`）/ contains_key（cpp `m.find(k) != m.end()`，map/unordered_map 通用）/ keys/values（cpp 模板 `_dhvKeys/_dhvValues`（M::key_type/mapped_type 推导）；go 泛型 `_dhvKeys/_dhvValues`）/ remove（Option 旧值：cpp `_dhvMapRemove` 模板助手；go 从匿名函数 `func() any` **升级**为 `_dhvMapRemove` 泛型助手 —— 旧版返回 any，链式 `.unwrap_or(d)` 解引用 any 是编译错误；新返回 *V 与 Option 指针表示一致）。
+  30. **Vec::get / HashMap::get Option 语义扩至 cpp/go（关闭 v1.4.3 遗留「下标近似」）**：kind 感知分发 —— vec → `_dhvVecGet`（越界 nullopt/nil）；map → `_dhvMapGet`（缺键 nullopt/nil）；unknown kind → 维持下标近似（静态类型无运行时分发通道，围栏纪律保障）。此前 cpp 越界 UB / go 缺键零值，与 interp None 语义漂移。
+  31. **String 方法族活体映射扩至 cpp（Task 21 移交⑥）**：trim/_dhvTrim（C++ 标准库无 trim）/ to_lowercase/to_uppercase/_dhvToLower/_dhvToUpper（std::transform）/ starts_with/ends_with（C++20 原生）/ replace/_dhvReplaceAll（std::string::replace 是下标式非查找式）/ split/_dhvSplit（py 语义：含空串分隔）/ split_whitespace/_dhvSplitWS / lines/_dhvSplit(s, "\n")（py 语义含尾空串）/ char_count/_dhvCharCount（UTF-8 前导字节计数 —— std::string::size 是字节数非码点数）/ repeat/_dhvRepeat / join/_dhvJoin（if constexpr 分发 string/数值元素）。
+  32. **测试套件扩至 88 用例**（+6）：String::contains 类型感知（g++ 编译+运行 1 0 1 0）/ cpp Vec::insert+remove+HashMap 全表面（g++ 编译+链接+运行 ir=10/mo=107 与 interp 对齐）/ cpp-go get Option 语义（OOB/缺键 → 默认值 6 -1 -1 1 -7）/ let 块初始化（py/rs/ts/cpp 全活体 + python exec 语义级）/ cpp String 方法族（12 方法 g++ 编译+运行 hello hsl|3|3|3|9|3|a-b-c 与 interp 逐字对齐）/ go HashMap+Vec 助手族结构断言（含「不应再有 func() any」回归断言）。
+  33. **translator-tour 扩容**：新增 vec_surgery（insert/remove/get 链）+ map_census（HashMap 全表面 + let 块初始化 if）函数 + main 巡览段（vec_surgery=109 / map_census=106 / let_block=110）。
 | v1.4.8 | 2025-08 | **Option 链式家族 + cpp/go Vec 全方法 + 闭包翻译 + 数组字面量修复轮**（4 个编译错误级 bug 修复 + 1 个类型感知盲区闭合 + 2 项能力扩面，无语法破坏）：
 
-  1. **修复：vec! 宏 / 数组字面量在 cpp 生成 lambda 捕获非法语法**（编译必炸的隐藏 bug）：`vec![1, 2]` 此前 cpp 生成 `[1, 2]`（C++ 中是 lambda 捕获表达式 `[1, 2]{...}`，非数组字面量）—— g++ 报 "expected identifier before numeric constant"。修复：cpp 用 CTAD `std::vector{1, 2}`（C++17 class template arg deduction 自动推导 `std::vector<int>`）；go 同步从 `[1, 2]`（固定数组 `[2]int`）升级为 `[]any{1, 2}` 切片字面量（与 Vec 切片头语义对齐）。
-  2. **修复：cpp 闭包缺外层变量捕获导致编译错误**：`Option::Some(first).map(|x| x + last)` 此前 cpp 生成 `[](auto x) { return x + last; }` —— `last` 未捕获，g++ 报 "'last' is not captured"。修复：cpp 闭包用 `[&](auto x) { return ...; }`（按引用捕获所有外层变量，与 Rust 闭包默认行为一致）。
-  3. **修复：cpp extend/append 临时变量迭代器不同源导致 `vector::_M_range_insert` length_error**：`v.extend(vec![5])` 此前 cpp 内联 `(std::vector{5}).begin(), (std::vector{5}).end()` —— 两个 `std::vector{5}` 临时对象不同源，迭代器非法范围 → 运行期 `std::length_error`。修复：cpp 用 `_dhvExtend(v, arg)` 模板助手（const ref 绑定临时，保证 begin/end 同源）。
-  4. **修复：exprKind 不能识别 Option::Some/None、Result::Ok/Err、Vec::from、HashMap::new、vec! 宏**：`Option::Some(first).map(|x| x * 10)` 此前因 `Option::Some(first)` 的 kind 为 unknown → map 走 Vec 分支 → cpp/go 无映射 → 退化为 contract。修复：exprKind 新增 `case 'call'` 识别 `Option::Some/None`/`Result::Ok/Err`/`Vec::from`/`HashMap::new` 路径调用的返回 kind；`case 'macro'` 识别 `vec!` 宏返回 'vec' kind —— 后续方法分发可正确感知。
-  5. **Option 链式家族扩至 cpp/go**（Task 21 移交建议①）：map / and_then / or / unwrap_or_else / expect 五方法。cpp 用模板助手 `_dhvOptMap`（`std::optional<decltype(f(*opt))>`）/ `_dhvOptAndThen`（lambda 须返回 std::optional）/ `_dhvOptOr`（同型选择）/ `_dhvOptUnwrapOrElse`（零参 lambda）/ `_dhvOptExpect`（throw std::runtime_error）；go 仅扩非闭包方法 `_dhvOptOr` / `_dhvOptExpect`（HSL 闭包无类型注解，go func literal 需显式类型 —— 诚实回退 contract；map/and_then/unwrap_or_else 暂不映射 go）。
-  6. **Vec::sort/is_sorted/clear/extend/append 扩至 cpp/go**（Task 21 移交建议②）：cpp sort → `std::sort(v.begin(), v.end())` / is_sorted → `std::is_sorted(...)` / clear → `v.clear()` / extend+append → `_dhvExtend(v, arg)` 模板助手；go sort → `slices.Sort(v)` / is_sorted → `slices.IsSorted(v)` / clear → `v = nil` / extend+append → `v = append(v, (arg)...)`（与 interp spread 语义对齐）。
-  7. **测试套件扩至 96 用例**（+8）：cpp Option::map/and_then 链式 g++ 编译+运行（10/8/-1）/ cpp Option::or/unwrap_or_else/expect g++ 运行（42/99/7）/ go Option or/expect 助手族结构 / cpp Vec::sort/is_sorted/clear/extend/append g++ 编译+运行（105/5/0）/ go Vec 助手族结构 / cpp vec! 宏 CTAD 修复 g++ 运行（60/7）/ cpp Option::or 链 + unwrap_or g++ 运行（42/-7）/ cpp 综合场景（Option 链 + Vec 方法族）g++ 运行（13/6）。
+  34. **修复：vec! 宏 / 数组字面量在 cpp 生成 lambda 捕获非法语法**（编译必炸的隐藏 bug）：`vec![1, 2]` 此前 cpp 生成 `[1, 2]`（C++ 中是 lambda 捕获表达式 `[1, 2]{...}`，非数组字面量）—— g++ 报 "expected identifier before numeric constant"。修复：cpp 用 CTAD `std::vector{1, 2}`（C++17 class template arg deduction 自动推导 `std::vector<int>`）；go 同步从 `[1, 2]`（固定数组 `[2]int`）升级为 `[]any{1, 2}` 切片字面量（与 Vec 切片头语义对齐）。
+  35. **修复：cpp 闭包缺外层变量捕获导致编译错误**：`Option::Some(first).map(|x| x + last)` 此前 cpp 生成 `[](auto x) { return x + last; }` —— `last` 未捕获，g++ 报 "'last' is not captured"。修复：cpp 闭包用 `[&](auto x) { return ...; }`（按引用捕获所有外层变量，与 Rust 闭包默认行为一致）。
+  36. **修复：cpp extend/append 临时变量迭代器不同源导致 `vector::_M_range_insert` length_error**：`v.extend(vec![5])` 此前 cpp 内联 `(std::vector{5}).begin(), (std::vector{5}).end()` —— 两个 `std::vector{5}` 临时对象不同源，迭代器非法范围 → 运行期 `std::length_error`。修复：cpp 用 `_dhvExtend(v, arg)` 模板助手（const ref 绑定临时，保证 begin/end 同源）。
+  37. **修复：exprKind 不能识别 Option::Some/None、Result::Ok/Err、Vec::from、HashMap::new、vec! 宏**：`Option::Some(first).map(|x| x * 10)` 此前因 `Option::Some(first)` 的 kind 为 unknown → map 走 Vec 分支 → cpp/go 无映射 → 退化为 contract。修复：exprKind 新增 `case 'call'` 识别 `Option::Some/None`/`Result::Ok/Err`/`Vec::from`/`HashMap::new` 路径调用的返回 kind；`case 'macro'` 识别 `vec!` 宏返回 'vec' kind —— 后续方法分发可正确感知。
+  38. **Option 链式家族扩至 cpp/go**（Task 21 移交建议①）：map / and_then / or / unwrap_or_else / expect 五方法。cpp 用模板助手 `_dhvOptMap`（`std::optional<decltype(f(*opt))>`）/ `_dhvOptAndThen`（lambda 须返回 std::optional）/ `_dhvOptOr`（同型选择）/ `_dhvOptUnwrapOrElse`（零参 lambda）/ `_dhvOptExpect`（throw std::runtime_error）；go 仅扩非闭包方法 `_dhvOptOr` / `_dhvOptExpect`（HSL 闭包无类型注解，go func literal 需显式类型 —— 诚实回退 contract；map/and_then/unwrap_or_else 暂不映射 go）。
+  39. **Vec::sort/is_sorted/clear/extend/append 扩至 cpp/go**（Task 21 移交建议②）：cpp sort → `std::sort(v.begin(), v.end())` / is_sorted → `std::is_sorted(...)` / clear → `v.clear()` / extend+append → `_dhvExtend(v, arg)` 模板助手；go sort → `slices.Sort(v)` / is_sorted → `slices.IsSorted(v)` / clear → `v = nil` / extend+append → `v = append(v, (arg)...)`（与 interp spread 语义对齐）。
+  40. **测试套件扩至 96 用例**（+8）：cpp Option::map/and_then 链式 g++ 编译+运行（10/8/-1）/ cpp Option::or/unwrap_or_else/expect g++ 运行（42/99/7）/ go Option or/expect 助手族结构 / cpp Vec::sort/is_sorted/clear/extend/append g++ 编译+运行（105/5/0）/ go Vec 助手族结构 / cpp vec! 宏 CTAD 修复 g++ 运行（60/7）/ cpp Option::or 链 + unwrap_or g++ 运行（42/-7）/ cpp 综合场景（Option 链 + Vec 方法族）g++ 运行（13/6）。
 
 | v1.4.10 | 2025-08 | **真机工具链编译级验证轮**（安装 rustc 1.98 / go 1.27 / JDK 21 / kotlinc 2.4.10 实测全部生成代码；修复 7 个真机编译错误级 bug + dhv Rust 编译器首次真实构建闭合 25+ 编译错误，无语法破坏）：
 
@@ -1393,9 +1393,9 @@ project {
 
 参考实现（dhv-ts `src/builtins.ts`）提供的标准方法集。编译目标语言（dhv Rust）投射时映射到各后端等价物。
 
-**String**：`len` `is_empty` `push_str`* `as_str` `clone` `to_string` `trim` `trim_start` `trim_end` `contains` `starts_with` `ends_with` `replace` `split` `split_whitespace` `lines` `to_lowercase` `to_uppercase` `chars` `repeat` `strip_prefix`→Option `strip_suffix`→Option `find`→Option `parse::<T>`→Result `take`（*为变异方法，要求 place 接收者）
+**String**：`len` `is_empty` `push_str`*`as_str` `clone` `to_string` `trim` `trim_start` `trim_end` `contains` `starts_with` `ends_with` `replace` `split` `split_whitespace` `lines` `to_lowercase` `to_uppercase` `chars` `repeat` `strip_prefix`→Option `strip_suffix`→Option `find`→Option `parse::<T>`→Result `take`（*为变异方法，要求 place 接收者）
 
-**Vec**：`len` `is_empty` `push`* `pop`→Option `clone` `first`/`last`→Option `get`→Option `contains` `join` `iter` `map` `filter` `for_each` `any` `all` `fold` `enumerate` `take` `skip` `rev` `sort`* `sort_by`* `append`* `extend`* `insert`* `remove`* `sum` `position` `collect::<T>()`
+**Vec**：`len` `is_empty` `push`*`pop`→Option `clone` `first`/`last`→Option `get`→Option `contains` `join` `iter` `map` `filter` `for_each` `any` `all` `fold` `enumerate` `take` `skip` `rev` `sort`* `sort_by`*`append`* `extend`*`insert`* `remove`* `sum` `position` `collect::<T>()`
 
 **HashMap**：`insert`* `get`→Option `contains_key` `len` `is_empty` `remove`→Option `keys` `values` `clone`
 

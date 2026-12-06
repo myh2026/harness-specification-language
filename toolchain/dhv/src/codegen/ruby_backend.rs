@@ -439,7 +439,7 @@ fn rb_fn(f: &FnDef) -> String {
         out.push_str("# async def (Ruby: use threads or async gem)\n");
     }
 
-    let params: Vec<String> = f.params.iter().filter_map(|p| rb_param_name(p)).collect();
+    let params: Vec<String> = f.params.iter().filter_map(rb_param_name).collect();
 
     out.push_str(&format!("def {}({})\n", name, params.join(", ")));
     if let Some(body) = &f.body {
@@ -998,7 +998,7 @@ fn rb_pattern(pat: &Pattern) -> String {
                 name
             } else {
                 let args_s: Vec<String> = elems.iter().map(rb_pattern).collect();
-                format!("{}", args_s.join(", "))
+                args_s.join(", ").to_string()
             }
         }
         PatternKind::Struct { path, fields, .. } => {
@@ -1221,7 +1221,7 @@ fn rb_std_method(obj: &str, method: &str, args: &[String]) -> Option<String> {
         "insert" => Some(format!(
             "{}[{}] = {}",
             obj,
-            if args.len() >= 1 {
+            if !args.is_empty() {
                 args[0].clone()
             } else {
                 "key".into()

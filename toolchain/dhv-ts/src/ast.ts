@@ -32,11 +32,23 @@ export interface Attribute {
 // ---- 模式 ----
 export type Pattern =
   | { kind: 'wildcard'; span: Span }
-  | { kind: 'literal'; value: number | bigint | string | boolean; tok?: import('./lexer.ts').Token; neg?: boolean; span: Span }
+  | {
+      kind: 'literal';
+      value: number | bigint | string | boolean;
+      tok?: import('./lexer.ts').Token;
+      neg?: boolean;
+      span: Span;
+    }
   | { kind: 'binding'; name: string; mut: boolean; sub?: Pattern; span: Span }
   | { kind: 'path'; segs: string[]; sub?: TuplePat | StructPat; span: Span } // 枚举变体/常量路径
   | { kind: 'tuple'; items: Pattern[]; rest: boolean; span: Span }
-  | { kind: 'struct'; segs: string[]; fields: { name: string; pat: Pattern }[]; rest: boolean; span: Span }
+  | {
+      kind: 'struct';
+      segs: string[];
+      fields: { name: string; pat: Pattern }[];
+      rest: boolean;
+      span: Span;
+    }
   | { kind: 'or'; alts: Pattern[]; span: Span }
   | { kind: 'range'; lo: Pattern; hi: Pattern; inclusive: boolean; span: Span }
   | { kind: 'rest'; span: Span };
@@ -71,7 +83,14 @@ export type Expr =
   | { kind: 'array'; items: Expr[]; span: Span }
   | { kind: 'arrayrep'; value: Expr; count: Expr; span: Span }
   | { kind: 'struct'; segs: string[]; fields: StructExprField[]; span: Span }
-  | { kind: 'closure'; params: { pat: Pattern; ty?: HType }[]; ret?: HType; body: Expr; isAsync: boolean; span: Span }
+  | {
+      kind: 'closure';
+      params: { pat: Pattern; ty?: HType }[];
+      ret?: HType;
+      body: Expr;
+      isAsync: boolean;
+      span: Span;
+    }
   | { kind: 'if'; cond: Expr; then: Expr; els?: Expr; span: Span }
   | { kind: 'iflet'; pat: Pattern; expr: Expr; then: Expr; els?: Expr; span: Span }
   | { kind: 'match'; expr: Expr; arms: MatchArm[]; span: Span }
@@ -80,7 +99,15 @@ export type Expr =
   | { kind: 'loop'; label?: string; body: Expr; span: Span }
   | { kind: 'while'; label?: string; cond: Expr; body: Expr; span: Span }
   | { kind: 'whilelet'; label?: string; pat: Pattern; expr: Expr; body: Expr; span: Span }
-  | { kind: 'for'; label?: string; pat: Pattern; iter: Expr; range?: { lo: Expr; hi: Expr; inclusive: boolean }; body: Expr; span: Span }
+  | {
+      kind: 'for';
+      label?: string;
+      pat: Pattern;
+      iter: Expr;
+      range?: { lo: Expr; hi: Expr; inclusive: boolean };
+      body: Expr;
+      span: Span;
+    }
   | { kind: 'break'; label?: string; value?: Expr; span: Span }
   | { kind: 'continue'; label?: string; span: Span }
   | { kind: 'return'; value?: Expr; span: Span }
@@ -111,7 +138,15 @@ export type LitVal =
 
 // ---- 语句 ----
 export type Stmt =
-  | { kind: 'let'; mut: boolean; pat: Pattern; ty?: HType; init?: Expr; elseBlock?: Stmt[]; span: Span }
+  | {
+      kind: 'let';
+      mut: boolean;
+      pat: Pattern;
+      ty?: HType;
+      init?: Expr;
+      elseBlock?: Stmt[];
+      span: Span;
+    }
   | { kind: 'expr'; expr: Expr; hasSemi?: boolean; span: Span }
   | { kind: 'item'; item: Item; span: Span }
   | { kind: 'empty'; span: Span };
@@ -168,15 +203,64 @@ export interface ImplConst {
 }
 
 export type Item =
-  | { kind: 'struct'; name: string; fields: FieldDef[]; tupleFields?: HType[]; attrs: Attribute[]; exported: boolean; span: Span }
-  | { kind: 'enum'; name: string; variants: VariantDef[]; attrs: Attribute[]; exported: boolean; span: Span }
-  | { kind: 'trait'; name: string; supers: string[]; items: TraitItem[]; attrs: Attribute[]; exported: boolean; span: Span }
-  | { kind: 'impl'; traitSegs?: string[]; traitArgs?: HType[]; typeName: string; methods: FnDef[]; consts: ImplConst[]; attrs: Attribute[]; exported: boolean; span: Span }
+  | {
+      kind: 'struct';
+      name: string;
+      fields: FieldDef[];
+      tupleFields?: HType[];
+      attrs: Attribute[];
+      exported: boolean;
+      span: Span;
+    }
+  | {
+      kind: 'enum';
+      name: string;
+      variants: VariantDef[];
+      attrs: Attribute[];
+      exported: boolean;
+      span: Span;
+    }
+  | {
+      kind: 'trait';
+      name: string;
+      supers: string[];
+      items: TraitItem[];
+      attrs: Attribute[];
+      exported: boolean;
+      span: Span;
+    }
+  | {
+      kind: 'impl';
+      traitSegs?: string[];
+      traitArgs?: HType[];
+      typeName: string;
+      methods: FnDef[];
+      consts: ImplConst[];
+      attrs: Attribute[];
+      exported: boolean;
+      span: Span;
+    }
   | { kind: 'fn'; fn: FnDef; attrs: Attribute[]; exported: boolean; span: Span }
-  | { kind: 'const'; name: string; ty?: HType; value: Expr; attrs: Attribute[]; exported: boolean; span: Span }
+  | {
+      kind: 'const';
+      name: string;
+      ty?: HType;
+      value: Expr;
+      attrs: Attribute[];
+      exported: boolean;
+      span: Span;
+    }
   | { kind: 'typealias'; name: string; value: HType; exported: boolean; span: Span }
   | { kind: 'graph'; graph: GraphDef; attrs: Attribute[]; exported: boolean; span: Span }
-  | { kind: 'blockres'; name: string; resKind: 'block' | 'static'; parts: import('./lexer.ts').RawPart[]; attrs: Attribute[]; exported: boolean; span: Span }
+  | {
+      kind: 'blockres';
+      name: string;
+      resKind: 'block' | 'static';
+      parts: import('./lexer.ts').RawPart[];
+      attrs: Attribute[];
+      exported: boolean;
+      span: Span;
+    }
   | { kind: 'import'; spec: ImportSpec; path: string; exported: boolean; span: Span }
   | { kind: 'macrodef'; name: string; rules: MacroRule[]; span: Span }
   | { kind: 'macrocallitem'; path: string[]; tree: TokenTree; span: Span };
@@ -259,5 +343,15 @@ export interface File {
 
 // ---- token 树（宏用）----
 export type TokenTree =
-  | { t: 'tok'; tok: { kind: string; text: string; value?: unknown; suffix?: string; line: number; col: number } }
+  | {
+      t: 'tok';
+      tok: {
+        kind: string;
+        text: string;
+        value?: unknown;
+        suffix?: string;
+        line: number;
+        col: number;
+      };
+    }
   | { t: 'delim'; open: string; close: string; items: TokenTree[] };

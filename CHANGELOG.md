@@ -419,7 +419,7 @@ String/Vec/HashMap/Option/Result 五类，#13 主诉面）；注解违约重赋�
 
 验证：run-all 194→**201 全绿**（+7 个 v0.2.67 回归：error 升级/推断/链式/
 参数注解/impl 豁免+run 全通/重赋值/RET-方法面自洽守卫）；conformance 100→
-**105 全过**（+errors/S19_* 三件码集合双端一致 + check/S19_* 两件零误报双端
+**105 全过**（+errors/S19_*三件码集合双端一致 + check/S19_* 两件零误报双端
 绿）；cargo test 15/15；nova（2000+ 行）/dsh/backends-demo/五巡览语料全量
 check 零新告警。
 
@@ -466,7 +466,7 @@ v0.2.64 把 dhv-ts 的 python 产物带到 ruff 全绿；本批按工具链推�
   级翻译：`x.len()` → `len(x)` · `String::from(x)` → `str(x)`；无占位
   回落普通字面量防 F541）；首逗号不再产生空组（空占位 `{}` 是语法错）；
 - **while-let 模式当赋值目标**（×4）：`Some(head) = q.pop()` 非法赋值
-  + 条件与绑定各自重求值（副作用双 popping）。改为合成 `while True` +
+  - 条件与绑定各自重求值（副作用双 popping）。改为合成 `while True` +
   循环体内单次求值 + 取反条件 break；模式语义统一走
   `py_match_condition`（与 match/if-let 同源）；
 - **`String.from` 关键字方法名**：`from` 是 python 关键字 → `str(x)`
@@ -506,7 +506,7 @@ finalizePython 同思路）**：
   （此前仅纯 struct 路径导入）；
 - **FURB136 夹逼形态**：`b if a > b else a` → `min(a, b)`（gt）/`max`
   （lt）直译；
-- **绑定多语句**：`; ` 单行拼接 → 多行（E702 预防）。
+- **绑定多语句**：`;` 单行拼接 → 多行（E702 预防）。
 
 **门禁基础设施（双车道）**：
 
@@ -599,7 +599,6 @@ PR #19）。
 验证：dhv-ts 186/186（新增 4 回归：graph/fn × 非 mut 拦截/mut 放行）·
 conformance 67/67 · nova 15 模块 / backends-demo / dsh 剧本端到端全过。
 
-
 ## v0.2.62（2026-09-12）—— 实测驱动修复批次（六处 · 每修一 bug 锁一用例）
 
 外部实测（沙盒全链路装机：bun 跑 dhv-ts + cargo 构建 dhv + 双编译器 conformance）
@@ -640,7 +639,6 @@ conformance 67/67 · nova 15 模块 / backends-demo / dsh 剧本端到端全过�
 
 验证：dhv-ts 182/182（新增 6 回归）· cargo test 全绿（新增 parse fixture）·
 双编译器 conformance 67/67（expr 守卫语料修复后新增 1 项通过）。
-
 
 ## v0.2.61（2026-09-11）—— LLM 网关流式车道（逐 token 观测面）
 
@@ -740,7 +738,7 @@ vLLM / Ollama …）即插即用：
   交互可丢延续 —— 响应已达但 await 不恢复，进程 park 在 sigsuspend 空
   事件循环（HSL 侧反复挂死实测；解释器长链路多调用下间歇复现）；且
   AbortSignal.timeout 每调用泄漏一个未取消的 180s timer。显式 controller
-  + finally 清理两头都干净。
+  - finally 清理两头都干净。
 
 验证：ORG 侧新增 `tests/gateway.test.ts` 六例（鉴权头/model 字段贯通 + 缺省
 行为不变 + 超时中止 + 4xx 错误体传播 + 空 content 诊断 + 思考量控制），随
@@ -917,6 +915,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 ## [0.2.37] — 2026-09-01 · 「Rust 后端表达式全面覆盖」版
 
 ### 改进
+
 - **Rust 后端从骨架升级为完整表达式覆盖**（codegen/rust_backend.rs）：
   - 表达式种类从 8 种（literal/path/binary/unary/call/method/field/await/try/cast/native）扩展到全部 30+ 种
   - 新增：if/else if/else、match（含 guard）、for、while、while-let、for-in range、loop、closure（含 async/move）、return、break（含 label+value）、continue、array、array-repeat、struct literal（含 spread）、tuple、block expression、async block、assign、compound-assign、index、slice、range、if-let、macro
@@ -930,6 +929,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 ## [0.2.36] — 2026-09-01 · 「Contract 后端真实语法输出」版
 
 ### 改进
+
 - **Contract 后端从纯注释式升级为真实目标语言语法输出**（codegen/contract.rs）：
   - 31 种 contract 语言不再输出注释式契约，而是生成目标语言可读代码（struct→class/struct、enum→enum、fn→method、const→常量、typealias→using/typealias、trait→interface/protocol）
   - 按语法族（LangFamily）分组生成：OOClass（Java/C#/Kotlin/Swift/…）、CFamily（C++/D/Zig/…）、Script（Ruby/PHP/Lua/…）、Functional（Elixir/Haskell/…）
@@ -941,6 +941,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 ## [0.2.35] — 2026-09-01 · 「Contract 后端覆盖扩展」版
 
 ### 改进
+
 - **Contract 后端覆盖扩展**（codegen/contract.rs）：此前 26 种 contract 语言对 impl/const/type_alias/static_resource 项直接报错。现全部生成类型契约注释：
   - `impl Trait for Type { fn ... }` → 方法签名列表
   - `const NAME: Type = ...` → 常量声明注释
@@ -951,11 +952,13 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - 新增 `fn_sig_text()` 复用函数签名生成（减少 Fn arm 重复代码）。
 
 ### 变更
+
 - 版本统一：dhv 0.2.35 · dhv-ts 0.2.35 · BNF v1.5.0。
 
 ## [0.2.34] — 2026-09-01 · 「Go 后端 match 解构赋值」版
 
 ### 改进
+
 - **Go 后端 match 模式解构赋值**（codegen/go_backend.rs）：此前 Go 后端将所有 match 生成 `switch` 语句，TupleStruct/Struct 带绑定模式输出为注释（如 `/* Some(x) */ true`），无法实际使用。现自动检测解构模式并生成 `if/else if` 链：
   - `Option::Some(x)` → `if v != nil { x := *v; ... }`
   - `Option::None` → `else { ... }`
@@ -966,76 +969,92 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - 尾位置 match（函数返回值）正确包装 return（`as_return` 参数）。
 
 ### 变更
+
 - 版本统一：dhv 0.2.34 · dhv-ts 0.2.34 · BNF v1.5.0。
 
 ## [0.2.33] — 2026-09-01 · 「Parser 错误消息中文化」版
 
 ### 改进
+
 - **parser 错误消息中文化**（parser.rs）：pest 原始英文错误消息（如 `expected block_comment or identifier`）转为中文「期望 X，得到 Y」格式（如 `期望 标识符，得到 文件结束`），对齐 dhv-ts 诊断风格。实现：提取 `ErrorVariant::ParsingError` 的 `positives`/`negatives` 规则名 → `rule_friendly_name()` 映射为中文术语（标识符/类型/表达式/函数参数/模式/语句/路径/守卫表达式等 20+ 种）→ 过滤注释/空白规则 → 拼接。span 改用 `Pos/Span` 双分支正确计算错误跨度（此前 Span 分支的 end 被丢弃）。
 
 ### 变更
+
 - 版本统一：dhv 0.2.33 · dhv-ts 0.2.33 · BNF v1.5.0。
 
 ## [0.2.32] — 2026-09-01 · 「E-1 重复项名检查」版
 
 ### 新增
+
 - **E-1 顶层重名检查**（typecheck.rs）：同一文件内出现同名顶层项（fn / struct / enum / trait / const / typealias / graph / static / macrodef）时输出 `ERROR[M-E1]`，附带 note 建议重命名或移除重复项。作用域为每文件独立（不跨模块），首次定义静默接受、后续重复报错。跳过 import / impl / macro_call（无独立项名）。对齐 dhv-ts `checker.ts` E-001。
 - 回归用例 `errors/E1_duplicate_top_item.hsl`（双编译器一致：fn 与 struct 同名 → E-1）。
 
 ### 变更
+
 - 版本统一：dhv 0.2.32 · dhv-ts 0.2.32 · BNF v1.5.0。
 - 双编译器一致性：38 → 39 组用例。
 
 ## [0.2.31] — 2026-09-01 · 「G-3 无条件环检测」版
 
 ### 新增
+
 - **G-3 无条件环检测**（typecheck.rs）：graph 拓扑中若存在所有边均无 `on Guard` 的环，输出 `ERROR[G-G3]`（编译期可判定死锁）。算法：构建邻接表 → 对每个起点 DFS 寻找回连路径且路径上无 guard → 报错。链式边（`a -> b -> c`）展开为二元边参与检测。对齐 dhv-ts `checker.ts` G-3。
 - 回归用例 `errors/G3_unconditional_cycle.hsl`（双编译器一致：无条件环 → G-3）。
 
 ### 变更
+
 - `check_graph` Pass B 新增 `edge_list` 收集（为 G-3 提供邻接表数据）
 - 版本统一：dhv 0.2.31 · dhv-ts 0.2.31 · BNF v1.5.0。
 
 ## [0.2.30] — 2026-09-01 · 「M3 import 未 export 检查」版
 
 ### 新增
+
 - **M3 import 未 export 检查**（typecheck.rs + lib.rs）：`import { Secret } from "./helper.hsl"` 若 `Secret` 未被 `helper.hsl` export 则输出 `ERROR[M-M3]`。对齐 dhv-ts `checker.ts` M3。实现：`harvest_module` 新增 `module_path` 参数收集每模块 export 名集合（`module_exports: HashMap<String, HashSet<String>>`）；新增 `check_m3_imports` 方法在 harvest 后对根文件和依赖模块的 import 逐一校验。namespace/glob import 豁免（与 dhv-ts 一致）。
 - 回归用例 `modules/fail_M3_not_exported`（双编译器一致：导入未 export 的名 → M3）。
 
 ### 变更
+
 - `harvest_module` 签名新增 `module_path: &str` 参数（lib.rs 调用点同步）
 - 版本统一：dhv 0.2.30 · dhv-ts 0.2.30 · BNF v1.5.0。
 
 ## [0.2.29] — 2026-09-01 · 「诊断信息质量提升」版
 
 ### 新增
+
 - **G-4 孤岛节点警告**（typecheck.rs）：graph 体内声明了 `node` 但无任何 `edge` 引用时输出 WARNING[G-G4]，提示可能遗漏了连接。对齐 dhv-ts `checker.ts` G-4。
 - **N-1 native 语言标识校验**（typecheck.rs）：`native nonexistent_lang { ... }` 输出 ERROR[N-N1]，此前未注册语言静默通过。对齐 dhv-ts `checker.ts` N-1。首个使用 `DiagCode::NativeSafety` 的实际检查。
 - 回归用例 `errors/N1_unregistered_native_lang.hsl`。
 
 ### 改进
+
 - **rules 展开诊断补齐 note**（typecheck.rs）：P2 路径冲突、P4 未注册语言、P4 block→静态、P4 代码→静态四处 rules 展开路径的诊断新增 `.note()` 修复建议（此前仅显式投射路径有 note，rules 展开路径缺失，信息质量不一致）。
 
 ### 变更
+
 - 版本统一：dhv 0.2.29 · dhv-ts 0.2.29 · BNF v1.5.0。
 
 ## [0.2.28] — 2026-09-01 · 「for-range 代码生成补齐」版
 
 ### 修复（dhv-ts，全部以回归用例锁定）
+
 - **内联 for-range 代码生成**（body.ts `case 'for'`）：解析器 `parseExprNoStruct()` 会将 `a..b` 消费为 `range` 表达式，导致 `e.range` 始终为 `undefined`，`forRangeLines()` 死代码。现检测 `e.iter?.kind === 'range'` 以激活多语言 for-range 生成（Python `range()` / TS `for(;;)` / Go `for ;;` / C++ `for(auto;;)` / Rust `for .. in`）。
 - **Python 值语境 range inclusive bug**（body.ts `case 'range'`）：此前 Python 始终生成 `range(lo, (hi) + (1 if True else 0))`（总是 +1），现正确区分 inclusive（`+ 1`）与 exclusive（不加）。
 - **半开 range 代码生成**（`forRangeLines` / `case 'range'`）：支持 `..n`（无下界，默认 0）形态；`n..`（无上界）显式报错（Python 无穷 range 不可表示）。
 
 ### 新增
+
 - 回归用例 `check/inline_for_range.hsl`（双编译器一致：内联 `for i in a..b` / `for i in a..=b` / `for i in 0..5`）。
 - 双编译器一致性：34 → 35 组用例。
 
 ### 变更
+
 - 版本统一：dhv 0.2.28 · dhv-ts 0.2.28 · BNF v1.5.0。
 
 ## [0.2.27] — 2026-09-01 · 「Guide 后端注册表更新」版
 
 ### 变更
+
 - **guide 附录 A 后端注册表更新**：
   - 来源引用增加 dhv langs.rs，BNF 版本更新至 v1.5
   - 新增「dhv 专属后端实现」说明：7 个专属后端（python/typescript/rust/go + yaml/markdown/json），其余 31 语言走通用契约后端
@@ -1044,39 +1063,47 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - **guide 版本同步**：头部版本表、参考实现、尾部署名全部更新至 v0.2.27
 
 ### 修复
+
 - 无
 
 ## [0.2.26] — 2026-09-01 · 「Release CI Windows 路径修复」版
 
 ### 修复
+
 - **release.yml Windows 打包路径**：PowerShell 脚本中 `$src` 路径重复了 `toolchain/dhv/` 前缀（`working-directory` 已设为 `toolchain/dhv`，路径应为 `target/...` 而非 `toolchain/dhv/target/...`），导致 `Compress-Archive` 找不到文件（exit 1）
 - **v0.2.25 Release 失败回退**：删除 v0.2.25 tag
 
 ### 变更
+
 - 版本统一：dhv 0.2.26 · dhv-ts 0.2.26 · BNF v1.5.0。
 
 ## [0.2.25] — 2026-09-01 · 「Release CI Windows 打包再修复」版
 
 ### 修复
+
 - **release.yml Windows 打包**：`zip` 命令在 windows-latest Git Bash 中不存在（exit 127）→ 改回 PowerShell `Compress-Archive`（`shell: pwsh`）+ `$env:RUNNER_TEMP` 跨平台临时目录
 - **release.yml 统一临时路径**：所有平台打包产物统一使用 `$RUNNER_TEMP`（替代 `/tmp/`，Windows 无 `/tmp/`）
 - **v0.2.24 Release 失败回退**：删除 v0.2.24 tag
 
 ### 变更
+
 - 版本统一：dhv 0.2.25 · dhv-ts 0.2.25 · BNF v1.5.0。
 
 ## [0.2.24] — 2026-09-01 · 「Release CI Windows 修复」版
 
 ### 修复
+
 - **release.yml Windows 打包**：`Compress-Archive`（PowerShell，路径和 /tmp 不兼容 Windows）→ `zip`（Git Bash 预装，统一 Unix 路径）
 - **v0.2.23 Release 失败回退**：Linux/macOS arm64/macOS x86_64 三平台构建成功但 Windows MSVC 打包失败，删除 v0.2.23 tag
 
 ### 变更
+
 - 版本统一：dhv 0.2.24 · dhv-ts 0.2.24 · BNF v1.5.0。
 
 ## [0.2.23] — 2026-09-01 · 「Release CI 原生 Runners 重写」版
 
 ### 修复
+
 - **release.yml 彻底重写为原生 runner 方案**：
   - Windows：`windows-latest` + `x86_64-pc-windows-msvc`（原生 MSVC，无需 zig/gnu）
   - macOS arm64：`macos-latest` 原生构建
@@ -1087,20 +1114,24 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - **v0.2.22 Release 失败回退**：删除 v0.2.22 tag
 
 ### 变更
+
 - 版本统一：dhv 0.2.23 · dhv-ts 0.2.23 · BNF v1.5.0。
 
 ## [0.2.22] — 2026-09-01 · 「Release CI 再修复」版
 
 ### 修复
+
 - **release.yml cargo-zigbuild 安装**：`cargo install cargo-binstall && cargo binstall cargo-zigbuild`（binstall 需先编译，极慢且可能超时）→ `taiki-e/install-action@cargo-zigbuild`（直接下载预编译二进制，Rust 社区标准方式）
 - **v0.2.21 Release 失败回退**：删除 v0.2.21 tag（CI 因 binstall 超时失败），改用 v0.2.22 重新触发
 
 ### 变更
+
 - 版本统一：dhv 0.2.22 · dhv-ts 0.2.22 · BNF v1.5.0。
 
 ## [0.2.21] — 2026-09-01 · 「Release CI 修复」版
 
 ### 修复
+
 - **release.yml 交叉编译工具链**：`pip install ziglang`（不可靠）→ `goto-bus-stop/setup-zig@v2` action（固定 0.13.0）；
   `cargo install cargo-zigbuild --locked`（从源编译，慢且脆）→ `cargo binstall cargo-zigbuild`（预编译二进制）
 - **release.yml CHANGELOG 发布说明提取**：awk 模式修正为匹配 `## [x.y.z]` 方括号格式（此前无方括号导致永远命中兜底）
@@ -1108,11 +1139,13 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - **release.yml 缓存**：交叉编译目标也启用 Cargo 缓存（此前 `if: !matrix.cross` 跳过）
 
 ### 变更
+
 - 版本统一：dhv 0.2.21 · dhv-ts 0.2.21 · BNF v1.5.0。
 
 ## [0.2.20] — 2026-09-01 · 「Go 后端完整转译」版
 
 ### 改进
+
 - **dhv Go 后端函数体大幅扩展**（codegen/go_backend.rs，~750 行，此前 ~370 行）：
   - 新增表达式：if/else（语句级 + 尾位置）、match→switch、for-in→for range、while→for、
     赋值/复合赋值、索引、切片、数组字面量、结构体字面量、闭包→func literal、
@@ -1126,6 +1159,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 ## [0.2.19] — 2026-09-01 · 「文档与诊断」版
 
 ### 改进
+
 - **S8 跨作用域遮蔽警告新增可操作 note**—— 跨作用域同名绑定遮蔽时，诊断消息附带「建议重命名」提示（与同作用域 S8 错误的 note 对齐）
 - **Guide §13.3 已知限制清单更新**——
   - #3 更新：Go 后端已升级为 logic 级（v0.2.17）
@@ -1138,6 +1172,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 ## [0.2.18] — 2026-09-01 · 「CI/CD」版
 
 ### 新增
+
 - **GitHub Actions CI 工作流（.github/workflows/ci.yml）**—— 每次 push main 或 PR 自动运行：
   - `rust-test`：cargo test --release 回归矩阵
   - `conformance`：dhv ↔ dhv-ts 双编译器一致性（34 组用例）
@@ -1154,6 +1189,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 ## [0.2.17] — 2026-09-01 · 「Go 后端」版
 
 ### 新增
+
 - **dhv Go 后端（codegen/go_backend.rs）**—— 专用 Go 代码生成后端（此前 Go 走通用契约后端，只生成注释）
   - struct → `type X struct { Fields... }`（字段首字母大写导出）
   - unit enum → `const (X = iota)`（Go 惯用）
@@ -1167,11 +1203,13 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
   - 后端注册优先于通用契约后端，现在 6 个语言有专属后端（rust/go/python/typescript + 3 静态）
 
 ### 变更
+
 - 版本统一：dhv 0.2.17 · dhv-ts 0.2.17 · BNF v1.5.0。
 
 ## [0.2.16] — 2026-09-01 · 「诊断信息质量提升」版
 
 ### 改进
+
 - **dhv 诊断信息全面增加可操作建议提示（= note）**：
   - G2（edge 端点未声明）：建议添加 `node` 声明
   - P2（物理路径冲突）：建议为冲突项选择不同路径
@@ -1183,22 +1221,26 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
   此前仅 S4/S6/S7(import)/G1/P6 有 note 提示，现所有主要诊断均附人类可读的修复建议。
 
 ### 变更
+
 - 版本统一：dhv 0.2.16 · dhv-ts 0.2.16 · BNF v1.5.0。
 
 ## [0.2.15] — 2026-09-01 · 「Guide §5.8 rules 章节」版
 
 ### 新增
+
 - **HSL-GUIDE.md §5.8 投射规则组 `rules {}`（BNF v1.5）**：
   完整文档化 rules 语法、R1-R6 语义六条、完整示例（含显式遮蔽演示）、
   跨模块展开示例。所有示例经 dhv check 与 dhv-ts check 双编译器实测通过。
 - 目录新增 5.7（补录）与 5.8 条目。
 
 ### 变更
+
 - 版本统一：dhv 0.2.15 · dhv-ts 0.2.15 · BNF v1.5.0。
 
 ## [0.2.14] — 2026-08-31 · 「值语境 range 对齐」版
 
 ### 新增
+
 - **dhv-ts 值语境 range**（对齐 dhv，消除 BNF v1.5 已知限制 #10）：
   `let r = a..b;` / `let s = a..=b;` 现在在 dhv-ts 中作为一等值表达式正确解析、检查、解释执行。
   AST 新增 `Expr.kind = 'range'`；parser 新增 `parseRange()` 优先级层（assignment 与 or 之间）。
@@ -1206,6 +1248,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - 回归用例 `check/value_context_range.hsl`（双编译器一致：a..b / a..=b / 0..n 三种值语境 range）。
 
 ### 变更
+
 - 版本统一：dhv 0.2.14 · dhv-ts 0.2.14 · BNF v1.5.0。
 - 双编译器一致性：32 → 33 组用例（新增 `value_context_range`）。
 - `value_context_ranges_dhv_only` 测试注释更新：不再标记为 dhv 独有能力。
@@ -1213,6 +1256,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 ## [0.2.13] — 2026-08-31 · 「模块体 S 检查」版
 
 ### 新增
+
 - **dhv 依赖模块体级 S 系列检查**（对齐 dhv-ts「先链接后逐文件检查」）：
   `TypeChecker::check_module_body()` 对每个依赖模块重置每文件状态（symbols / imports / declared_items），
   共享跨模块注册表（enums / static_resources / module_items），降入 fn / graph / impl 体执行 S4/S6/S7/S8。
@@ -1221,6 +1265,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - 回归用例 `modules/fail_S7_module_body`（双编译器一致：依赖模块体未使用绑定 → S7）。
 
 ### 修复（dhv，全部以回归用例锁定）
+
 - S7 导入使用标记遗漏：`block`/`static` 体内 `{{expr}}` 插值（如 `{{MAX_ITERATIONS}}`）未遍历 → 导入误报未使用。
   → `check_item` 遍历 `StaticResourceDef.content` 中的 `RawContentPart::Interpolation`。
 - S7 导入使用标记遗漏：`graph` 参数类型和返回类型中的路径引用未遍历。
@@ -1229,12 +1274,14 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
   → `walk_expr` 的 `Closure` 分支新增 `walk_type(&p.ty)`。
 
 ### 变更
+
 - 版本统一：dhv 0.2.13 · dhv-ts 0.2.13 · BNF v1.5.0。
 - 双编译器一致性：31 → 32 组用例（新增 `fail_S7_module_body`）。
 
 ## [0.2.12] — 2026-08-31 · 「工程化与一致性」版
 
 ### 新增
+
 - **投射规则组 `rules {}`（BNF v1.5 §3.4）**：`project` 块内按项类型批量投射，
   `{name}` 占位符；显式映射优先（R1）；声明校验 P5（占位符白名单 R2 / 类型唯一 R3 / 类型注册 R4）；
   展开池覆盖依赖模块导出项（R5）；展开项同等参与 P2/P4（R6）。dhv 与 dhv-ts 双端一致实现。
@@ -1245,6 +1292,7 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - dhv codegen：rules 展开驱动 emit；跨模块投射（agent.hsl 投射 model.hsl 导入项）。
 
 ### 修复（dhv，全部以回归用例锁定）
+
 - if/while/match/for 头部**结构体字面量歧义**（`if x < lo { 1 }` 的 `lo {1}` 吞块）
   → no-struct 语境阶梯（BNF v1.5 §2.11.7），parser/typecheck 镜像。
 - 语句级宏 `println!(..)` 实参不标记使用 → S7 误报。
@@ -1260,16 +1308,20 @@ ORG（旗舰应用）单二进制分发驱动的三项稳健性升级，CLI 行�
 - check ≠ emit：check 命令不再驱动代码生成（E0900 能力缺口不阻塞校验）。
 
 ### 修复（dhv-ts）
+
 - `block`/`static` 关键词形状前瞻：`rules { block -> ... }` 不再误入原始资源区模式。
 - for-in 与切片位置 `..=` 闭区间（词法单 token）解析支持。
 
 ### 变更
+
 - 仓库规范化：目录重构（toolchain/ guide/ ide/）、.gitignore、构建产物出库（1503 → 104 tracked files）。
 - 版本统一：dhv 0.2.12 · dhv-ts 0.2.12 · BNF v1.5.0。
 - 三平台预编译二进制随 GitHub Releases 分发（linux-x86_64 / macos-aarch64 / windows-x86_64）。
 
 ## [0.2.11] — 此前
+
 - range 表达式（0..5 / a..=b / n.. / ..n）进入 dhv 文法 for-in 与切片位置（见 BNF v1.5 §2.11）。
 
 ## [0.2.10] — 此前
+
 - dhv-ts 大规模文法/检查器修复（详见 BNF v1.4.x 变更记录）。

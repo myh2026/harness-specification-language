@@ -547,7 +547,7 @@ fn rs_pattern(pat: &Pattern) -> String {
                     let pat = f
                         .pattern
                         .as_ref()
-                        .map(|p| rs_pattern(p))
+                        .map(rs_pattern)
                         .unwrap_or_else(|| f.name.name.clone());
                     format!("{}: {}", f.name.name, pat)
                 })
@@ -689,10 +689,10 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
                     } else {
                         out.push_str(&emit_expr_rs(els));
                     }
-                    out.push_str("}");
+                    out.push('}');
                 }
             } else {
-                out.push_str("}");
+                out.push('}');
             }
             out
         }
@@ -720,10 +720,10 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
                     } else {
                         out.push_str(&emit_expr_rs(els));
                     }
-                    out.push_str("}");
+                    out.push('}');
                 }
             } else {
-                out.push_str("}");
+                out.push('}');
             }
             out
         }
@@ -738,14 +738,14 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
                     .unwrap_or_default();
                 out.push_str(&format!("{}{} => ", rs_pattern(&arm.pattern), guard));
                 if let ExprKind::Block(b) = &arm.body.kind {
-                    out.push_str("{");
+                    out.push('{');
                     out.push_str(&emit_block_rs(b, 0, false));
                     out.push_str("} ");
                 } else {
                     out.push_str(&format!("{}, ", emit_expr_rs(&arm.body)));
                 }
             }
-            out.push_str("}");
+            out.push('}');
             out
         }
         ExprKind::Loop { body, label } => {
@@ -855,9 +855,9 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
         }
         ExprKind::Block(b) => {
             let mut out = String::new();
-            out.push_str("{");
+            out.push('{');
             out.push_str(&emit_block_rs(b, 0, false));
-            out.push_str("}");
+            out.push('}');
             out
         }
         ExprKind::AsyncBlock { is_move, body } => {
@@ -893,7 +893,7 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
                     let val = f
                         .value
                         .as_ref()
-                        .map(|v| emit_expr_rs(v))
+                        .map(emit_expr_rs)
                         .unwrap_or_else(|| fname.clone());
                     format!("{}: {}", fname, val)
                 })

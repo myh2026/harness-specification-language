@@ -84,12 +84,15 @@ class Formatter:
         mode: ``inplace``（原地改写）/ ``stdin``（标准输入喂入、标准输出回写）/ ``none``。
         tool: 展示名。
         argv: 命令模板，含 ``{file}`` / ``{tools}`` 占位符。
+        post: 可选的收尾步（表里 ``post=`` 开头的单元格，空白分词）；格式化成功后执行，
+            只做与排版口径绑定的机械清理。
     """
 
     lang: str
     mode: str
     tool: str
     argv: tuple[str, ...]
+    post: tuple[str, ...] = ()
 
 
 def parse_formatters(text: str) -> dict[str, Formatter]:
@@ -110,12 +113,15 @@ def parse_formatters(text: str) -> dict[str, Formatter]:
         if not line.strip() or line.startswith("#"):
             continue
         cells = [c.strip() for c in line.split("\t") if c.strip()]
-        lang, mode, tool, *argv = cells
+        lang, mode, tool, *rest = cells
+        # argv 与收尾步（post=…）同在一行：按单元格前缀分流（与两个引擎的加载器同规则）
+        post = tuple(word for cell in rest if cell.startswith("post=") for word in cell[5:].split())
+        argv = tuple(cell for cell in rest if not cell.startswith("post="))
         if mode not in {"inplace", "stdin", "none"} or (mode != "none" and not argv):
             raise ValueError(f"formatters.tsv 第 {lineno} 行无法解析：{line[:80]}")
         if lang in out:
             raise ValueError(f"formatters.tsv 第 {lineno} 行：语言 {lang} 重复")
-        out[lang] = Formatter(lang, mode, tool, tuple(argv))
+        out[lang] = Formatter(lang, mode, tool, argv, post)
     return out
 
 
@@ -170,12 +176,14 @@ def _t(
 def _checks() -> dict[str, tuple[Check, ...]]:
     """逐语言检查表（键 = 后端语言 id，38 个全覆盖）."""
     py_cfg = "--config {repo}/pyproject.toml"
+    # ruff：生成物专用基线（继承仓库 pyproject 的最严规则集，只豁免生成物结构性规则）
+    ruff_cfg = "--config {repo}/toolchain/ruff.generated.toml"
     return {
         # ---- 用户 Python CI 模板 + MegaLinter python 矩阵 ----
         "python": (
             _c("compileall", "compile", "{py} -m compileall -q -f {dir}"),
-            _c("ruff-check", "lint", f"ruff check {py_cfg} --force-exclude {{dir}}"),
-            _c("ruff-format", "format", f"ruff format --check {py_cfg} {{dir}}"),
+            _c("ruff-check", "lint", f"ruff check {ruff_cfg} --force-exclude {{dir}}"),
+            _c("ruff-format", "format", f"ruff format --check {ruff_cfg} {{dir}}"),
             _c("mypy", "lint", "mypy --strict --config-file {repo}/pyproject.toml ."),
             _c("black", "format", f"black --check {py_cfg} {{dir}}"),
             _c("isort", "format", "isort --check-only --settings-path {repo}/pyproject.toml {dir}"),
@@ -202,7 +210,8 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "lint",
                 "eslint --config {repo}/toolchain/eslint.generated.config.mjs {files}",
             ),
-            _c("prettier", "format", "prettier --check {files}"),
+            # 与 formatters.tsv 的 javascript 行同口径（--print-width 100 --single-quote）
+            _c("prettier", "format", "prettier --check --print-width 100 --single-quote {files}"),
         ),
         "rust": (
             _c(
@@ -242,12 +251,44 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "compile",
                 "clang++|g++ -std=c++23 -Wall -Wextra -Werror -fsyntax-only {files}",
             ),
-            _c("cpplint", "lint", "cpplint --quiet {files}"),
+            # Clang Static Analyzer（路径敏感的缺陷分析）：逐文件，输出全部路径诊断。
+            # -std=c++23 必须与 compile 检查一致：不给时默认 C++14，std::optional 等会直接报错
+            _c(
+                "clang-analyze",
+                "lint",
+                "clang++ --analyze -std=c++23 -Xanalyzer -analyzer-output=text {file}",
+                per_file=True,
+            ),
+            # clang-tidy：编译器诊断 + Clang Static Analyzer + bugprone / cert / performance /
+            # portability（缺陷类）。风格族（readability / modernize / cppcoreguidelines 的
+            # 风格项）交给 clang-format + cpplint：它们与生成器的排版契约冲突（trailing return
+            # type、braces、identifier-length 等）。bugprone-reserved-identifier 排除：
+            # `_dhv*` 前缀是 38 个后端统一的运行期助手命名，只在 .cpp 编译单元内可见。
+            _c(
+                "clang-tidy",
+                "lint",
+                "clang-tidy --quiet --warnings-as-errors=* "
+                "--checks='-*,clang-diagnostic-*,clang-analyzer-*,bugprone-*,"
+                "-bugprone-reserved-identifier,cert-*,"
+                "-cert-dcl37-c,-cert-dcl51-cpp,performance-*,portability-*' "
+                "{file} -- -std=c++23",
+                per_file=True,
+            ),
+            # cpplint：Google 风格（与 clang-format 的 Google 基式同源）。行宽 140 =
+            # 镜像围栏里的 HSL 源行上限（与 python 的 pycodestyle.max-line-length 同口径）；
+            # legal/copyright 由 REUSE（SPDX）权威校验 —— 生成物是派生文件，版权归宿主工程
+            _c(
+                "cpplint",
+                "lint",
+                "cpplint --quiet --linelength=140 --filter=-legal/copyright {files}",
+            ),
             _c(
                 "cppcheck",
                 "lint",
-                "cppcheck --enable=warning --error-exitcode=1 --suppress=missingIncludeSystem "
-                "--quiet {files}",
+                # 最严：全部检查类（warning/style/performance/portability）+ 不确定结论也报告；
+                # unusedFunction 需要整程序视角、与逐文件分析矛盾，单列排除
+                "cppcheck --enable=all --inconclusive --suppress=unusedFunction "
+                "--error-exitcode=1 --suppress=missingIncludeSystem --quiet {files}",
             ),
         ),
         "java": (
@@ -263,6 +304,20 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "lint",
                 "java -jar {tools}/lib/checkstyle.jar -c {tools}/checkstyle.xml {files}",
             ),
+            # PMD：缺陷类规则类别（errorprone / security / multithreading / performance）。
+            # 风格与设计类（bestpractices / codestyle / design）由 checkstyle +
+            # google-java-format 负责；其中 NoPackage / TypeNameMismatch 等与「投射路径即
+            # 文件名、包名由宿主工程决定」的约定天然冲突。版本钉死（java -cp 的 * 只匹配
+            # 目录内文件名，不匹配目录名）
+            _c(
+                "pmd",
+                "lint",
+                "java -cp {tools}/pmd/pmd-bin-7.30.0/lib/* net.sourceforge.pmd.cli.PmdCli check "
+                "-d {dir} --use-version java-21 "
+                "-R category/java/errorprone.xml,category/java/security.xml,"
+                "category/java/multithreading.xml,category/java/performance.xml "
+                "--fail-on-violation --no-cache --no-progress",
+            ),
         ),
         "csharp": (
             _c("csharpier", "format", "csharpier check {files}"),
@@ -274,17 +329,22 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             ),
         ),
         "kotlin": (
-            _c("kotlinc", "compile", "kotlinc -d {out} {files}"),
-            _c("ktlint", "lint", "java -jar {tools}/lib/ktlint.jar {files}"),
+            # -Werror：警告即错误（K2 编译器支持）
+            _c("kotlinc", "compile", "kotlinc -Werror -d {out} {files}"),
+            _c("ktlint", "lint", "java -jar {tools}/lib/ktlint.jar {files}", scaffold="ktlint"),
+            # --all-rules：全部可用规则（最严）
             _c(
                 "detekt",
                 "lint",
-                "java -jar {tools}/lib/detekt-cli.jar --input {dir} --build-upon-default-config",
+                "java -jar {tools}/lib/detekt-cli.jar --input {dir} --build-upon-default-config "
+                "--all-rules",
             ),
         ),
         "swift": (
             _c("swift-format", "format", "swift-format lint --strict --recursive {dir}"),
-            _c("swiftc", "parse", "swiftc -parse {files}"),
+            # -typecheck：完整语义分析（类型检查），不做代码生成 —— 校验包是完整编译，
+            # 仅 -parse（语法级）不够严
+            _c("swiftc", "compile", "swiftc -typecheck {files}"),
         ),
         "ruby": (
             _c("ruby-c", "parse", "ruby -c {file}", per_file=True),
@@ -305,20 +365,23 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         ),
         "perl": (
             _c("perl-c", "parse", "perl -c {file}", per_file=True),
-            _c("perlcritic", "lint", "perlcritic {files}"),
+            # --severity 1：Perl::Critic 全部策略（severity 5 是最松档，只含最严重的策略）
+            _c("perlcritic", "lint", "perlcritic --severity 1 {files}"),
         ),
         "bash": (
             _c("bash-n", "parse", "bash -n {file}", per_file=True),
             _c("shfmt", "format", "shfmt -d -i 4 -ci -sr {files}"),
-            _c("shellcheck", "lint", "shellcheck -S warning {files}"),
+            # --severity=style：连风格类也报（默认 warning）；--enable=all 含可选检查
+            _c("shellcheck", "lint", "shellcheck --severity=style --enable=all {files}"),
         ),
         "powershell": (
             _c("parser", "parse", f"{_PWSH} '{_PWSH_PARSE}'", per_file=True),
+            # 三档严重度全报（默认只有 Error / Warning）；-EnableExit 有发现即非零退出
             _c(
                 "invoke-scriptanalyzer",
                 "lint",
                 f"{_PWSH} 'Import-Module PSScriptAnalyzer; Invoke-ScriptAnalyzer -Path' "
-                "{dir} -EnableExit",
+                "{dir} -EnableExit -Severity Error,Warning,Information",
             ),
         ),
         "r": (
@@ -338,6 +401,13 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "parse",
                 "julia -e 'foreach(f -> Meta.parseall(read(f, String)), ARGS)' {files}",
             ),
+            # 编译级：include 进沙盒模块（宏展开 / lowering / 顶层求值错误都会暴露；
+            # Meta.parseall 只是语法级）
+            _c(
+                "julia-include",
+                "compile",
+                "julia -e 'module DhvCheck; foreach(include, ARGS); end' {files}",
+            ),
         ),
         "scala": (
             _c(
@@ -345,13 +415,28 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "format",
                 "scalafmt --test --config {repo}/toolchain/scalafmt.conf {files}",
             ),
-            _c("scalac", "compile", "scalac -d {out} {files}"),
+            # 警告即错误 + 弃用/特性/未使用全部提示（校验包的 scalac 无警告开关）
+            _c(
+                "scalac",
+                "compile",
+                "scalac -deprecation -feature -Wunused:all -Werror -d {out} {files}",
+            ),
         ),
         "dart": (
             _c("dart-format", "format", "dart format --output=none --set-exit-if-changed {dir}"),
-            _c("dart-analyze", "lint", "dart analyze {dir}"),
+            # info / warning 也致败（默认只 error 致败）；严格分析选项由 dart-options 脚手架提供
+            _c(
+                "dart-analyze",
+                "lint",
+                "dart analyze --fatal-infos --fatal-warnings {dir}",
+                scaffold="dart-options",
+            ),
         ),
-        "groovy": (_c("npm-groovy-lint", "lint", "npm-groovy-lint --no-insight {files}"),),
+        "groovy": (
+            _c("npm-groovy-lint", "lint", "npm-groovy-lint --no-insight {files}"),
+            # 编译级（校验包用 groovy 实际加载运行；静态矩阵取编译这一层）
+            _c("groovyc", "compile", "groovyc -d {out} {files}"),
+        ),
         "elixir": (
             _c(
                 "code-string-to-quoted",
@@ -360,15 +445,19 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "Enum.each(&Code.string_to_quoted!(File.read!(&1), file: &1))' {files}",
             ),
             _c("mix-format", "format", "mix format --check-formatted {files}"),
+            # 编译级 + 警告即错误
+            _c("elixirc", "compile", "elixirc --warnings-as-errors {files}"),
         ),
         "erlang": (
-            _c("erlc", "compile", "erlc -o {out} {files}"),
+            # -Werror：警告即错误
+            _c("erlc", "compile", "erlc -Werror -o {out} {files}"),
             _c("erlfmt", "format", "erlfmt -c {files}"),
         ),
         "haskell": (
             _c("fourmolu", "format", "fourmolu --mode check {files}"),
             _c("hlint", "lint", "hlint {files}"),
-            _c("ghc", "compile", "ghc -fno-code {files}"),
+            # -Wall + 警告即错误（校验包的 runghc / 表的原 -fno-code 都没开）
+            _c("ghc", "compile", "ghc -fno-code -Wall -Werror {files}"),
         ),
         "ocaml": (
             _c(
@@ -388,12 +477,21 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         "zig": (
             _c("zig-fmt", "format", "zig fmt --check {files}"),
             _c("zig-ast-check", "parse", "zig ast-check {file}", per_file=True),
+            # 语义级：完整类型检查 / 语义分析并产出目标文件（校验包是 zig test 完整编译；
+            # ast-check 只有 AST）。根文件各异 → 逐文件
+            _c(
+                "zig-build-obj",
+                "compile",
+                "zig build-obj {file} -femit-bin={out}/zig-obj.o",
+                per_file=True,
+            ),
         ),
         "nim": (
             _c(
                 "nim-check",
                 "compile",
-                "nim check --hints:off --warningsAsErrors:on {file}",
+                # --styleCheck:error：违反 Nim 官方命名风格即错误
+                "nim check --hints:off --warningsAsErrors:on --styleCheck:error {file}",
                 per_file=True,
             ),
         ),
@@ -431,7 +529,15 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         # ---- 6 种静态格式 ----
         "yaml": (
             _t("pyyaml", "parse", "{py}", "-c", _YAML_LOAD, "{files}"),
-            _c("yamllint", "lint", "yamllint -d relaxed {files}"),
+            # --strict：warning 也判失败（默认只 error 失败）。产物是 YAML 片段（无 ---）
+            # 且长行常见：document-start 关闭、行宽 120（与仓库 .yamllint.yml 同口径）；
+            # 不读产物目录的配置，直接内联 -d 数据
+            _c(
+                "yamllint",
+                "lint",
+                'yamllint --strict -d "{extends: default, rules: {document-start: disable, '
+                'line-length: {max: 120}}}" {files}',
+            ),
             _c("prettier", "format", "prettier --check {files}"),
         ),
         "markdown": (
@@ -449,6 +555,7 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         "toml": (
             _t("tomllib", "parse", "{py}", "-c", _TOML_LOAD, "{files}"),
             _c("taplo", "format", "taplo fmt --check {files}"),
+            _c("taplo-lint", "lint", "taplo lint {files}"),
         ),
         "ini": (_t("configparser", "parse", "{py}", "-c", _INI_LOAD, "{files}"),),
         "xml": (
@@ -456,7 +563,8 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c(
                 "prettier",
                 "format",
-                "prettier --plugin={repo}/toolchain/node_modules/@prettier/plugin-xml/dist/index.js "
+                # 插件按目录导入（与 formatters.tsv 同口径）：dist/index.js 不是该包的导出入口
+                "prettier --plugin={repo}/toolchain/node_modules/@prettier/plugin-xml/src/plugin.js "
                 "--check {files}",
             ),
         ),

@@ -121,9 +121,7 @@ pub fn extract_fence(content: &str) -> Option<(SourceRef, String)> {
     let header = &content[line_start..line_end];
     // 解析 "…@dhv:source-map: main.hsl:15, block: graph_MyAgent…"
     let rest = header.split(FENCE_BEGIN).nth(1)?.trim();
-    let rest = rest
-        .trim_end_matches(|c: char| c == '-' || c == '>' || c == ' ')
-        .trim();
+    let rest = rest.trim_end_matches(['-', '>', ' ']).trim();
     // 块注释方言的行尾闭合：`*)`（ocaml；`-->` 已被上面的 trim 吃掉）
     let rest = rest.strip_suffix("*)").map(str::trim_end).unwrap_or(rest);
     // main.hsl:15, block: graph_MyAgent

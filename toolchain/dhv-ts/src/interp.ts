@@ -7,9 +7,28 @@ import * as path from 'node:path';
 import { Token, Lexer } from './lexer';
 import { parseExprsFromTokens } from './parser';
 import {
-  HValue, HEnum, HRuntimeError, isStruct, isEnum, isClosure, isFn, isGraphVal, isBlockRes,
+  HValue,
+  HEnum,
+  HRuntimeError,
+  isStruct,
+  isEnum,
+  isClosure,
+  isFn,
+  isGraphVal,
+  isBlockRes,
   HBlockRes,
-  isOption, isResult, enumOf, someV, noneV, okV, errV, display, debug, deepEq, cloneValue, hslFormat,
+  isOption,
+  isResult,
+  enumOf,
+  someV,
+  noneV,
+  okV,
+  errV,
+  display,
+  debug,
+  deepEq,
+  cloneValue,
+  hslFormat,
 } from './values';
 import { builtinMethodFor, MethodCtx } from './builtins';
 import { evalNativeBlock } from './native';
@@ -22,16 +41,27 @@ function isNativeFnVal(v: unknown): v is NativeFn {
 
 // ---- 控制流信号 ----
 export class EarlyReturn extends Error {
-  constructor(public value: unknown) { super('EarlyReturn'); }
+  constructor(public value: unknown) {
+    super('EarlyReturn');
+  }
 }
 export class ReturnSignal extends Error {
-  constructor(public value: unknown) { super('ReturnSignal'); }
+  constructor(public value: unknown) {
+    super('ReturnSignal');
+  }
 }
 export class BreakSignal extends Error {
-  constructor(public label: string | undefined, public value: unknown) { super('BreakSignal'); }
+  constructor(
+    public label: string | undefined,
+    public value: unknown,
+  ) {
+    super('BreakSignal');
+  }
 }
 export class ContinueSignal extends Error {
-  constructor(public label: string | undefined) { super('ContinueSignal'); }
+  constructor(public label: string | undefined) {
+    super('ContinueSignal');
+  }
 }
 
 // ---- 环境 ----
@@ -39,20 +69,32 @@ export class Env {
   // wideIntTy（v0.2.58）：注解为 i64/u64/i128/u128/isize/usize 的绑定 —— 位运算
   // BigInt 语义的静态信号（与 floatTy 同构：值在 JS 里是安全整数 number，
   // 但类型域是 64/128 位 —— `let x: i64 = 1; x << 40` 此前静默得到 256）。
-  vars = new Map<string, { value: unknown; mut: boolean; floatTy?: boolean; wideIntTy?: boolean }>();
+  vars = new Map<
+    string,
+    { value: unknown; mut: boolean; floatTy?: boolean; wideIntTy?: boolean }
+  >();
   constructor(public parent?: Env) {}
-  lookup(name: string): { value: unknown; mut: boolean; floatTy?: boolean; wideIntTy?: boolean } | undefined {
+  lookup(
+    name: string,
+  ): { value: unknown; mut: boolean; floatTy?: boolean; wideIntTy?: boolean } | undefined {
     const hit = this.vars.get(name);
     if (hit) return hit;
     return this.parent?.lookup(name);
   }
-  declare(name: string, value: unknown, mut: boolean, floatTy?: boolean, wideIntTy?: boolean): void {
+  declare(
+    name: string,
+    value: unknown,
+    mut: boolean,
+    floatTy?: boolean,
+    wideIntTy?: boolean,
+  ): void {
     this.vars.set(name, { value, mut, floatTy, wideIntTy });
   }
   set(name: string, value: unknown): boolean {
     const hit = this.vars.get(name);
     if (hit) {
-      if (!hit.mut) throw new HRuntimeError(`不能对不可变绑定 "${name}" 赋值（S4：不可变优先，请用 let mut）`);
+      if (!hit.mut)
+        throw new HRuntimeError(`不能对不可变绑定 "${name}" 赋值（S4：不可变优先，请用 let mut）`);
       hit.value = value;
       return true;
     }
@@ -97,7 +139,10 @@ export class Interp {
   enums = new Map<string, A.Item>();
   traits = new Map<string, A.Item>();
   // impls: typeName -> { inherent: Map<method, FnDef>, traits: Map<trait, Map<method, FnDef>> }
-  impls = new Map<string, { inherent: Map<string, MethodEntry>; traits: Map<string, Map<string, MethodEntry>> }>();
+  impls = new Map<
+    string,
+    { inherent: Map<string, MethodEntry>; traits: Map<string, Map<string, MethodEntry>> }
+  >();
   fromImpls = new Map<string, Map<string, MethodEntry>>(); // target -> src -> from fn
   private frames: Frame[] = [];
   // v0.2.73：impl 方法体的 `Self` 解析栈（进入方法体时压入接收者类型名，空串 =
@@ -151,7 +196,9 @@ export class Interp {
 
   registerItem(item: A.Item, info: ModuleInfo): void {
     const env = info.env;
-    const mark = (name: string, exported: boolean) => { if (exported) info.exports.add(name); };
+    const mark = (name: string, exported: boolean) => {
+      if (exported) info.exports.add(name);
+    };
     switch (item.kind) {
       case 'struct':
         this.structs.set(item.name, item);
@@ -178,14 +225,20 @@ export class Interp {
           if (item.traitSegs) {
             const traitName = item.traitSegs.join('::');
             let tm = m.traits.get(traitName);
-            if (!tm) { tm = new Map(); m.traits.set(traitName, tm); }
+            if (!tm) {
+              tm = new Map();
+              m.traits.set(traitName, tm);
+            }
             tm.set(fn.name, { fn, module: info.file });
             // From 特化注册（§5.9）
             if (traitName === 'From') {
               const src = item.traitArgs?.[0];
               if (src && src.kind === 'path') {
                 let fm = this.fromImpls.get(item.typeName);
-                if (!fm) { fm = new Map(); this.fromImpls.set(item.typeName, fm); }
+                if (!fm) {
+                  fm = new Map();
+                  this.fromImpls.set(item.typeName, fm);
+                }
                 fm.set(src.segs.join('::'), { fn, module: info.file });
               }
             }
@@ -196,11 +249,19 @@ export class Interp {
         break;
       }
       case 'fn':
-        env.declare(item.fn.name, { __fn: true, def: item.fn, module: info.file, name: item.fn.name }, false);
+        env.declare(
+          item.fn.name,
+          { __fn: true, def: item.fn, module: info.file, name: item.fn.name },
+          false,
+        );
         mark(item.fn.name, item.exported);
         break;
       case 'graph':
-        env.declare(item.graph.name, { __graph: true, def: item.graph, module: info.file, name: item.graph.name }, false);
+        env.declare(
+          item.graph.name,
+          { __graph: true, def: item.graph, module: info.file, name: item.graph.name },
+          false,
+        );
         mark(item.graph.name, item.exported);
         break;
       case 'blockres':
@@ -230,7 +291,13 @@ export class Interp {
       for (const item of info.ast.items) {
         if (item.kind === 'const') {
           const v = await this.evalExpr(item.value, info.env);
-          info.env.declare(item.name, v, false, bindingIsFloat(item.value, info.env, item.ty), bindingIsWideInt(item.value, info.env, item.ty));
+          info.env.declare(
+            item.name,
+            v,
+            false,
+            bindingIsFloat(item.value, info.env, item.ty),
+            bindingIsWideInt(item.value, info.env, item.ty),
+          );
         }
       }
     }
@@ -250,7 +317,8 @@ export class Interp {
       for (const item of info.ast.items) {
         if (item.kind !== 'import') continue;
         const srcInfo = this.resolveImport(item.path, info.file);
-        if (!srcInfo) throw new HRuntimeError(`import 路径无法解析：${item.path}（from ${info.file}）`);
+        if (!srcInfo)
+          throw new HRuntimeError(`import 路径无法解析：${item.path}（from ${info.file}）`);
         if (item.spec.t === 'glob') {
           info.env.declare(item.spec.alias, { __ns: true, env: srcInfo.env }, false);
         } else if (item.spec.t === 'single') {
@@ -259,15 +327,29 @@ export class Interp {
             throw new HRuntimeError(`import 失败："${name}" 未被 ${srcInfo.file} export（M3）`);
           }
           const bind = srcInfo.env.lookup(name);
-          info.env.declare(item.spec.alias ?? name, bind ? bind.value : undefined, false, bind?.floatTy, bind?.wideIntTy);
+          info.env.declare(
+            item.spec.alias ?? name,
+            bind ? bind.value : undefined,
+            false,
+            bind?.floatTy,
+            bind?.wideIntTy,
+          );
           if (item.spec.alias) registerTypeAlias(item.spec.alias, bind?.value);
         } else {
           for (const it of item.spec.items) {
             if (!srcInfo.exports.has(it.name)) {
-              throw new HRuntimeError(`import 失败："${it.name}" 未被 ${srcInfo.file} export（M3）`);
+              throw new HRuntimeError(
+                `import 失败："${it.name}" 未被 ${srcInfo.file} export（M3）`,
+              );
             }
             const bind = srcInfo.env.lookup(it.name);
-            info.env.declare(it.alias ?? it.name, bind ? bind.value : undefined, false, bind?.floatTy, bind?.wideIntTy);
+            info.env.declare(
+              it.alias ?? it.name,
+              bind ? bind.value : undefined,
+              false,
+              bind?.floatTy,
+              bind?.wideIntTy,
+            );
             if (it.alias) registerTypeAlias(it.alias, bind?.value);
           }
         }
@@ -281,7 +363,9 @@ export class Interp {
         const hit = info.env.lookup(item.name);
         if (hit && isBlockRes(hit.value)) {
           const marker = hit.value as HBlockRes;
-          const text = await this.renderBlockres(marker as unknown as { __blockres: true; item: A.Item; module: string });
+          const text = await this.renderBlockres(
+            marker as unknown as { __blockres: true; item: A.Item; module: string },
+          );
           for (const [, mod] of this.modules) {
             for (const [, binding] of mod.env.vars) {
               if (binding.value === marker) binding.value = text;
@@ -308,7 +392,10 @@ export class Interp {
 
   /** #L-22：$host.make 构造实现 —— 结构体 / 枚举变体（带字段校验） */
   private hostMake(name: string, payload?: unknown): unknown {
-    if (typeof name !== 'string') throw new HRuntimeError('$host.make：第一个参数必须是类型名字符串（如 "Entity" / "Status::Ok"）');
+    if (typeof name !== 'string')
+      throw new HRuntimeError(
+        '$host.make：第一个参数必须是类型名字符串（如 "Entity" / "Status::Ok"）',
+      );
     if (name.includes('::')) {
       // ---- 枚举变体：Family::Variant ----
       const idx = name.indexOf('::');
@@ -319,38 +406,56 @@ export class Interp {
       if (family === 'Option' || family === 'Result') {
         const want = family === 'Option' ? ['Some', 'None'] : ['Ok', 'Err'];
         if (!want.includes(variant)) {
-          throw new HRuntimeError(`$host.make：prelude 枚举 ${family} 的变体是 ${want.join('/')}（got "${variant}"）`);
+          throw new HRuntimeError(
+            `$host.make：prelude 枚举 ${family} 的变体是 ${want.join('/')}（got "${variant}"）`,
+          );
         }
         if (variant === 'None') return noneV();
         const v = Array.isArray(payload) ? payload[0] : payload;
-        if (v === undefined) throw new HRuntimeError(`$host.make：${family}::${variant} 需要 1 个载荷值（元组形式 [v] 或单值）`);
+        if (v === undefined)
+          throw new HRuntimeError(
+            `$host.make：${family}::${variant} 需要 1 个载荷值（元组形式 [v] 或单值）`,
+          );
         return family === 'Option' ? someV(v) : variant === 'Ok' ? okV(v) : errV(v);
       }
       const enumItem = this.enums.get(family);
       if (!enumItem || enumItem.kind !== 'enum') {
-        throw new HRuntimeError(`$host.make：未知枚举族 "${family}"（已知族：${[...this.enums.keys()].slice(0, 8).join('、')}…）`);
+        throw new HRuntimeError(
+          `$host.make：未知枚举族 "${family}"（已知族：${[...this.enums.keys()].slice(0, 8).join('、')}…）`,
+        );
       }
       const vd = enumItem.variants.find((v) => v.name === variant);
       if (!vd) {
-        throw new HRuntimeError(`$host.make：枚举 ${family} 没有变体 "${variant}"（已知变体：${enumItem.variants.map((v) => v.name).join('、')}）`);
+        throw new HRuntimeError(
+          `$host.make：枚举 ${family} 没有变体 "${variant}"（已知变体：${enumItem.variants.map((v) => v.name).join('、')}）`,
+        );
       }
       if (payload === undefined || payload === null) {
-        if (vd.fields) throw new HRuntimeError(`$host.make：变体 ${family}::${variant} 携带字段，需要提供 payload`);
+        if (vd.fields)
+          throw new HRuntimeError(
+            `$host.make：变体 ${family}::${variant} 携带字段，需要提供 payload`,
+          );
         return enumOf(enumItem.name, variant);
       }
       if (Array.isArray(payload)) {
         // 元组变体：payload = 数组（按位）
         if (!vd.fields || !('tuple' in vd.fields)) {
-          throw new HRuntimeError(`$host.make：变体 ${family}::${variant} 不是元组变体（got 数组 payload）`);
+          throw new HRuntimeError(
+            `$host.make：变体 ${family}::${variant} 不是元组变体（got 数组 payload）`,
+          );
         }
         if (payload.length !== vd.fields.tuple.length) {
-          throw new HRuntimeError(`$host.make：变体 ${family}::${variant} 需要 ${vd.fields.tuple.length} 个元组字段，got ${payload.length}`);
+          throw new HRuntimeError(
+            `$host.make：变体 ${family}::${variant} 需要 ${vd.fields.tuple.length} 个元组字段，got ${payload.length}`,
+          );
         }
         return enumOf(enumItem.name, variant, { tuple: [...payload] });
       }
       if (typeof payload === 'object') {
         if (!vd.fields || !('named' in vd.fields)) {
-          throw new HRuntimeError(`$host.make：变体 ${family}::${variant} 不是命名字段变体（got 对象 payload）`);
+          throw new HRuntimeError(
+            `$host.make：变体 ${family}::${variant} 不是命名字段变体（got 对象 payload）`,
+          );
         }
         const named: Record<string, unknown> = {};
         for (const fd of vd.fields.named) {
@@ -360,26 +465,41 @@ export class Interp {
         }
         for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
           if (!vd.fields.named.some((fd) => fd.name === k)) {
-            throw new HRuntimeError(`$host.make：变体 ${family}::${variant} 没有字段 "${k}"（多余字段）`);
+            throw new HRuntimeError(
+              `$host.make：变体 ${family}::${variant} 没有字段 "${k}"（多余字段）`,
+            );
           }
           named[k] = v;
         }
         return enumOf(enumItem.name, variant, { named });
       }
-      throw new HRuntimeError(`$host.make：变体 ${family}::${variant} 的 payload 必须是对象（命名字段）或数组（元组）`);
+      throw new HRuntimeError(
+        `$host.make：变体 ${family}::${variant} 的 payload 必须是对象（命名字段）或数组（元组）`,
+      );
     }
     // ---- 结构体 ----
     const structItem = this.structs.get(name);
     if (!structItem || structItem.kind !== 'struct') {
-      throw new HRuntimeError(`$host.make：未知结构体 "${name}"（可用 this.structs 中注册的名字；枚举变体请用 "Family::Variant"）`);
+      throw new HRuntimeError(
+        `$host.make：未知结构体 "${name}"（可用 this.structs 中注册的名字；枚举变体请用 "Family::Variant"）`,
+      );
     }
-    if (payload === undefined || payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-      throw new HRuntimeError(`$host.make：结构体 ${name} 需要对象形式的字段 payload（got ${Array.isArray(payload) ? '数组' : String(payload)}）`);
+    if (
+      payload === undefined ||
+      payload === null ||
+      typeof payload !== 'object' ||
+      Array.isArray(payload)
+    ) {
+      throw new HRuntimeError(
+        `$host.make：结构体 ${name} 需要对象形式的字段 payload（got ${Array.isArray(payload) ? '数组' : String(payload)}）`,
+      );
     }
     const out: Record<string, unknown> = { __struct: structItem.name };
     for (const fd of structItem.fields) {
       if (!(fd.name in (payload as Record<string, unknown>))) {
-        throw new HRuntimeError(`$host.make：结构体 ${name} 缺少字段 "${fd.name}"（已知字段：${structItem.fields.map((f) => f.name).join('、')}）`);
+        throw new HRuntimeError(
+          `$host.make：结构体 ${name} 缺少字段 "${fd.name}"（已知字段：${structItem.fields.map((f) => f.name).join('、')}）`,
+        );
       }
     }
     for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
@@ -405,18 +525,26 @@ export class Interp {
     // CI cross-platform-tests(win) lane-ask 两例实锤（50ms 空 stdout；mac
     // 同套件全过 —— 斜杠形态一致）。posix 下 nativeSep 与 abs 同形，零副作用。
     const nativeSep = abs.split('/').join(path.sep);
-    return this.modules.get(abs)
-      ?? this.modules.get(norm)
-      ?? this.modules.get(nativeSep)
-      ?? this.modules.get(norm.endsWith('.hsl') ? norm : norm + '.hsl')
-      ?? this.modules.get(nativeSep.endsWith('.hsl') ? nativeSep : nativeSep + '.hsl')
-      ?? this.modules.get(abs.endsWith('.hsl') ? abs : abs + '.hsl');
+    return (
+      this.modules.get(abs) ??
+      this.modules.get(norm) ??
+      this.modules.get(nativeSep) ??
+      this.modules.get(norm.endsWith('.hsl') ? norm : norm + '.hsl') ??
+      this.modules.get(nativeSep.endsWith('.hsl') ? nativeSep : nativeSep + '.hsl') ??
+      this.modules.get(abs.endsWith('.hsl') ? abs : abs + '.hsl')
+    );
   }
 
   // ==========================================================================
   // 调用
   // ==========================================================================
-  async callFn(fnDef: A.FnDef, args: unknown[], module: string, selfVal?: unknown, selfTy?: string): Promise<unknown> {
+  async callFn(
+    fnDef: A.FnDef,
+    args: unknown[],
+    module: string,
+    selfVal?: unknown,
+    selfTy?: string,
+  ): Promise<unknown> {
     const env = new Env(this.modules.get(module)?.env);
     // 参数绑定阶段也可能抛错（参数不足 / 模式不匹配）—— 自类型帧必须与调用同生共死，
     // 否则抛错路径会漏 pop，后续无关函数里的 `Self` 会被解析到上一个 impl 类型。
@@ -429,12 +557,20 @@ export class Interp {
           continue;
         }
         const arg = args[ai++];
-        if (arg === undefined && ai > args.length) throw new HRuntimeError(`函数 ${fnDef.name} 参数不足`);
+        if (arg === undefined && ai > args.length)
+          throw new HRuntimeError(`函数 ${fnDef.name} 参数不足`);
         const binds = new Map<string, { value: unknown; mut: boolean }>();
         if (!this.matchPattern(p.pat, arg, binds, env)) {
           throw new HRuntimeError(`函数 ${fnDef.name} 第 ${ai} 个参数模式不匹配：${debug(arg)}`);
         }
-        for (const [n, b] of binds) env.declare(n, b.value, b.mut || p.mut === true, isFloatTy(p.ty) && p.pat.kind === 'binding', isWideIntTy(p.ty) && p.pat.kind === 'binding');
+        for (const [n, b] of binds)
+          env.declare(
+            n,
+            b.value,
+            b.mut || p.mut === true,
+            isFloatTy(p.ty) && p.pat.kind === 'binding',
+            isWideIntTy(p.ty) && p.pat.kind === 'binding',
+          );
       }
       this.frames.push({ ret: fnDef.ret, module, name: fnDef.name });
       try {
@@ -451,7 +587,15 @@ export class Interp {
     }
   }
 
-  async callClosure(closure: { params: { pat: A.Pattern; ty?: A.HType }[]; body: A.Expr; env: Env; isAsync: boolean }, args: unknown[]): Promise<unknown> {
+  async callClosure(
+    closure: {
+      params: { pat: A.Pattern; ty?: A.HType }[];
+      body: A.Expr;
+      env: Env;
+      isAsync: boolean;
+    },
+    args: unknown[],
+  ): Promise<unknown> {
     const env = new Env(closure.env);
     for (let i = 0; i < closure.params.length; i++) {
       const p = closure.params[i]!;
@@ -459,7 +603,14 @@ export class Interp {
       if (!this.matchPattern(p.pat, args[i], binds, env)) {
         throw new HRuntimeError(`闭包第 ${i + 1} 个参数模式不匹配：${debug(args[i])}`);
       }
-      for (const [n, b] of binds) env.declare(n, b.value, b.mut, isFloatTy(p.ty) && p.pat.kind === 'binding', isWideIntTy(p.ty) && p.pat.kind === 'binding');
+      for (const [n, b] of binds)
+        env.declare(
+          n,
+          b.value,
+          b.mut,
+          isFloatTy(p.ty) && p.pat.kind === 'binding',
+          isWideIntTy(p.ty) && p.pat.kind === 'binding',
+        );
     }
     this.frames.push({ module: '<closure>', name: '<closure>' });
     try {
@@ -478,7 +629,9 @@ export class Interp {
     if (args.length !== graphDef.params.length && graphDef.params.length > 0) {
       // 参数可能省略尾参
       if (args.length > graphDef.params.length) {
-        throw new HRuntimeError(`graph ${graphDef.name} 期望 ${graphDef.params.length} 个参数，得到 ${args.length}`);
+        throw new HRuntimeError(
+          `graph ${graphDef.name} 期望 ${graphDef.params.length} 个参数，得到 ${args.length}`,
+        );
       }
     }
     for (let i = 0; i < graphDef.params.length; i++) {
@@ -508,10 +661,20 @@ export class Interp {
       if (gs.t === 'node') {
         const d = gs.decl;
         const v = d.init ? await this.evalExpr(d.init, env) : { __uninit: d.name };
-        env.declare(d.name, v, d.mut, bindingIsFloat(d.init, env, d.ty), bindingIsWideInt(d.init, env, d.ty));
+        env.declare(
+          d.name,
+          v,
+          d.mut,
+          bindingIsFloat(d.init, env, d.ty),
+          bindingIsWideInt(d.init, env, d.ty),
+        );
         if (this.hostApi) {
           const host = this.hostApi as { events?: { emit: (n: string, d: unknown) => void } };
-          host.events?.emit('node', { graph: this.graphStack[this.graphStack.length - 1]?.name, node: d.name, initialized: d.init !== undefined });
+          host.events?.emit('node', {
+            graph: this.graphStack[this.graphStack.length - 1]?.name,
+            node: d.name,
+            initialized: d.init !== undefined,
+          });
         }
       } else if (gs.t === 'edge') {
         // 已在 callGraph 收集
@@ -534,7 +697,11 @@ export class Interp {
   private async registerItemLocal(item: A.Item, env: Env, moduleInfo: ModuleInfo): Promise<void> {
     switch (item.kind) {
       case 'fn':
-        env.declare(item.fn.name, { __fn: true, def: item.fn, module: moduleInfo.file, name: item.fn.name }, false);
+        env.declare(
+          item.fn.name,
+          { __fn: true, def: item.fn, module: moduleInfo.file, name: item.fn.name },
+          false,
+        );
         break;
       case 'struct':
         this.structs.set(item.name, item);
@@ -546,11 +713,21 @@ export class Interp {
         break;
       case 'const': {
         const v = await this.evalExpr(item.value, env);
-        env.declare(item.name, v, false, bindingIsFloat(item.value, env, item.ty), bindingIsWideInt(item.value, env, item.ty));
+        env.declare(
+          item.name,
+          v,
+          false,
+          bindingIsFloat(item.value, env, item.ty),
+          bindingIsWideInt(item.value, env, item.ty),
+        );
         break;
       }
       case 'graph':
-        env.declare(item.graph.name, { __graph: true, def: item.graph, module: moduleInfo.file, name: item.graph.name }, false);
+        env.declare(
+          item.graph.name,
+          { __graph: true, def: item.graph, module: moduleInfo.file, name: item.graph.name },
+          false,
+        );
         break;
       default:
         break;
@@ -640,9 +817,10 @@ export class Interp {
         return v; // & / &mut / * —— 解释器透明
       }
       case 'assign': {
-        const value = e.op === '='
-          ? await this.evalExpr(e.value, env)
-          : await this.evalCompound(e.op, e.target, e.value, env);
+        const value =
+          e.op === '='
+            ? await this.evalExpr(e.value, env)
+            : await this.evalCompound(e.op, e.target, e.value, env);
         this.assignPlace(e.target, value, env);
         return undefined;
       }
@@ -659,7 +837,8 @@ export class Interp {
         const idx = await this.evalExpr(e.index, env);
         if (Array.isArray(recv)) {
           const i = Number(idx);
-          if (i < 0 || i >= recv.length) throw new HRuntimeError(`索引越界：${i}（len=${recv.length}）`);
+          if (i < 0 || i >= recv.length)
+            throw new HRuntimeError(`索引越界：${i}（len=${recv.length}）`);
           return recv[i];
         }
         if (recv instanceof Map) return recv.get(idx);
@@ -719,10 +898,17 @@ export class Interp {
       case 'struct':
         return await this.evalStructExpr(e, env);
       case 'closure':
-        return { __closure: true, params: e.params, body: e.body, env, isAsync: e.isAsync } as unknown as HValue;
+        return {
+          __closure: true,
+          params: e.params,
+          body: e.body,
+          env,
+          isAsync: e.isAsync,
+        } as unknown as HValue;
       case 'if': {
         const c = await this.evalExpr(e.cond, env);
-        if (typeof c !== 'boolean') throw new HRuntimeError(`if 条件必须是 bool（S1：零隐式转换），得到 ${debug(c)}`);
+        if (typeof c !== 'boolean')
+          throw new HRuntimeError(`if 条件必须是 bool（S1：零隐式转换），得到 ${debug(c)}`);
         if (c) return await this.evalExpr(e.then, env);
         if (e.els) return await this.evalExpr(e.els, env);
         return undefined;
@@ -764,7 +950,8 @@ export class Interp {
       case 'while': {
         for (;;) {
           const c = await this.evalExpr(e.cond, env);
-          if (typeof c !== 'boolean') throw new HRuntimeError(`while 条件必须是 bool（S1），得到 ${debug(c)}`);
+          if (typeof c !== 'boolean')
+            throw new HRuntimeError(`while 条件必须是 bool（S1），得到 ${debug(c)}`);
           if (!c) return undefined;
           try {
             await this.evalExpr(e.body, env);
@@ -821,7 +1008,8 @@ export class Interp {
           } else if (Array.isArray(iter)) items = iter;
           else if (typeof iter === 'string') items = [...iter];
           else if (iter instanceof Map) items = [...iter.entries()].map(([k, v]) => [k, v]);
-          else if (typeof iter === 'number') throw new HRuntimeError('for-in 数值请使用范围表达式 a..b');
+          else if (typeof iter === 'number')
+            throw new HRuntimeError('for-in 数值请使用范围表达式 a..b');
           else throw new HRuntimeError(`${typeNameOf(iter)} 不可迭代`);
         }
         for (const item of items) {
@@ -874,11 +1062,13 @@ export class Interp {
   private async evalBinary(e: A.Expr & { kind: 'binary' }, env: Env): Promise<unknown> {
     if (e.op === '&&' || e.op === '||') {
       const l = await this.evalExpr(e.lhs, env);
-      if (typeof l !== 'boolean') throw new HRuntimeError(`逻辑运算左操作数必须是 bool（S1），得到 ${debug(l)}`);
+      if (typeof l !== 'boolean')
+        throw new HRuntimeError(`逻辑运算左操作数必须是 bool（S1），得到 ${debug(l)}`);
       if (e.op === '&&' && !l) return false;
       if (e.op === '||' && l) return true;
       const r = await this.evalExpr(e.rhs, env);
-      if (typeof r !== 'boolean') throw new HRuntimeError(`逻辑运算右操作数必须是 bool（S1），得到 ${debug(r)}`);
+      if (typeof r !== 'boolean')
+        throw new HRuntimeError(`逻辑运算右操作数必须是 bool（S1），得到 ${debug(r)}`);
       return r;
     }
     const l = await this.evalExpr(e.lhs, env);
@@ -887,16 +1077,19 @@ export class Interp {
       case '+':
         if (typeof l === 'string' && typeof r === 'string') return l + r;
         if (typeof l === 'number' && typeof r === 'number') return l + r;
-        if (typeof l === 'bigint' || typeof r === 'bigint') return BigInt(l as number) + BigInt(r as number);
+        if (typeof l === 'bigint' || typeof r === 'bigint')
+          return BigInt(l as number) + BigInt(r as number);
         if (Array.isArray(l) && Array.isArray(r)) return [...l, ...r];
         throw new HRuntimeError(`"+" 不能用于 ${typeNameOf(l)} 与 ${typeNameOf(r)}`);
       case '-':
         if (typeof l === 'number' && typeof r === 'number') return l - r;
-        if (typeof l === 'bigint' || typeof r === 'bigint') return BigInt(l as number) - BigInt(r as number);
+        if (typeof l === 'bigint' || typeof r === 'bigint')
+          return BigInt(l as number) - BigInt(r as number);
         throw new HRuntimeError(`"-" 不能用于 ${typeNameOf(l)} 与 ${typeNameOf(r)}`);
       case '*':
         if (typeof l === 'number' && typeof r === 'number') return l * r;
-        if (typeof l === 'bigint' || typeof r === 'bigint') return BigInt(l as number) * BigInt(r as number);
+        if (typeof l === 'bigint' || typeof r === 'bigint')
+          return BigInt(l as number) * BigInt(r as number);
         throw new HRuntimeError(`"*" 不能用于 ${typeNameOf(l)} 与 ${typeNameOf(r)}`);
       case '/':
         if (typeof l === 'number' && typeof r === 'number') {
@@ -928,7 +1121,11 @@ export class Interp {
           return BigInt(l as number) % BigInt(r as number);
         }
         throw new HRuntimeError(`"%" 不能用于 ${typeNameOf(l)} 与 ${typeNameOf(r)}`);
-      case '&': case '|': case '^': case '<<': case '>>': {
+      case '&':
+      case '|':
+      case '^':
+      case '<<':
+      case '>>': {
         // v0.2.58 修复（实测复现）：位运算的 JS 32 位语义静默泄漏 ——
         // `1i64 << 40` 此前返回 256（JS 把移位量掩码到 5 位，40&31=8 → 1<<8），
         // `3i64 << 33` 返回 6；bigint 操作数的 `& | ^` 也被 Number() 压回
@@ -942,43 +1139,70 @@ export class Interp {
         // 最差结果。bigint 移位量 ≥128（i128 最宽合法上界）同样报错；
         // 更窄类型的精确域检查归 dhv（Rust）静态侧（与 `/` 的浮点性
         // 探测同款「完整类型推导归 dhv」分工）。
-        if (typeof l === 'bigint' || typeof r === 'bigint'
-          || exprWideInt(e.lhs, env) || exprWideInt(e.rhs, env)) {
-          const lb = BigInt(l as bigint), rb = BigInt(r as bigint);
+        if (
+          typeof l === 'bigint' ||
+          typeof r === 'bigint' ||
+          exprWideInt(e.lhs, env) ||
+          exprWideInt(e.rhs, env)
+        ) {
+          const lb = BigInt(l as bigint),
+            rb = BigInt(r as bigint);
           if (e.op === '&') return lb & rb;
           if (e.op === '|') return lb | rb;
           if (e.op === '^') return lb ^ rb;
           if (e.op === '<<' || e.op === '>>') {
-            if (rb < 0n || rb >= 128n) throw new HRuntimeError(`移位量越界（宽整型 0..127）：${debug(r)}`);
+            if (rb < 0n || rb >= 128n)
+              throw new HRuntimeError(`移位量越界（宽整型 0..127）：${debug(r)}`);
             return e.op === '<<' ? lb << rb : lb >> rb;
           }
         }
-        const ln = Number(l), rn = Number(r);
-        if (!Number.isFinite(ln) || !Number.isFinite(rn)) throw new HRuntimeError(`位运算不能用于 ${debug(l)} 与 ${debug(r)}`);
+        const ln = Number(l),
+          rn = Number(r);
+        if (!Number.isFinite(ln) || !Number.isFinite(rn))
+          throw new HRuntimeError(`位运算不能用于 ${debug(l)} 与 ${debug(r)}`);
         if (e.op === '&') return ln & rn;
         if (e.op === '|') return ln | rn;
         if (e.op === '^') return ln ^ rn;
         if (e.op === '<<' || e.op === '>>') {
-          if (rn < 0 || rn >= 32) throw new HRuntimeError(`移位量越界（32 位类型：0..31）：${debug(r)}`);
+          if (rn < 0 || rn >= 32)
+            throw new HRuntimeError(`移位量越界（32 位类型：0..31）：${debug(r)}`);
           return e.op === '<<' ? ln << rn : ln >> rn;
         }
         throw new HRuntimeError(`位运算符 ${e.op} 不能到达此处（内部一致性）`);
       }
-      case '==': return deepEq(l, r);
-      case '!=': return !deepEq(l, r);
-      case '<': case '>': case '<=': case '>=': {
+      case '==':
+        return deepEq(l, r);
+      case '!=':
+        return !deepEq(l, r);
+      case '<':
+      case '>':
+      case '<=':
+      case '>=': {
         if (typeof l === 'string' && typeof r === 'string') {
           return e.op === '<' ? l < r : e.op === '>' ? l > r : e.op === '<=' ? l <= r : l >= r;
         }
-        const ln = Number(l), rn = Number(r);
-        if (Number.isNaN(ln) || Number.isNaN(rn)) throw new HRuntimeError(`比较不能用于 ${debug(l)} 与 ${debug(r)}`);
-        return e.op === '<' ? ln < rn : e.op === '>' ? ln > rn : e.op === '<=' ? ln <= rn : ln >= rn;
+        const ln = Number(l),
+          rn = Number(r);
+        if (Number.isNaN(ln) || Number.isNaN(rn))
+          throw new HRuntimeError(`比较不能用于 ${debug(l)} 与 ${debug(r)}`);
+        return e.op === '<'
+          ? ln < rn
+          : e.op === '>'
+            ? ln > rn
+            : e.op === '<='
+              ? ln <= rn
+              : ln >= rn;
       }
     }
     throw new HRuntimeError(`未知二元运算 ${e.op}`);
   }
 
-  private async evalCompound(op: string, target: A.Expr, valueExpr: A.Expr, env: Env): Promise<unknown> {
+  private async evalCompound(
+    op: string,
+    target: A.Expr,
+    valueExpr: A.Expr,
+    env: Env,
+  ): Promise<unknown> {
     const cur = await this.evalExpr(target, env);
     const rhs = await this.evalExpr(valueExpr, env);
     const binOp = op.slice(0, -1); // "+=" -> "+"
@@ -986,17 +1210,20 @@ export class Interp {
       case '+':
         if (typeof cur === 'string' && typeof rhs === 'string') return cur + rhs;
         if (typeof cur === 'number' && typeof rhs === 'number') return cur + rhs;
-        if (typeof cur === 'bigint' || typeof rhs === 'bigint') return BigInt(cur as number) + BigInt(rhs as number);
+        if (typeof cur === 'bigint' || typeof rhs === 'bigint')
+          return BigInt(cur as number) + BigInt(rhs as number);
         throw new HRuntimeError(`"${op}" 不能用于 ${typeNameOf(cur)} 与 ${typeNameOf(rhs)}`);
       case '-':
         if (typeof cur === 'number' && typeof rhs === 'number') return cur - rhs;
-        if (typeof cur === 'bigint' || typeof rhs === 'bigint') return BigInt(cur as number) - BigInt(rhs as number);
+        if (typeof cur === 'bigint' || typeof rhs === 'bigint')
+          return BigInt(cur as number) - BigInt(rhs as number);
         throw new HRuntimeError(`"${op}" 不能用于 ${typeNameOf(cur)} 与 ${typeNameOf(rhs)}`);
       case '*':
         if (typeof cur === 'number' && typeof rhs === 'number') return cur * rhs;
         // v0.2.62：补 bigint 分支（与 evalBinary '*' 对齐）—— 此前 `x *= 大整数`
         // 落入错误分支报「int 与 float」（typeNameOf 把 bigint 误标为 float）。
-        if (typeof cur === 'bigint' || typeof rhs === 'bigint') return BigInt(cur as number) * BigInt(rhs as number);
+        if (typeof cur === 'bigint' || typeof rhs === 'bigint')
+          return BigInt(cur as number) * BigInt(rhs as number);
         throw new HRuntimeError(`"${op}" 不能用于 ${typeNameOf(cur)} 与 ${typeNameOf(rhs)}`);
       case '/':
         if (typeof cur === 'number' && typeof rhs === 'number') {
@@ -1101,14 +1328,16 @@ export class Interp {
   }
 
   private readField(recv: unknown, name: string | number): unknown {
-    if (recv === undefined || recv === null) throw new HRuntimeError(`对 unit/None 解引用字段 "${name}"`);
+    if (recv === undefined || recv === null)
+      throw new HRuntimeError(`对 unit/None 解引用字段 "${name}"`);
     if (Array.isArray(recv)) {
       if (typeof name === 'number') return recv[name];
       throw new HRuntimeError(`数组字段访问必须是数字下标`);
     }
     if (isStruct(recv)) return (recv as Record<string, unknown>)[name as string];
     if (isEnum(recv)) {
-      if (recv.payload?.named && (name as string) in recv.payload.named) return recv.payload.named[name as string];
+      if (recv.payload?.named && (name as string) in recv.payload.named)
+        return recv.payload.named[name as string];
       if (recv.payload?.tuple && typeof name === 'number') return recv.payload.tuple[name];
       throw new HRuntimeError(`枚举 ${recv.__enum}::${recv.variant} 没有字段 "${name}"`);
     }
@@ -1118,7 +1347,7 @@ export class Interp {
     }
     if (typeof recv === 'object') {
       const v = (recv as Record<string, unknown>)[name as string];
-      if (v === undefined && !(name as string in (recv as object))) {
+      if (v === undefined && !((name as string) in (recv as object))) {
         throw new HRuntimeError(`对象没有字段 "${name}"`);
       }
       return v;
@@ -1149,7 +1378,8 @@ export class Interp {
       const [a, b] = segs as [string, string];
       if (a === 'Option' && b === 'None') return noneV();
       if (a === 'Option' && b === 'Some') throw new HRuntimeError('Some 需要参数：Option::Some(v)');
-      if (a === 'Result' && (b === 'Ok' || b === 'Err')) throw new HRuntimeError(`${b} 需要参数：Result::${b}(v)`);
+      if (a === 'Result' && (b === 'Ok' || b === 'Err'))
+        throw new HRuntimeError(`${b} 需要参数：Result::${b}(v)`);
       const enumItem = this.enums.get(a);
       if (enumItem && enumItem.kind === 'enum') {
         const variant = enumItem.variants.find((v) => v.name === b);
@@ -1206,13 +1436,24 @@ export class Interp {
         // graph 调用约定：GraphName::run(args)（BNF v1.3）
         const gval = env.lookup(a);
         if (gval && isGraphVal(gval.value) && b === 'run') {
-          return await this.callGraph((gval.value as { def: A.GraphDef; module: string }).def, args, (gval.value as { module: string }).module);
+          return await this.callGraph(
+            (gval.value as { def: A.GraphDef; module: string }).def,
+            args,
+            (gval.value as { module: string }).module,
+          );
         }
         // 结构体/ trait 静态方法（impl 中无 self 参数的 fn）
-        const implEntry = this.impls.get(a === 'Self' ? this.currentSelfTy() ?? a : a);
+        const implEntry = this.impls.get(a === 'Self' ? (this.currentSelfTy() ?? a) : a);
         if (implEntry) {
           const entry = implEntry.inherent.get(b);
-          if (entry) return await this.callFn(entry.fn, args, entry.module, undefined, a === 'Self' ? this.currentSelfTy() : a);
+          if (entry)
+            return await this.callFn(
+              entry.fn,
+              args,
+              entry.module,
+              undefined,
+              a === 'Self' ? this.currentSelfTy() : a,
+            );
         }
         // trait 默认方法（静态调用）
         const traitItem = this.traits.get(a);
@@ -1223,7 +1464,9 @@ export class Interp {
           // HSL 语义内：未经实例的 trait 方法必须报错。
           if (ti?.fn) {
             if (!ti.fn.body) {
-              throw new HRuntimeError(`${a}::${b} 是 trait 声明（无默认实现），不能静态调用；请用实例方法 obj.${b}(...)`);
+              throw new HRuntimeError(
+                `${a}::${b} 是 trait 声明（无默认实现），不能静态调用；请用实例方法 obj.${b}(...)`,
+              );
             }
             return await this.callFn(ti.fn, args, this.moduleOfItem(traitItem));
           }
@@ -1239,9 +1482,28 @@ export class Interp {
         const hit = env.lookup(n0);
         if (hit) {
           const v = hit.value;
-          if (isGraphVal(v)) return await this.callGraph((v as { def: A.GraphDef; module: string }).def, args, (v as { module: string }).module);
-          if (isFn(v)) return await this.callFn((v as { def: A.FnDef; module: string }).def, args, (v as { module: string }).module);
-          if (isClosure(v)) return await this.callClosure(v as unknown as { params: { pat: A.Pattern }[]; body: A.Expr; env: Env; isAsync: boolean }, args);
+          if (isGraphVal(v))
+            return await this.callGraph(
+              (v as { def: A.GraphDef; module: string }).def,
+              args,
+              (v as { module: string }).module,
+            );
+          if (isFn(v))
+            return await this.callFn(
+              (v as { def: A.FnDef; module: string }).def,
+              args,
+              (v as { module: string }).module,
+            );
+          if (isClosure(v))
+            return await this.callClosure(
+              v as unknown as {
+                params: { pat: A.Pattern }[];
+                body: A.Expr;
+                env: Env;
+                isAsync: boolean;
+              },
+              args,
+            );
           if (isNativeFnVal(v)) return await (v as NativeFn).fn(args, { hostApi: this.hostApi });
         }
         throw new HRuntimeError(`"${n0}" 不是可调用项`);
@@ -1249,9 +1511,24 @@ export class Interp {
       // 多段路径调用（Trait::method 形式等）
       const v = env.lookup(segs.join('::'));
       if (v) {
-        if (isFn(v.value)) return await this.callFn((v.value as { def: A.FnDef; module: string }).def, args, (v.value as { module: string }).module);
-        if (isClosure(v.value)) return await this.callClosure(v.value as unknown as { params: { pat: A.Pattern }[]; body: A.Expr; env: Env; isAsync: boolean }, args);
-        if (isNativeFnVal(v.value)) return await (v.value as NativeFn).fn(args, { hostApi: this.hostApi });
+        if (isFn(v.value))
+          return await this.callFn(
+            (v.value as { def: A.FnDef; module: string }).def,
+            args,
+            (v.value as { module: string }).module,
+          );
+        if (isClosure(v.value))
+          return await this.callClosure(
+            v.value as unknown as {
+              params: { pat: A.Pattern }[];
+              body: A.Expr;
+              env: Env;
+              isAsync: boolean;
+            },
+            args,
+          );
+        if (isNativeFnVal(v.value))
+          return await (v.value as NativeFn).fn(args, { hostApi: this.hostApi });
       }
       throw new HRuntimeError(`无法调用 "${segs.join('::')}"`);
     }
@@ -1265,14 +1542,32 @@ export class Interp {
       const args: unknown[] = [];
       for (const a of e.args) args.push(await this.evalExpr(a, env));
       if (typeof f === 'function') return await (f as (...x: unknown[]) => unknown)(...args);
-      if (isClosure(f)) return await this.callClosure(f as unknown as { params: { pat: A.Pattern }[]; body: A.Expr; env: Env; isAsync: boolean }, args);
+      if (isClosure(f))
+        return await this.callClosure(
+          f as unknown as {
+            params: { pat: A.Pattern }[];
+            body: A.Expr;
+            env: Env;
+            isAsync: boolean;
+          },
+          args,
+        );
       throw new HRuntimeError(`字段 "${callee.name}" 不是可调用项`);
     }
     const cv = await this.evalExpr(callee, env);
     const args: unknown[] = [];
     for (const a of e.args) args.push(await this.evalExpr(a, env));
-    if (isClosure(cv)) return await this.callClosure(cv as unknown as { params: { pat: A.Pattern }[]; body: A.Expr; env: Env; isAsync: boolean }, args);
-    if (isFn(cv)) return await this.callFn((cv as { def: A.FnDef; module: string }).def, args, (cv as { module: string }).module);
+    if (isClosure(cv))
+      return await this.callClosure(
+        cv as unknown as { params: { pat: A.Pattern }[]; body: A.Expr; env: Env; isAsync: boolean },
+        args,
+      );
+    if (isFn(cv))
+      return await this.callFn(
+        (cv as { def: A.FnDef; module: string }).def,
+        args,
+        (cv as { module: string }).module,
+      );
     throw new HRuntimeError(`不可调用的值：${typeNameOf(cv)}`);
   }
 
@@ -1284,12 +1579,18 @@ export class Interp {
   }
 
   // ---- 方法派发 ----
-  private async evalMethod(e: A.Expr & { kind: 'method' }, env: Env, extraArgs?: A.Expr[]): Promise<unknown> {
+  private async evalMethod(
+    e: A.Expr & { kind: 'method' },
+    env: Env,
+    extraArgs?: A.Expr[],
+  ): Promise<unknown> {
     const recv = await this.evalExpr(e.recv, env);
     const argExprs = extraArgs ?? e.args;
     const args: unknown[] = [];
     for (const a of argExprs) args.push(await this.evalExpr(a, env));
-    const generics = e.generics?.map((t) => (t.kind === 'path' ? t.segs.join('::') : '')).filter(Boolean) as string[];
+    const generics = e.generics
+      ?.map((t) => (t.kind === 'path' ? t.segs.join('::') : ''))
+      .filter(Boolean) as string[];
 
     const name = e.name;
 
@@ -1318,7 +1619,16 @@ export class Interp {
     const builtin = builtinMethodFor(recv, name);
     if (builtin) {
       const ctx: MethodCtx = {
-        call: (closure, cargs) => this.callClosure(closure as unknown as { params: { pat: A.Pattern }[]; body: A.Expr; env: Env; isAsync: boolean }, cargs),
+        call: (closure, cargs) =>
+          this.callClosure(
+            closure as unknown as {
+              params: { pat: A.Pattern }[];
+              body: A.Expr;
+              env: Env;
+              isAsync: boolean;
+            },
+            cargs,
+          ),
         generics,
       };
       if (builtin.mutating && isPlaceExpr(e.recv)) {
@@ -1330,7 +1640,8 @@ export class Interp {
     // 3. foreign 对象方法直通
     if (recv && typeof recv === 'object' && !Array.isArray(recv) && !(recv instanceof Map)) {
       const f = (recv as Record<string, unknown>)[name];
-      if (typeof f === 'function') return await (f as (...x: unknown[]) => unknown).apply(recv, args);
+      if (typeof f === 'function')
+        return await (f as (...x: unknown[]) => unknown).apply(recv, args);
     }
 
     throw new HRuntimeError(`${typeNameOf(recv)} 没有方法 "${name}"`);
@@ -1339,7 +1650,8 @@ export class Interp {
   // ---- 结构体/枚举字面量 ----
   private async evalStructExpr(e: A.Expr & { kind: 'struct' }, env: Env): Promise<unknown> {
     // v0.2.73：`Self { .. }` —— impl 方法体内 Self 指向该 impl 的接收者类型
-    const segs = e.segs.length === 1 && e.segs[0] === 'Self' ? [this.currentSelfTy() ?? 'Self'] : e.segs;
+    const segs =
+      e.segs.length === 1 && e.segs[0] === 'Self' ? [this.currentSelfTy() ?? 'Self'] : e.segs;
     // 枚举变体（命名负载）
     if (segs.length === 2) {
       const [a, b] = segs as [string, string];
@@ -1347,13 +1659,15 @@ export class Interp {
       if (enumItem && enumItem.kind === 'enum') {
         const variant = enumItem.variants.find((v) => v.name === b);
         if (!variant) throw new HRuntimeError(`枚举 ${a} 没有变体 ${b}`);
-        if (variant.fields && 'tuple' in variant.fields) throw new HRuntimeError(`元组变体 ${a}::${b} 请用调用语法`);
+        if (variant.fields && 'tuple' in variant.fields)
+          throw new HRuntimeError(`元组变体 ${a}::${b} 请用调用语法`);
         const named: Record<string, unknown> = {};
         for (const f of e.fields) {
           if (f.base) {
             const base = await this.evalExpr(f.base, env);
             if (isEnum(base) && base.payload?.named) {
-              for (const [k, v] of Object.entries(base.payload.named)) if (!(k in named)) named[k] = v;
+              for (const [k, v] of Object.entries(base.payload.named))
+                if (!(k in named)) named[k] = v;
             }
             continue;
           }
@@ -1367,7 +1681,8 @@ export class Interp {
         }
         if (variant.fields?.named) {
           for (const fd of variant.fields.named) {
-            if (!(fd.name in named)) throw new HRuntimeError(`变体 ${a}::${b} 缺少字段 "${fd.name}"`);
+            if (!(fd.name in named))
+              throw new HRuntimeError(`变体 ${a}::${b} 缺少字段 "${fd.name}"`);
           }
         }
         // L-1：族名取注册表 item 原名（a 可能是 import 别名，值必须归一到原名族）
@@ -1378,13 +1693,15 @@ export class Interp {
     if (segs.length === 1) {
       const name = segs[0]!;
       const structItem = this.structs.get(name);
-      if (!structItem || structItem.kind !== 'struct') throw new HRuntimeError(`未知的结构体 "${name}"`);
+      if (!structItem || structItem.kind !== 'struct')
+        throw new HRuntimeError(`未知的结构体 "${name}"`);
       const out: Record<string, unknown> = { __struct: name };
       for (const f of e.fields) {
         if (f.base) {
           const base = await this.evalExpr(f.base, env);
           if (isStruct(base)) {
-            for (const [k, v] of Object.entries(base)) if (k !== '__struct' && !(k in out)) out[k] = v;
+            for (const [k, v] of Object.entries(base))
+              if (k !== '__struct' && !(k in out)) out[k] = v;
           }
           continue;
         }
@@ -1453,7 +1770,12 @@ export class Interp {
   }
 
   // ---- 模式匹配 ----
-  matchPattern(pat: A.Pattern, val: unknown, binds: Map<string, { value: unknown; mut: boolean }>, env: Env): boolean {
+  matchPattern(
+    pat: A.Pattern,
+    val: unknown,
+    binds: Map<string, { value: unknown; mut: boolean }>,
+    env: Env,
+  ): boolean {
     switch (pat.kind) {
       case 'wildcard':
         return true;
@@ -1547,7 +1869,11 @@ export class Interp {
             return true;
           }
           // 单元变体
-          return !val.payload || (val.payload.tuple?.length === 0) || Boolean(val.payload.named && Object.keys(val.payload.named).length === 0);
+          return (
+            !val.payload ||
+            val.payload.tuple?.length === 0 ||
+            Boolean(val.payload.named && Object.keys(val.payload.named).length === 0)
+          );
         }
         // 常量路径
         const cv = env.lookup(segs.join('::'))?.value;
@@ -1599,7 +1925,8 @@ export class Interp {
         const n = Number(val);
         const lo = this.patternBoundValue(pat.lo, env);
         const hi = this.patternBoundValue(pat.hi, env);
-        const lon = Number(lo), hin = Number(hi);
+        const lon = Number(lo),
+          hin = Number(hi);
         if (Number.isNaN(n) || Number.isNaN(lon) || Number.isNaN(hin)) return false;
         return pat.inclusive ? n >= lon && n <= hin : n >= lon && n < hin;
       }
@@ -1628,7 +1955,9 @@ export class Interp {
     if (!srcName || srcName === target) return err;
     const fromEntry = this.fromImpls.get(target)?.get(srcName);
     if (!fromEntry) {
-      throw new HRuntimeError(`缺少 From<${srcName}> for ${target} 实现（? 无法自动转换错误类型；§5.9）`);
+      throw new HRuntimeError(
+        `缺少 From<${srcName}> for ${target} 实现（? 无法自动转换错误类型；§5.9）`,
+      );
     }
     return await this.callFn(fromEntry.fn, [err], fromEntry.module);
   }
@@ -1641,9 +1970,11 @@ export class Interp {
     if (t.startsWith('i') || t.startsWith('u')) {
       const n = Number(v);
       if (!Number.isFinite(n)) throw new HRuntimeError(`as ${t} 失败：${debug(v)}`);
-      if (t === 'i64' || t === 'u64' || t === 'isize' || t === 'usize') return BigInt(Math.trunc(n));
+      if (t === 'i64' || t === 'u64' || t === 'isize' || t === 'usize')
+        return BigInt(Math.trunc(n));
       const bits = parseInt(t.slice(1), 10);
-      const mod = bits === 8 ? 256 : bits === 16 ? 65536 : bits === 32 ? 4294967296 : Number.MAX_SAFE_INTEGER;
+      const mod =
+        bits === 8 ? 256 : bits === 16 ? 65536 : bits === 32 ? 4294967296 : Number.MAX_SAFE_INTEGER;
       const s = t.startsWith('i');
       let x = Math.trunc(n) % mod;
       if (s && x > mod / 2 - 1) x -= mod;
@@ -1669,11 +2000,14 @@ export class Interp {
       case 'panic': {
         const exprs = parseExprsFromTokens(toks, '<macro>');
         if (exprs.length === 0) {
-          if (name === 'println' || name === 'eprintln') { (name === 'println' ? this.stdout : this.stderr)(''); return undefined; }
+          if (name === 'println' || name === 'eprintln') {
+            (name === 'println' ? this.stdout : this.stderr)('');
+            return undefined;
+          }
           if (name === 'panic') throw new HRuntimeError('panic!');
         }
         const first = exprs[0]!;
-        if (first.kind !== 'lit' || (first.lit.t !== 'str')) {
+        if (first.kind !== 'lit' || first.lit.t !== 'str') {
           throw new HRuntimeError(`${name}! 第一个参数必须是字符串字面量`);
         }
         const fmt = first.lit.v as string;
@@ -1682,7 +2016,10 @@ export class Interp {
         const text = hslFormat(fmt, args);
         if (name === 'format') return text;
         if (name === 'panic') throw new HRuntimeError(`panic!: ${text}`);
-        if (name === 'print') { this.stdout(text); return undefined; }
+        if (name === 'print') {
+          this.stdout(text);
+          return undefined;
+        }
         (name === 'println' ? this.stdout : this.stderr)(text);
         return undefined;
       }
@@ -1732,12 +2069,17 @@ export class Interp {
         return v;
       }
       default:
-        throw new HRuntimeError(`宏 "${name}" 未在此处展开（用户宏在链接期展开；内建宏：format/vec/println/print/eprintln/panic/assert/assert_eq/dbg）`);
+        throw new HRuntimeError(
+          `宏 "${name}" 未在此处展开（用户宏在链接期展开；内建宏：format/vec/println/print/eprintln/panic/assert/assert_eq/dbg）`,
+        );
     }
   }
 
   // ---- 资源块渲染 ----
-  async renderBlockres(br: { __blockres: true; item: A.Item; module: string }, env?: Env): Promise<string> {
+  async renderBlockres(
+    br: { __blockres: true; item: A.Item; module: string },
+    env?: Env,
+  ): Promise<string> {
     const item = br.item as A.Item & { kind: 'blockres' };
     const moduleEnv = this.modules.get(br.module)?.env ?? env;
     let out = '';
@@ -1747,7 +2089,10 @@ export class Interp {
         // 插值求值（N5：编译期语义在解释器中为首次渲染求值）
         const toks = new Lexer(part.src ?? '', br.module).tokenize();
         const exprs = parseExprsFromTokens(toks, br.module);
-        const v = await this.evalExpr(exprs[0] ?? { kind: 'unit', span: { line: 0, col: 0, file: '' } }, moduleEnv!);
+        const v = await this.evalExpr(
+          exprs[0] ?? { kind: 'unit', span: { line: 0, col: 0, file: '' } },
+          moduleEnv!,
+        );
         out += display(v);
       }
     }
@@ -1809,7 +2154,8 @@ function exprFloaty(e: A.Expr, env?: Env): boolean {
       return false;
     }
     case 'binary':
-      if (['/', '*', '-', '+'].includes(e.op)) return exprFloaty(e.lhs, env) || exprFloaty(e.rhs, env);
+      if (['/', '*', '-', '+'].includes(e.op))
+        return exprFloaty(e.lhs, env) || exprFloaty(e.rhs, env);
       return false;
     case 'unary':
       // 与 backends/body.ts exprKind 同构：`!` 产出 bool，其余（-）沿用操作数
@@ -1831,7 +2177,11 @@ function isFloatTy(ty: A.HType | undefined): boolean {
  * （与 backends/body.ts exprKind、checker litTypeOf 同构）。此前只看注解，
  * `let a = 7.0; let b = 2.0; a / b` 在解释器里按 i64 截断得 3，而 emit 产物为 3.5。
  */
-function bindingIsFloat(init: A.Expr | undefined, env: Env | undefined, ty: A.HType | undefined): boolean {
+function bindingIsFloat(
+  init: A.Expr | undefined,
+  env: Env | undefined,
+  ty: A.HType | undefined,
+): boolean {
   if (isFloatTy(ty)) return true;
   return init !== undefined && exprFloaty(init, env);
 }
@@ -1841,7 +2191,11 @@ function bindingIsFloat(init: A.Expr | undefined, env: Env | undefined, ty: A.HT
  * bindingIsFloat 同构）。此前只看注解，`let w = 1i64; w << 40` 按 32 位处理，
  * 运行期报「移位量越界」（Rust 语义下结果为 2^40）。
  */
-function bindingIsWideInt(init: A.Expr | undefined, env: Env | undefined, ty: A.HType | undefined): boolean {
+function bindingIsWideInt(
+  init: A.Expr | undefined,
+  env: Env | undefined,
+  ty: A.HType | undefined,
+): boolean {
   if (isWideIntTy(ty)) return true;
   return init !== undefined && exprWideInt(init, env);
 }
@@ -1850,7 +2204,14 @@ function bindingIsWideInt(init: A.Expr | undefined, env: Env | undefined, ty: A.
 function isWideIntTy(ty: A.HType | undefined): boolean {
   if (!ty || ty.kind !== 'path') return false;
   const last = ty.segs[ty.segs.length - 1]!;
-  return last === 'i64' || last === 'u64' || last === 'i128' || last === 'u128' || last === 'isize' || last === 'usize';
+  return (
+    last === 'i64' ||
+    last === 'u64' ||
+    last === 'i128' ||
+    last === 'u128' ||
+    last === 'isize' ||
+    last === 'usize'
+  );
 }
 
 /** 宽整型后缀（i64/u64/i128/u128/isize/usize 字面量）集合 */
@@ -1866,7 +2227,9 @@ const WIDE_INT_SUFFIXES = new Set(['i64', 'u64', 'i128', 'u128', 'isize', 'usize
 function exprWideInt(e: A.Expr, env?: Env): boolean {
   switch (e.kind) {
     case 'lit':
-      return e.lit.t === 'int' && WIDE_INT_SUFFIXES.has((e.lit as { suffix?: string }).suffix ?? '');
+      return (
+        e.lit.t === 'int' && WIDE_INT_SUFFIXES.has((e.lit as { suffix?: string }).suffix ?? '')
+      );
     case 'path': {
       if (!env || e.segs.length !== 1) return false;
       return env.lookup(e.segs[0]!)?.wideIntTy === true;
@@ -1875,7 +2238,8 @@ function exprWideInt(e: A.Expr, env?: Env): boolean {
       return isWideIntTy(e.ty);
     }
     case 'binary':
-      if (['+', '-', '*', '/', '%'].includes(e.op)) return exprWideInt(e.lhs, env) || exprWideInt(e.rhs, env);
+      if (['+', '-', '*', '/', '%'].includes(e.op))
+        return exprWideInt(e.lhs, env) || exprWideInt(e.rhs, env);
       return false;
     default:
       return false;
@@ -1919,7 +2283,13 @@ export function treeToTokens(tree: A.TokenTree): Token[] {
   const out: Token[] = [];
   const walk = (t: A.TokenTree) => {
     if (t.t === 'tok') {
-      out.push({ kind: t.tok.kind as 'ident', text: t.tok.text, value: t.tok.value, line: t.tok.line, col: t.tok.col });
+      out.push({
+        kind: t.tok.kind as 'ident',
+        text: t.tok.text,
+        value: t.tok.value,
+        line: t.tok.line,
+        col: t.tok.col,
+      });
     } else {
       out.push({ kind: 'punct', text: t.open, line: 0, col: 0 });
       for (const x of t.items) walk(x);

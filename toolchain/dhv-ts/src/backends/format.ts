@@ -27,6 +27,11 @@ export interface FormatterSpec {
   mode: 'inplace' | 'stdin' | 'none';
   tool: string;
   argv: string[];
+  /** 格式化之后的收尾步（可选；表里以 `post=` 开头的单元格，空白分词）。只许做与排版口径
+   *  绑定的机械清理 —— 如 python：ruff format 把可折行的长代码行折掉后，生成器按格式化前
+   *  文本加的 E501 文件级豁免可能已不再需要，交给 ruff 自己的 RUF100 修复回收（以 ruff 的
+   *  计量为准，这里不重实现行宽算法） */
+  post: string[];
 }
 
 export interface FormatOutcome {
@@ -45,13 +50,22 @@ export function loadFormatterTable(
   text.split('\n').forEach((raw, idx) => {
     const line = raw.replace(/\r$/, '');
     if (!line.trim() || line.startsWith('#')) return;
-    const cells = line.split('\t').map((c) => c.trim()).filter((c) => c.length > 0);
-    const [lang, mode, tool, ...argv] = cells;
+    const cells = line
+      .split('\t')
+      .map((c) => c.trim())
+      .filter((c) => c.length > 0);
+    const [lang, mode, tool, ...rest] = cells;
+    // argv 与收尾步（post=…）同在一行：按单元格前缀分流
+    const post = rest
+      .filter((c) => c.startsWith('post='))
+      .flatMap((c) => c.slice(5).trim().split(/\s+/));
+    const argv = rest.filter((c) => !c.startsWith('post='));
     if (!lang || !mode || !tool || !MODES.has(mode) || (mode !== 'none' && argv.length === 0)) {
       throw new Error(`formatters.tsv 第 ${idx + 1} 行无法解析：${line.slice(0, 80)}`);
     }
-    if (table.has(lang)) throw new Error(`formatters.tsv：语言 ${lang} 重复出现（第 ${idx + 1} 行）`);
-    table.set(lang, { lang, mode: mode as FormatterSpec['mode'], tool, argv });
+    if (table.has(lang))
+      throw new Error(`formatters.tsv：语言 ${lang} 重复出现（第 ${idx + 1} 行）`);
+    table.set(lang, { lang, mode: mode as FormatterSpec['mode'], tool, argv, post });
   });
   return table;
 }
@@ -61,7 +75,10 @@ function findProgram(name: string): string | null {
   const hit = Bun.which(name);
   if (hit) return hit;
   const roots = process.env.HSL_NODE_BIN
-    ? [process.env.HSL_NODE_BIN, path.resolve(import.meta.dir, '..', '..', '..', 'node_modules', '.bin')]
+    ? [
+        process.env.HSL_NODE_BIN,
+        path.resolve(import.meta.dir, '..', '..', '..', 'node_modules', '.bin'),
+      ]
     : [path.resolve(import.meta.dir, '..', '..', '..', 'node_modules', '.bin')];
   for (const root of roots) {
     for (const ext of ['.exe', '.cmd', '']) {
@@ -77,27 +94,58 @@ function quoteCmd(arg: string): string {
   return `"${arg.replaceAll('"', '""')}"`;
 }
 
-interface RunResult { code: number | null; stdout: string; stderr: string }
+interface RunResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
 
-const TIMEOUT_MS = Number(process.env.DHV_FORMAT_TIMEOUT_MS) > 0 ? Number(process.env.DHV_FORMAT_TIMEOUT_MS) : 120_000;
+const TIMEOUT_MS =
+  Number(process.env.DHV_FORMAT_TIMEOUT_MS) > 0
+    ? Number(process.env.DHV_FORMAT_TIMEOUT_MS)
+    : 120_000;
 
-function run(cmd: string, args: string[], opts: { cwd: string; stdin?: Buffer }): Promise<RunResult> {
+function run(
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; stdin?: Buffer },
+): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const batch = /\.(cmd|bat)$/i.test(cmd);
     const child = batch
-      ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${cmd}" ${args.map(quoteCmd).join(' ')}`], {
-        cwd: opts.cwd, windowsVerbatimArguments: true, stdio: ['pipe', 'pipe', 'pipe'],
-      })
+      ? spawn(
+          process.env.ComSpec || 'cmd.exe',
+          ['/d', '/s', '/c', `"${cmd}" ${args.map(quoteCmd).join(' ')}`],
+          {
+            cwd: opts.cwd,
+            windowsVerbatimArguments: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          },
+        )
       : spawn(cmd, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`${path.basename(cmd)} 超时（>${TIMEOUT_MS} ms）`)); }, TIMEOUT_MS);
-    child.stdout.on('data', (d: Buffer) => { out.push(d); });
-    child.stderr.on('data', (d: Buffer) => { err.push(d); });
-    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`${path.basename(cmd)} 超时（>${TIMEOUT_MS} ms）`));
+    }, TIMEOUT_MS);
+    child.stdout.on('data', (d: Buffer) => {
+      out.push(d);
+    });
+    child.stderr.on('data', (d: Buffer) => {
+      err.push(d);
+    });
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout: Buffer.concat(out).toString('utf-8'), stderr: Buffer.concat(err).toString('utf-8') });
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString('utf-8'),
+        stderr: Buffer.concat(err).toString('utf-8'),
+      });
     });
     if (opts.stdin) child.stdin.end(opts.stdin);
     else child.stdin.end();
@@ -106,18 +154,46 @@ function run(cmd: string, args: string[], opts: { cwd: string; stdin?: Buffer })
 
 /** 诊断摘要（完整输出进不了 manifest，只留可定位的前几行） */
 function excerpt(text: string): string {
-  const lines = text.trim().split('\n').filter((l) => l.trim().length > 0);
+  const lines = text
+    .trim()
+    .split('\n')
+    .filter((l) => l.trim().length > 0);
   return lines.slice(0, 4).join(' | ').slice(0, 400);
 }
 
 /** 围栏标记行指纹：sync 协议依赖这些行逐行存在 */
 function fenceCounts(text: string): number[] {
-  return ['@dhv:generated', '@dhv:source-map:', '@dhv:hsl-mirror', '@dhv:end-source-map']
-    .map((m) => text.split('\n').filter((l) => l.includes(m)).length);
+  return ['@dhv:generated', '@dhv:source-map:', '@dhv:hsl-mirror', '@dhv:end-source-map'].map(
+    (m) => text.split('\n').filter((l) => l.includes(m)).length,
+  );
 }
 
 function sameFence(a: number[], b: number[]): boolean {
   return a.length === b.length && a.every((n, i) => n === b[i]);
+}
+
+/** 占位符展开 + 程序定位。needTools = 命令引用 {tools} 但未设置 HSL_HQ_TOOLS；prog = null = PATH 上没有 */
+function expand(
+  argv: string[],
+  absPath: string,
+): { prog: string | null; args: string[]; needTools: boolean } {
+  const toolsRoot = process.env.HSL_HQ_TOOLS;
+  // {repo} = 仓库根（formatters.tsv 里需要仓库内资源时用，如 prettier 的 XML 插件）
+  const repoRoot = path.resolve(import.meta.dir, '..', '..', '..', '..');
+  const expanded = argv.map((a) =>
+    a.replaceAll('{tools}', toolsRoot ?? '{tools}').replaceAll('{repo}', repoRoot),
+  );
+  const progs = expanded[0]!.split('|');
+  let prog: string | null = null;
+  for (const p of progs) {
+    prog = findProgram(p);
+    if (prog) break;
+  }
+  return {
+    prog,
+    args: expanded.slice(1).map((a) => a.replaceAll('{file}', absPath)),
+    needTools: expanded.some((a) => a.includes('{tools}')),
+  };
 }
 
 export async function formatFile(
@@ -127,47 +203,86 @@ export async function formatFile(
 ): Promise<FormatOutcome> {
   const spec = table.get(lang);
   if (!spec || spec.mode === 'none') return { status: 'none', tool: spec?.tool ?? '—' };
-  const toolsRoot = process.env.HSL_HQ_TOOLS;
-  // {repo} = 仓库根（formatters.tsv 里需要仓库内资源时用，如 prettier 的 XML 插件）
-  const repoRoot = path.resolve(import.meta.dir, '..', '..', '..', '..');
-  const argv = spec.argv.map((a) => a
-    .replaceAll('{tools}', toolsRoot ?? '{tools}')
-    .replaceAll('{repo}', repoRoot));
-  if (argv.some((a) => a.includes('{tools}'))) {
-    return { status: 'missing', tool: spec.tool, detail: '未设置环境变量 HSL_HQ_TOOLS（jar / phar 所在根目录）' };
+  const main = expand(spec.argv, absPath);
+  if (main.needTools) {
+    return {
+      status: 'missing',
+      tool: spec.tool,
+      detail: '未设置环境变量 HSL_HQ_TOOLS（jar / phar 所在根目录）',
+    };
   }
-  const progs = argv[0]!.split('|');
-  let prog: string | null = null;
-  for (const p of progs) {
-    prog = findProgram(p);
-    if (prog) break;
-  }
-  if (!prog) return { status: 'missing', tool: spec.tool, detail: `PATH 上未找到 ${progs.join(' / ')}` };
-  const args = argv.slice(1).map((a) => a.replaceAll('{file}', absPath));
+  if (!main.prog)
+    return {
+      status: 'missing',
+      tool: spec.tool,
+      detail: `PATH 上未找到 ${spec.argv[0]!.split('|').join(' / ')}`,
+    };
   const before = fs.readFileSync(absPath);
   const beforeText = before.toString('utf-8');
   const cwd = path.dirname(absPath);
   try {
     let afterText: string;
     if (spec.mode === 'inplace') {
-      const r = await run(prog, args, { cwd });
-      if (r.code !== 0) return { status: 'error', tool: spec.tool, detail: excerpt(r.stderr || r.stdout) };
+      const r = await run(main.prog, main.args, { cwd });
+      if (r.code !== 0) {
+        fs.writeFileSync(absPath, before); // 工具中途失败可能已改写文件：恢复原样，不留下半格式化产物
+        return { status: 'error', tool: spec.tool, detail: excerpt(r.stderr || r.stdout) };
+      }
       afterText = fs.readFileSync(absPath, 'utf-8');
     } else {
-      const r = await run(prog, args, { cwd, stdin: before });
-      if (r.code !== 0) return { status: 'error', tool: spec.tool, detail: excerpt(r.stderr || r.stdout) };
+      const r = await run(main.prog, main.args, { cwd, stdin: before });
+      if (r.code !== 0)
+        return { status: 'error', tool: spec.tool, detail: excerpt(r.stderr || r.stdout) };
       afterText = r.stdout.replace(/\r\n/g, '\n');
       if (!afterText.trim()) return { status: 'error', tool: spec.tool, detail: '格式化器无输出' };
       if (afterText !== beforeText) fs.writeFileSync(absPath, afterText, 'utf-8');
     }
+    if (spec.post.length > 0) {
+      // 收尾步与格式化器同源（同一工具链）：缺席同样如实记 missing
+      const post = expand(spec.post, absPath);
+      if (post.needTools) {
+        fs.writeFileSync(absPath, before);
+        return {
+          status: 'missing',
+          tool: spec.tool,
+          detail: '未设置环境变量 HSL_HQ_TOOLS（jar / phar 所在根目录）',
+        };
+      }
+      if (!post.prog) {
+        fs.writeFileSync(absPath, before);
+        return {
+          status: 'missing',
+          tool: spec.tool,
+          detail: `PATH 上未找到 ${spec.post[0]!.split('|').join(' / ')}（收尾步）`,
+        };
+      }
+      const r = await run(post.prog, post.args, { cwd });
+      if (r.code !== 0) {
+        fs.writeFileSync(absPath, before);
+        return {
+          status: 'error',
+          tool: spec.tool,
+          detail: `收尾步失败：${excerpt(r.stderr || r.stdout)}`,
+        };
+      }
+      afterText = fs.readFileSync(absPath, 'utf-8');
+    }
     if (!sameFence(fenceCounts(beforeText), fenceCounts(afterText))) {
       fs.writeFileSync(absPath, before);
-      return { status: 'error', tool: spec.tool, detail: '格式化器破坏了 @dhv: 围栏标记（已回滚原文件）' };
+      return {
+        status: 'error',
+        tool: spec.tool,
+        detail: '格式化器破坏了 @dhv: 围栏标记（已回滚原文件）',
+      };
     }
     return { status: afterText === beforeText ? 'unchanged' : 'formatted', tool: spec.tool };
   } catch (err) {
     fs.writeFileSync(absPath, before);
-    return { status: 'error', tool: spec.tool, detail: ((err as Error).message || '').slice(0, 400) };
+    return {
+      status: 'error',
+      tool: spec.tool,
+      detail: ((err as Error).message || '').slice(0, 400),
+    };
   }
 }
 

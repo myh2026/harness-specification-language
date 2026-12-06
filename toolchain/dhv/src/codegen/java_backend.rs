@@ -32,7 +32,7 @@ thread_local! {
     static FILE_CTX: RefCell<FileCtx> = RefCell::new(FileCtx::default());
     /// 当前词法嵌套的循环标签栈：Java 的 `break` 在 switch 箭头块里只跳出 switch，
     /// 而 HSL 的 break 语义是跳出循环 —— 循环统一加标签，break/continue 带标签发射。
-    static LOOP_LABELS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static LOOP_LABELS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static LOOP_SEQ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -299,8 +299,7 @@ fn java_type(ty: &Type) -> String {
                 "Vec" => {
                     let elem = pt
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(java_generic_arg)
                         .unwrap_or_else(|| "Object".into());
                     format!("List<{}>", elem)
@@ -312,8 +311,7 @@ fn java_type(ty: &Type) -> String {
                 "HashSet" => {
                     let elem = pt
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(java_generic_arg)
                         .unwrap_or_else(|| "Object".into());
                     format!("Set<{}>", elem)
@@ -321,8 +319,7 @@ fn java_type(ty: &Type) -> String {
                 "Option" => {
                     let elem = pt
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(java_generic_arg)
                         .unwrap_or_else(|| "Object".into());
                     format!("Optional<{}>", elem)
@@ -426,7 +423,7 @@ fn java_struct(s: &StructDef) -> String {
             for (i, f) in fields.iter().enumerate() {
                 out.push_str(&format!("    public {} _{};\n", java_type(&f.ty), i));
             }
-            out.push_str("\n");
+            out.push('\n');
             let param_strs: Vec<String> = fields
                 .iter()
                 .enumerate()
@@ -504,7 +501,7 @@ fn java_enum(e: &EnumDef) -> String {
                     for (i, f) in fields.iter().enumerate() {
                         out.push_str(&format!("    public final {} _{};\n", java_type(&f.ty), i));
                     }
-                    out.push_str("\n");
+                    out.push('\n');
                     let param_strs: Vec<String> = fields
                         .iter()
                         .enumerate()
@@ -575,7 +572,7 @@ fn java_fn(f: &FnDef, class_name: Option<&str>) -> String {
     let ret = f
         .ret
         .as_ref()
-        .map(|t| java_type(t))
+        .map(java_type)
         .unwrap_or_else(|| "void".into());
     let params: Vec<String> = f.params.iter().filter_map(java_param).collect();
 
@@ -671,7 +668,7 @@ fn java_impl(imp: &ImplDef) -> String {
             let ret = f
                 .ret
                 .as_ref()
-                .map(|t| java_type(t))
+                .map(java_type)
                 .unwrap_or_else(|| "void".into());
             let params: Vec<String> = f.params.iter().filter_map(java_param).collect();
             out.push_str(&format!(
@@ -951,7 +948,7 @@ fn emit_let_java(l: &LetStmt, pad: &str) -> String {
     // `var a = new Stop()` 会把静态类型推成 Stop，后续 switch 的其它变体模式全部不兼容。
     let inferred_enum_ty =
         l.ty.is_none()
-            .then(|| ())
+            .then_some(())
             .and_then(|_| match l.init.as_ref().map(|e| &e.kind) {
                 Some(ExprKind::Path(p)) if p.segments.len() == 2 => {
                     let head = &p.segments[0].name;
@@ -962,7 +959,7 @@ fn emit_let_java(l: &LetStmt, pad: &str) -> String {
                 }
                 _ => None,
             });
-    let ty_str = l.ty.as_ref().map(|t| java_type(t)).or(inferred_enum_ty);
+    let ty_str = l.ty.as_ref().map(java_type).or(inferred_enum_ty);
     // let mut 才能再赋值 —— 不可变绑定才加 final（此前一律 final → 赋值处 javac 报错）
     let fin = if l.mutable { "" } else { "final " };
 
@@ -1000,14 +997,8 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                         // 数据枚举的变体是顶层 record（sealed interface + record）—— 构造需 new；
                         // 单元变体是无分量 record，写 new Variant() 即可
                         format!("new {}()", java_ident(tail))
-                    } else if tail
-                        .chars()
-                        .next()
-                        .map(|c| c.is_ascii_uppercase())
-                        .unwrap_or(false)
-                    {
-                        format!("{}.{}", java_ident(head), java_ident(tail)) // 全单元枚举：Enum.Variant
                     } else {
+                        // 全单元枚举：Enum.Variant（大小写对限定名的写法没有影响）
                         format!("{}.{}", java_ident(head), java_ident(tail))
                     }
                 }
@@ -1180,7 +1171,7 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                     }
                 }
             } else {
-                out.push_str("\n");
+                out.push('\n');
             }
             out
         }
@@ -1411,7 +1402,7 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                     }
                 }
             } else {
-                out.push_str("\n");
+                out.push('\n');
             }
             out
         }
@@ -1497,7 +1488,7 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                             .as_ref()
                             .map(|v| emit_expr_java(v, indent))
                             .unwrap_or_else(|| java_ident(&id.name).clone());
-                        format!("{}", val)
+                        val.to_string()
                     }
                     FieldIndex::Index(_, _) => f
                         .value
@@ -1616,12 +1607,12 @@ fn java_match_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Tuple { elems, .. } => elems
             .iter()
-            .map(|e| java_match_pattern(e))
+            .map(java_match_pattern)
             .collect::<Vec<_>>()
             .join(", "),
         PatternKind::Or(pats) => pats
             .iter()
-            .map(|e| java_match_pattern(e))
+            .map(java_match_pattern)
             .collect::<Vec<_>>()
             .join(", "),
         PatternKind::Range { lo, hi, inclusive } => {
@@ -1679,10 +1670,8 @@ fn java_literal(lit: &Literal) -> String {
                 Some(IntSuffix::I8) | Some(IntSuffix::U8) => s.push_str("/* byte */"),
                 Some(IntSuffix::I16) | Some(IntSuffix::U16) => s.push_str("/* short */"),
                 Some(IntSuffix::I32) => {}
-                Some(IntSuffix::U32) | Some(IntSuffix::I64) | Some(IntSuffix::U64) => {
-                    s.push_str("L")
-                }
-                Some(IntSuffix::Usize) | Some(IntSuffix::Isize) => s.push_str("L"),
+                Some(IntSuffix::U32) | Some(IntSuffix::I64) | Some(IntSuffix::U64) => s.push('L'),
+                Some(IntSuffix::Usize) | Some(IntSuffix::Isize) => s.push('L'),
                 Some(IntSuffix::I128) | Some(IntSuffix::U128) => s.push_str("/* big */"),
                 None => {}
             }
@@ -1694,7 +1683,7 @@ fn java_literal(lit: &Literal) -> String {
                 s.push_str(".0");
             }
             match suffix {
-                Some(FloatSuffix::F32) => s.push_str("f"),
+                Some(FloatSuffix::F32) => s.push('f'),
                 Some(FloatSuffix::F64) | None => {}
             }
             s

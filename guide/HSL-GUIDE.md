@@ -15,7 +15,7 @@
 > **一句话定位**：HSL 是一门为编写 AI Agent harness 而生的编译型语言——你用一套带
 > 类型、带拓扑校验的源码描述 Agent 的逻辑与编排，DHV 工具链把它投射成一个真实的多语言
 > 工程仓库（Python / TypeScript / Rust / Go / … / YAML / Markdown），而不是一个黑盒脚手架。
-
+>
 > **本指南的诚实承诺**：文中每一个 HSL 示例都通过了 `bun dhv-ts/src/main.ts check`
 > 实测；第十二章的完整项目用 `run` 命令真实跑通；第五、八章引用的生成代码均为
 > `emit` 的真实输出。凡工具链尚未实现的行为，本指南明确标注「已知限制」，
@@ -61,11 +61,11 @@
   - [5.1 project{} 语法全解](#51-project-语法全解)
   - [5.2 语言注册表：四个 tier 与静态格式](#52-语言注册表四个-tier-与静态格式)
   - [5.3 能力分级：full / logic / contract](#53-能力分级full--logic--contract)
-  - [5.4 静态资源：block / static 与 {{}} 插值](#54-静态资源block--static-与-插值)
+  - [5.4 静态资源：block / static 与 {{}} 插值](#54-静态资源block--static-与--插值)
   - [5.5 scale 对脚手架的影响](#55-scale-对脚手架的影响)
   - [5.6 manifest.json 与诚实边界协议](#56-manifestjson-与诚实边界协议)
   - [5.7 跨文件类型依赖：投射产物之间的自动接线](#57-跨文件类型依赖投射产物之间的自动接线)
-  - [5.8 投射规则组 rules {}（BNF v1.5）](#58-投射规则组-rules--bnf-v15)
+  - [5.8 投射规则组 rules {}（BNF v1.5）](#58-投射规则组-rules-bnf-v15)
 - [第六章 native 逃生舱](#第六章-native-逃生舱)
   - [6.1 native typescript 与 native python：直接可执行](#61-native-typescript-与-native-python直接可执行)
   - [6.2 运行期 ABI：$host 与捕获变量](#62-运行期-abihost-与捕获变量)
@@ -100,7 +100,7 @@
   - [11.3 tests/hsl/run-all.ts 套件](#113-testshslrun-allts-套件)
 - [第十二章 完整实战：从零写一个代码统计 Agent](#第十二章-完整实战从零写一个代码统计-agent)
 - [第十三章 生态与对比](#第十三章-生态与对比)
-  - [13.1 与 DeepSeek Harness（dsh）/ MCP / AGENTS.md 的关系](#131-与-deepseek-harnessdsh--mcp--agentsmd-的关系)
+  - [13.1 与 DeepSeek Harness（dsh）/ MCP / AGENTS.md 的关系](#131-与-deepseek-harnessdsh-mcp--agentsmd-的关系)
   - [13.2 与直接写 Python / TypeScript 的取舍](#132-与直接写-python--typescript-的取舍)
   - [13.3 已知限制（诚实清单）](#133-已知限制诚实清单)
 - [附录A 38 后端语言完整注册表](#附录a-38-后端语言完整注册表)
@@ -150,7 +150,7 @@ Agent 的核心资产是它的**编排结构**：谁调度谁、什么条件下�
 
 HSL 把「一个 Agent 工程」切成三层，每层有自己的语法与校验规则：
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │ 逻辑层（定义层）                                              │
 │   struct / enum / trait / impl / fn / const                  │
@@ -281,7 +281,7 @@ bun dhv-ts/src/main.ts check first.hsl
 
 输出：
 
-```
+```text
 dhv-ts check: 0 error(s), 0 warning(s)
 ✓ 1 个模块全部通过检查
 ```
@@ -293,7 +293,7 @@ bun dhv-ts/src/main.ts run first.hsl --quiet
 
 输出：
 
-```
+```text
 完成数 = 1
 
 ✓ harness 返回 Ok（8 ms）
@@ -301,7 +301,7 @@ bun dhv-ts/src/main.ts run first.hsl --quiet
 
 故意制造一个错误试试——把 `Action::Stop` 那个 arm 删掉再 check：
 
-```
+```text
 error[S-6]: match 不穷尽：Action 缺少变体 Stop
   --> first.hsl:16:5
 
@@ -330,7 +330,7 @@ bun dhv-ts/src/main.ts emit first.hsl --out /tmp/first-gen
 
 输出：
 
-```
+```text
 投射模式：scale = microkernel（未声明，默认） · 入口 first.hsl
   src/todo.py                       python       full          ... B  ← Todo · 语法✓ python3 -m py_compile
   src/action.ts                     typescript   full          ... B  ← Action · 语法✓ bun transpiler (ts)
@@ -353,7 +353,7 @@ bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/backends
 
 输出（节选）：
 
-```
+```text
 投射模式：scale = microkernel · 入口 agent.hsl
   gen/python/prompt.py               python       full          893 B  ← Prompt · 语法✓ python3 -m py_compile
   gen/typescript/prompt.ts           typescript   full          924 B  ← Prompt · 语法✓ bun transpiler (ts)
@@ -420,7 +420,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 counter = 11
 ```
 
@@ -452,7 +452,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 total=4100 s=hello d=H raw=C:\path\to\file
 ```
 
@@ -488,7 +488,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 v=[1, 2, 3] len=3
 m.a=1 some=5 ok=7
 ```
@@ -534,7 +534,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 42
 你好, HSL
 item-7
@@ -583,7 +583,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 mag_sq = 25
 origin = Point { x: 0, y: 0 }
 ```
@@ -636,7 +636,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 rect 2x5
 circle r=1.5
 read main.py
@@ -688,7 +688,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 咪 说：你好
 哔哔
 ```
@@ -726,7 +726,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 严重警告 2
 ```
 
@@ -752,7 +752,7 @@ fn describe(a: Action) -> String {
 }
 ```
 
-```
+```text
 graph Agent {
     loop {
         match act {
@@ -814,7 +814,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 0 5 10
 parity = odd
 got 9
@@ -860,6 +860,7 @@ v1.4.2 起，活体翻译器（python/ts/js/rust 后端）支持远超 `Option::
 **生成代码示例**：`drain` 函数（v1.4.2 真实实测）
 
 HSL：
+
 ```hsl
 fn drain(v: Vec<i32>) -> i32 {
     let mut total = 0;
@@ -872,6 +873,7 @@ fn drain(v: Vec<i32>) -> i32 {
 ```
 
 Python（v1.4.2 实测生成）：
+
 ```python
 def drain(v: list[int]) -> int:
     total = 0
@@ -886,6 +888,7 @@ def drain(v: list[int]) -> int:
 ```
 
 TypeScript（v1.4.2 实测生成）：
+
 ```typescript
 export function drain(v: number[]): number {
     let total = 0;
@@ -901,6 +904,7 @@ export function drain(v: number[]): number {
 ```
 
 Rust（v1.4.2 实测生成）：
+
 ```rust
 pub fn drain(v: Vec<i32>) -> i32 {
     let mut total = 0;
@@ -1027,7 +1031,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 while total = 10
 for-range sum = 10
 for-in joined = abc
@@ -1083,7 +1087,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 未找到 notes.md
 none
 ```
@@ -1156,7 +1160,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 add(3,4) = 7
 square(5) = 25
 with_base = [101, 102, 103, 104, 105]
@@ -1195,7 +1199,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 counter = 10
 tri!(1,2,3) = 123
 ```
@@ -1241,7 +1245,7 @@ fn main() -> i64 {
 
 输出：
 
-```
+```text
 3 12
 ```
 
@@ -1317,7 +1321,7 @@ edge reviewer -> model on Verdict::Revise;
 
 这四条边就是 dsh 的核心拓扑（README 中的示意图）：
 
-```
+```text
                  ┌──────────────────────────────────────┐
                  │                                      │
                  ▼         on Action::Tool              │ on Event::Observed
@@ -1382,7 +1386,7 @@ G-3 的设计意图：`a -> b -> a` 的死循环必然挂死 harness；而带 Gu
 
 触发示例（无条件环）：
 
-```
+```text
 graph G {
     let a = 1;
     let b = 2;
@@ -1392,7 +1396,7 @@ graph G {
 }
 ```
 
-```
+```text
 error[G-3]: 拓扑存在无条件环：a -> ... -> a（环上至少一条边需 on Guard 打破，G3）
 error[G-3]: 拓扑存在无条件环：b -> ... -> b（环上至少一条边需 on Guard 打破，G3）
 ```
@@ -1504,7 +1508,7 @@ bun dhv-ts/src/main.ts run mini-agent.hsl --fixture fix-mini.json --quiet
 
 真实输出：
 
-```
+```text
 [turn 1] 工具 grep → (模拟执行 grep 完成)
 [turn 2] 工具 cat → (模拟执行 cat 完成)
 [done] 任务完成
@@ -1603,7 +1607,7 @@ tier 是**工程语义分组**，不是能力限制——能力由下一节的�
 
 `targets` 命令输出示例（节选）：
 
-```
+```text
   Tier 1 · Harness 核心（活体/语句子集翻译优先）
     python        Python        .py   full 活体翻译       native 可执行 · 语法校验:python3
     typescript    TypeScript    .ts   full 活体翻译       native 可执行 · 语法校验:bun-ts
@@ -1799,7 +1803,7 @@ project {
 }
 ```
 
-```
+```text
 config/agent.yml     yaml      static  94 B ← agent_config
 docs/AGENTS.md       markdown  static 104 B ← agent_instructions
 ...
@@ -2172,7 +2176,7 @@ fn main() -> i64 {
 
 运行（真实输出）：
 
-```
+```text
 native_ts = 42
 native_py = hello from python
 captured = [HSL] captured
@@ -2234,7 +2238,7 @@ fn main() -> i64 {
 真实输出（默认白名单不含 echo，第一条 shell 被拦截后以 `--allow ...,echo`
 重跑得到第二组结果）：
 
-```
+```text
 shell =                       ← 默认白名单拒绝 echo（events.jsonl 记录 capability_denied）
 shell = hello-shell           ← --allow bun,node,ls,cat,grep,diff,echo 之后
 jail = 路径越界（capability 违规）：../../etc/passwd 逃出工作区 /tmp/guide-test
@@ -2260,7 +2264,7 @@ events.jsonl 同步记录：
 32 种编程语言的 native 块在**运行期不可执行**（dhv-ts 明确报错，
 指向 dhv 静态投射）：
 
-```
+```text
 ✗ 运行期错误：native rust 后端未接入解释器（dhv-ts 运行期支持 typescript / python；
   rust 由 dhv Rust 编译器静态投射，P5）
 ```
@@ -2277,7 +2281,7 @@ events.jsonl 同步记录：
 
 进出 native 块的值应为**平凡类型**（N-2）：
 
-```
+```text
 bool / i64 等数值 / String / Vec / Option / HashMap
 ```
 
@@ -2321,8 +2325,7 @@ API 调用。这保证同一逻辑投射到任何后端时语义一致（N3 精�
 
 # 第七章 标准库参考
 
-标准库以**虚拟模块**形式内建于 dhv-ts，共 10 个模块、约 60 个函数
-+ 2 个数学常量。导入语法：
+标准库以**虚拟模块**形式内建于 dhv-ts，共 10 个模块、约 60 个函数、2 个数学常量。导入语法：
 
 ```hsl
 import { levenshtein, split_once } from "std/text";
@@ -2359,7 +2362,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 identity(42) = 42
 type_name(3.14) = f64
 hash("hsl") = 260547981763452358
@@ -2398,7 +2401,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 zip = [[1, 10], [2, 20]]
 chunk(v,2) = [[1, 2], [3, 4], [5, 6]]
 dedup = [1, 2, 3]
@@ -2446,7 +2449,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 split_once = key / value
 to_snake("myToolName") = my_tool_name
 to_camel("my_tool_name") = myToolName
@@ -2494,7 +2497,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 sin(0) = 0
 cos(0) = 1
 gcd(12,18) = 6
@@ -2552,7 +2555,7 @@ fn main() -> Result<(), String> {
 
 在含 `a.txt` 的工作区运行（真实输出）：
 
-```
+```text
 file: a.txt
 file: main.hsl
 file: out/
@@ -2597,7 +2600,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 json name = hsl
 json backends = 38
 stringify = [1,2,3]
@@ -2625,7 +2628,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 now_ms = 1788021564676
 duration_desc(1234) = 1.2s
 ```
@@ -2659,7 +2662,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 random() #1 = 0.6011037519201636
 random() #2 = 0.44829055899754167
 int_in(1,6) = 6
@@ -2694,7 +2697,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 PATH 头 20 字符 = /home/z/.venv/bin:/h
 ```
 
@@ -2732,7 +2735,7 @@ fn main() -> i64 {
 }
 ```
 
-```
+```text
 range(0,5) = [0, 1, 2, 3, 4]
 range_step(0,10,3) = [0, 3, 6, 9]
 enumerate = [[0, "a"], [1, "b"]]
@@ -2771,7 +2774,7 @@ max_of = 9
 
 每个被投射的**函数体 / graph / impl** 都会在生成文件里留下一个三标记围栏：
 
-```
+```text
 <行注释> @dhv:source-map: <模块>:<行号>, block: <项名> [(live)]
 [ 活体翻译区（仅 full/logic 且翻译成功时存在；内核生成，重编译覆盖） ]
 <行注释> @dhv:hsl-mirror — HSL 源镜像（编辑此区后 dhv sync 回写源码）
@@ -2818,7 +2821,7 @@ bun dhv-ts/src/main.ts check /tmp/sync-demo/main.hsl
 bun dhv-ts/src/main.ts emit /tmp/sync-demo/main.hsl --out /tmp/sync-demo/out
 ```
 
-```
+```text
 投射模式：scale = microkernel（未声明，默认） · 入口 main.hsl
   src/greet.py                       python       full         1126 B  ← greet · 语法✓ python3 -m py_compile
 
@@ -2846,7 +2849,7 @@ bun dhv-ts/src/main.ts emit /tmp/sync-demo/main.hsl --out /tmp/sync-demo/out
 bun dhv-ts/src/main.ts sync /tmp/sync-demo/out/src/greet.py --root /tmp/sync-demo
 ```
 
-```
+```text
 /tmp/sync-demo/out/src/greet.py
   围栏：1 个 · 回写：1 处 · 错误：0 个（4 ms）
     ↩ 回写 model.hsl:1 block:greet（镜像 3 行）
@@ -2879,7 +2882,7 @@ sync 的安全机制：
 bun dhv-ts/src/main.ts emit /tmp/sync-demo/main.hsl --out /tmp/sync-demo/out
 ```
 
-```
+```text
 ✓ emit 完成：1 个文件（1 个通过语法校验）+ manifest.json → /tmp/sync-demo/out（46 ms）
 ```
 
@@ -3039,7 +3042,7 @@ bun dhv-ts/src/main.ts watch agent.hsl --out /tmp/gen
 启动时先做一次完整 check + emit，然后监听**入口及其 import 闭包中的
 所有 .hsl 文件**（250 ms 防抖）：
 
-```
+```text
   watch 模式（总纲 §6 File Watcher）
   入口    /path/to/agent.hsl
   产物    /tmp/gen
@@ -3062,7 +3065,7 @@ check 失败时**不 emit**（产物目录保持上一次成功状态）——
 dhv-ts check 的规则总表。每条给出：含义 / 触发示例 / 修复方法。
 诊断格式统一为：
 
-```
+```text
 error[S-6]: match 不穷尽：Action 缺少变体 Stop
   --> src/agent.hsl:16:5
 ```
@@ -3096,7 +3099,7 @@ std 方法面的确定返回形（`len()`/`is_empty()`/`split()`…）。方法�
 
 S-6 的两种形态（真实报错）：
 
-```
+```text
 // 普通函数：缺变体且无 _ 兜底
 error[S-6]: match 不穷尽：Color 缺少变体 Blue
 
@@ -3134,7 +3137,7 @@ S-13 ~ S-21 由两个引擎同口径实现，conformance 对 `errors/` 语料逐
 
 P-4 的真实报错（含完整注册表提示）：
 
-```
+```text
 error[P-4]: fn helper 只能投射到编程语言后端（得到 cobol；注册表：
 python/typescript/javascript/rust/go/cpp/java/csharp/kotlin/swift/ruby/
 php/lua/perl/bash/powershell/r/julia/scala/elixir/erlang/haskell/ocaml/
@@ -3167,7 +3170,7 @@ error[P-4]: 静态资源 cfg 只能投射到 yaml/markdown/json/toml/ini/xml（�
 
 真实报错：
 
-```
+```text
 error[E-0]: import 路径不存在："./no-such-file.hsl"（from /tmp/rules/l0.hsl）
 error[E-1]: 重复定义顶层项 "dup"
 ✗ 运行期错误：入口文件没有 fn main()（运行约定：BNF v1.3 §R-1）
@@ -3303,7 +3306,7 @@ bun tests/hsl/run-all.ts
 
 最终项目结构：
 
-```
+```text
 stats-agent/
 ├── main.hsl          入口：graph StatsAgent + main + project + scale
 ├── types.hsl         类型与契约层
@@ -3600,7 +3603,7 @@ def add(a, b):
 bun dhv-ts/src/main.ts check stats-agent/main.hsl
 ```
 
-```
+```text
 dhv-ts check: 0 error(s), 0 warning(s)
 ✓ 3 个模块全部通过检查
 ```
@@ -3614,7 +3617,7 @@ bun dhv-ts/src/main.ts run stats-agent/main.hsl \
 
 真实输出：
 
-```
+```text
 [done] 已统计 4 个文件
 # 代码统计报告
 
@@ -3646,7 +3649,7 @@ bun dhv-ts/src/main.ts emit stats-agent/main.hsl --out /tmp/stats-gen
 
 真实输出：
 
-```
+```text
 投射模式：scale = microkernel · 入口 main.hsl
   src/types.py                       python       full          929 B  ← FileStats · 语法✓ python3 -m py_compile
   src/action.ts                      typescript   full         1016 B  ← Action · 语法✓ bun transpiler (ts)
@@ -3786,7 +3789,7 @@ AGENTS.md 是给「读仓库的 agent」看的行为说明文件（目录纪律�
 | 28 | ~~matchDispatch 副作用 scrutinee 未 hoist~~ **v0.2.6 已修复**：`match v.pop() { Some(x) => ..., None => ... }` 此前 cpp/python 路径在每臂 cond 与 binds 都引用 scrut（pop 被多次求值，破坏副作用语义）；现 matchDispatch 入口对 python/cpp 路径 hoist 非标识符 scrut 到 `_m_N`（与 while-let hoistScrut 同源） | 已无此限制 |
 | 29 | ~~validate balanceCheck 误判 `(*ptr)` 解引用为注释~~ **v0.2.6 已修复**：`(*v)[n]`（go/cpp 解引用 + 下标）此前被误报为 OCaml `(* *)` 块注释未闭合；现仅 ocaml/fsharp/pascal 方言识别 `(*` 为注释 | 已无此限制 |
 | 30 | ~~cpp/go Vec::pop / first / last / clone 缺映射（drain 场景回退 contract）~~ **v0.2.6 已修复**：cpp 模板助手 `_dhvPop/_dhvFirst/_dhvLast`（std::optional 语义）+ go 泛型助手（指针副作用通道）；clone 为 cpp 拷贝构造 / go slice header 拷贝。`while let Some(x) = v.pop() { ... }` drain 场景从 contract 回退升级为活体翻译 | 已无此限制 |
-| 31 | ~~cpp/go Option 方法族 unwrap_or/unwrap/is_some/is_none 缺映射~~ **v0.2.6 已修复**：cpp `value_or/`*deref`/`has_value()`/`!has_value()`；go `(recv != nil ? *recv : d)`/`*recv`/`!= nil`/`== nil`。`v.pop().unwrap_or(d)` 链式可活体翻译（此前因 unwrap_or 缺失回退 contract） | 已无此限制 |
+| 31 | ~~cpp/go Option 方法族 unwrap_or/unwrap/is_some/is_none 缺映射~~ **v0.2.6 已修复**：cpp `value_or/`*deref`/`has_value()`/`!has_value()`；go`(recv != nil ?*recv : d)`/`*recv`/`!= nil`/`== nil`。`v.pop().unwrap_or(d)` 链式可活体翻译（此前因 unwrap_or 缺失回退 contract） | 已无此限制 |
 | 32 | ~~C# 生成物含非法顶层函数/常量~~ **v0.2.6 已修复**：旧版 C# 把 fn/const 投射为顶层 `public static T F(...)`（C# 顶层函数非法——必须属于 class）。新版：类型项顶层声明（同命名空间裸名互见）+ fn/const 包装进 `internal static class Dhv<文件stem>`（与 Java v0.2.5 #23 同构）；C# 同步加入 X-1 告警 | 已无此限制 |
 | 33 | ~~String::contains 在 cpp/go 生成编译错误代码~~ **v0.2.7 已修复**：`s.contains("x")` 此前 cpp 生成 `std::find(s.begin(), s.end(), "x")`（char 与 const char* 比较 = 编译错误）、go 生成 `slices.Contains(s, "x")`（string 非切片 = 编译错误）—— 均通过启发式平衡校验但真机编译必炸。现 contains 类型感知分发（str → 子串查找 / Vec → 迭代器查找） | 已无此限制 |
 | 34 | ~~let 块初始化（let x = if/match/if-let）生成端全语言回退 contract~~ **v0.2.7 已修复**：interp 一直支持，生成端现走「声明 + 分支尾赋值」模式（python 分支内赋值 / ts-js `let x;` / rust `let x;` 延迟初始化 / cpp-go 按分支值推导类型或需注解）。无 else 的 if/if-let 值语境仍诚实回退（类型为 ()） | 已无此限制（无 else 除外） |
@@ -3826,7 +3829,7 @@ AGENTS.md 是给「读仓库的 agent」看的行为说明文件（目录纪律�
 | 67 | **字符串/浮点值损坏曾无机器护栏 → 三族值级对拍**（v0.2.56 第六轮）：(a) **L-12** dhv `unescape_string` 的 `\u{...}` 收集循环越过 `}` 吞掉后续字符（`"\u{41}bc"` 输出 `'䆼'` 而非 `"Abc"`；`"\u{41}x"` 整串静默空）—— 修复：遇 `}` 停止 + pest 码点域收紧（1-5 位任意 / 6 位 ≤ 0x10FFFF）+ 无效码点保留原文；ts 端同步去除下划线容忍（`\u{_4_1_}` 双端拒绝）。(b) **L-13** dhv float 后缀剥离用 `trim_end_matches(is_alphabetic)` 剥不掉以数字结尾的 `f32/f64` → `1f32` parse 失败 **静默归 0**（每条带 f 后缀浮点必损坏）—— 值级对拍 float 扩展当场抓获；修复：精确后缀剥离 + 失败改 NaN（可观测）。(c) **L-14** ts lexer 曾把 `1f32` 分派为 int token（kind 漂移）—— 后缀 f32/f64 ⇒ 一律 float。值级对拍扩展：**float 用 IEEE754 位模式（16 hex，双端唯一可靠等价判据，NaN payload/符号位全保真）**；string 用统一转义 repr；宏 token 树 walk 对齐（表达式宏 dump / 语句级 macro_invocation_semi 不 dump）；语料 8→12 类（浮点族/转义族/unicode 边界/宏口径） | RED 注入实证：模拟 L-12 复发 unicode_edge 立即失配；新增字面量形态时在 fixtures/values 加语料 |
 | 68 | **cast 域折叠（truncation-aware）已进静态检查**（v0.2.56 S-17）：`300 as u8 + 300`（环绕折叠后 344 越域）此前静态漏报（intValOf 不穿 cast）；现 cast 到整型域 = 显式截断投射（与 interp castValue / rust as 同构环绕），cast 到 float/String/bool/char 不折叠。合法族（`300 as u8 + 200` = 244 域内）零误报 | 折叠域外表达式（动态值）仍留运行期参考语义 |
 | 69 | **emit 生成物行为级一致性已建机器护栏**（v0.2.55 第七轮）：前六轮对拍锁在 parse/check 层，emit 的「语法校验绿灯」对**行为为空**完全失明—— L-15：投射 `fn main` 到 python/js/ts 只生成函数定义、无入口调用，生成物运行「成功」（exit 0）但零输出零副作用（rust 后端 L-6 已有入口语义，三个 full 活体后端从未对齐）。修复：入口守卫（python `globals().get('__name__') == '__main__'` —— exec 消费形态惰性；js/ts `import.meta.url` 与 argv[1] 比对）+ 退出码 = 返回值。同轮七连发：**L-16** 未投射依赖静默漏接（新增 X-5 emit 期告警）；**L-17** python `//` floor ≠ interp 截断除（-7/2: -4 vs -3）→ `_dhv_idiv/_dhv_imod/_dhv_div`（含 unknown 运行期类型分流）；**L-18** js `/` 浮点除（7/2=3.5）→ `_dhvIdiv/_dhvDiv`；**L-19** 显示规范三端漂移（python `True`/`3.0`/对象 repr、js `[object Object]`）→ `_dhv_str`/`_dhvStr` 显示层 + 枚举/struct `__str__`/`toString()` 烘焙（python `_dhv_float_str` 完整复刻 ECMAScript Number::toString）；**L-20** js 标识符约定三连错配（structLit `lowerFirst` vs camel 工厂导出 / 类型名 import 引用不存在导出 / 单元变体原名 vs snakeUpper 导出）→ camel 镜像 + kind 过滤 + 双注册判据；**L-21** 整值浮点字面量 `3.0` 发射为 `3`（宿主 String() 渗漏，rust i32 推断/整除语义全错）→ 整值补 `.0`。**行为级对拍**：`bun tests/run_emit_conformance.ts`（fixtures/emit 6 类语料：arith/values/enum/struct/vec/bigint_py；interp run ↔ emit→python3/bun 真实运行，`emit::` 标记行逐行全等；语料自带投射矩阵，>2^53 只投 python 防 L-9c 已声明漂移污染判据）；RED 注入实证：守卫失效 → 8 组立即转红（「interp N vs 生成物 0 行」= L-15 签名）。已并入 run_conformance.sh 第 5 段 | 残留：Option::Some 在生成端是透明值（`Some(5)` 显示为 `5`）；emit 不做 check 前置门（check 错误程序仍可投射）。新增行为场景时在 fixtures/emit 加语料即可 |
-| 70 | **native 值模型断层（#L-22）→ $host.make 构造通道 + S-18 预警**（v0.2.56 第九轮）：native 块返回的 plain object / plain array 不带运行时 `__struct`/`__enum` 标记 → **foreign 值**（字段直通可用，`.clone()`/方法派发/match 模式匹配全失效 —— Curator 实录 `entities.clone()` 运行期 panic「foreign 没有方法 clone」，此前唯一出路是「native 拍平字符串 + HSL 侧 split_once 逐字段重建」的 12 行定式）。**修复**：(a) `$host.make` 官方构造通道 —— `$host.make("Entity", { kind, value, confidence })` 产出带标记的合法结构体（字段完备性/多余性校验与结构体字面量同规则）；`$host.make("Status::Pair", { a, b })` 构造命名字段变体；元组变体走数组 payload（`"Carrier::Boxed", [8, 9]`）；单元变体无 payload；prelude 族（`Result::Ok/Err`、`Option::Some/None`）显式镜像。实现位于 interp.linkProgram（结构体/枚举注册表就绪后幂等注入 hostApi）；字段校验失败可观测报错（缺字段/未知类型/多余字段/元组长度）。(b) **S-18 静态预警**（dhv-ts checker + dhv typecheck 双端同口径）：`let <含 struct/enum 族名的注解> = native <...>` 且 native 体无 `$host.make` → 警告「产物为 foreign 值」（只判同现场 let 注解 + 初始化器，零误报面窄；fn 返回值经变量中转不判 —— S-14 v3 的追踪不覆盖运行期值标记）。**conformance 第 6 段锁定预警对等**（退出码对拍看不见警告是否产出 —— warn fixture 双端必须告警、legal fixture 双端必须零告警）| native python 块无 $host 注入（JSON 编组进出，构造通道仅 typescript/javascript 后端可用）；emit 投射不翻译 $host.make（contract 后端围栏语义） |
+| 70 | **native 值模型断层（#L-22）→ $host.make 构造通道 + S-18 预警**（v0.2.56 第九轮）：native 块返回的 plain object / plain array 不带运行时 `__struct`/`__enum` 标记 → **foreign 值**（字段直通可用，`.clone()`/方法派发/match 模式匹配全失效 —— Curator 实录 `entities.clone()` 运行期 panic「foreign 没有方法 clone」，此前唯一出路是「native 拍平字符串 + HSL 侧 split_once 逐字段重建」的 12 行定式）。**修复**：(a) `$host.make` 官方构造通道 —— `$host.make("Entity", { kind, value, confidence })` 产出带标记的合法结构体（字段完备性/多余性校验与结构体字面量同规则）；`$host.make("Status::Pair", { a, b })`构造命名字段变体；元组变体走数组 payload（`"Carrier::Boxed", [8, 9]`）；单元变体无 payload；prelude 族（`Result::Ok/Err`、`Option::Some/None`）显式镜像。实现位于 interp.linkProgram（结构体/枚举注册表就绪后幂等注入 hostApi）；字段校验失败可观测报错（缺字段/未知类型/多余字段/元组长度）。(b) **S-18 静态预警**（dhv-ts checker + dhv typecheck 双端同口径）：`let <含 struct/enum 族名的注解> = native <...>` 且 native 体无 `$host.make` → 警告「产物为 foreign 值」（只判同现场 let 注解 + 初始化器，零误报面窄；fn 返回值经变量中转不判 —— S-14 v3 的追踪不覆盖运行期值标记）。**conformance 第 6 段锁定预警对等**（退出码对拍看不见警告是否产出 —— warn fixture 双端必须告警、legal fixture 双端必须零告警）| native python 块无 $host 注入（JSON 编组进出，构造通道仅 typescript/javascript 后端可用）；emit 投射不翻译 $host.make（contract 后端围栏语义） |
 | 71 | ~~类型注解完全不受校验~~ **v0.2.73 起有字面量级闸门（S-21）**：此前 38 个「明显写错」的探针里 36 个双端 check 静默放行 —— `let n: i64 = "text"`、`fn f() -> i64 { "many" }`、`Color::Purple`（未知变体）、`add(1)`（实参个数）、循环外 `break`、结构体定义里字段重名，以及 S-20 在 dhv(Rust) 整个缺失。**现状**：S-21（注解符合性）+ S-20 移植 dhv(Rust) + E-3 / E-4 / E-5 / E-1（定义内重名）双端同口径实现，conformance 对 errors/ 语料逐条对拍诊断码集合。**边界（诚实）**：S-21 只在注解与值的静态形**都可判**时才判（`let n: i64 = 无返回注解的调用()` 不判）；用户类型上的未知方法不判（trait 默认方法无法静态穷举）；浮点注解 + 整数字面量报错（与 Rust 一致：写 `5.0`）。**这是 check 收紧**：升级后此前通过的旧代码可能新增 S-20/S-21/E-3/E-4/E-5 诊断 —— 首次全仓扫描即在 nova 的 `NovaError::describe()` 抓到 6 处 `format(...)` 误调用同名 2 参辅助函数的真 bug（多出实参被静默丢弃、rhs 拿到整数后运行期崩溃） | 升级后跑一遍 check 逐条处理新诊断；不可判位置需要强类型时靠目标语言编译器兜底 |
 
 ---
@@ -3842,7 +3845,7 @@ contract = 类型契约 + 围栏 / static = 原文 + 插值。
 **dhv 专属后端实现**（7 个，其余 31 语言走通用契约后端）：
 python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别，含真实函数体转译）+ yaml / markdown / json（以上 3 个为静态格式后端）。
 
-### Tier 1 · Harness 核心（10）
+## Tier 1 · Harness 核心（10）
 
 | id | 名称 | 扩展名 | 能力级 | native | 校验 | 备注 |
 |:---|:---|:---|:---|:---:|:---|:---|
@@ -3857,7 +3860,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | kotlin | Kotlin | .kt | contract | — | — | sealed class + data class |
 | swift | Swift | .swift | contract | — | — | enum 关联值原生支持 |
 
-### Tier 2 · 脚本与动态（8）
+## Tier 2 · 脚本与动态（8）
 
 | id | 名称 | 扩展名 | 能力级 | 备注 |
 |:---|:---|:---|:---|:---|
@@ -3870,7 +3873,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | r | R | .R | contract | list + switch 契约 |
 | julia | Julia | .jl | contract | struct + Union 契约 |
 
-### Tier 3 · 函数式（6）
+## Tier 3 · 函数式（6）
 
 | id | 名称 | 扩展名 | 能力级 | 备注 |
 |:---|:---|:---|:---|:---|
@@ -3881,7 +3884,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | ocaml | OCaml | .ml | contract | type … = A \| B；行注释 `(* … *)` 带闭合 |
 | fsharp | F# | .fs | contract | type … = A of …（原生 DU） |
 
-### Tier 4 · 系统与现代（8）
+## Tier 4 · 系统与现代（8）
 
 | id | 名称 | 扩展名 | 能力级 | 备注 |
 |:---|:---|:---|:---|:---|
@@ -3924,7 +3927,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 
 10 模块 · 60 函数 + 2 常量。签名中的 `T` 为泛型占位。
 
-### std/core
+## std/core
 
 | 函数 | 签名 |
 |:---|:---|
@@ -3934,7 +3937,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | type_name | `(T) -> String` |
 | hash | `(T) -> i64`（FNV-1a 64） |
 
-### std/collections
+## std/collections
 
 | 函数 | 签名 |
 |:---|:---|
@@ -3949,7 +3952,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | reverse | `(Vec<T>) -> Vec<T>` |
 | swap_remove | `(Vec<T>, i64) -> T` |
 
-### std/text
+## std/text
 
 | 函数 | 签名 |
 |:---|:---|
@@ -3970,7 +3973,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | truncate | `(String, i64, String?) -> String` |
 | levenshtein | `(String, String) -> i64` |
 
-### std/math
+## std/math
 
 | 函数 / 常量 | 签名 |
 |:---|:---|
@@ -3990,7 +3993,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | is_nan / is_infinite | `(f64) -> bool` |
 | inf | `() -> f64` |
 
-### std/io（宿主依赖；全部 Result 语义）
+## std/io（宿主依赖；全部 Result 语义）
 
 | 函数 | 签名 |
 |:---|:---|
@@ -3999,7 +4002,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | append_file | `(String, String) -> Result<i64, String>` |
 | list_dir | `(String) -> Result<Vec<String>, String>` |
 
-### std/json（本地实现，零宿主依赖）
+## std/json（本地实现，零宿主依赖）
 
 | 函数 | 签名 |
 |:---|:---|
@@ -4007,7 +4010,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | stringify | `(T) -> String` |
 | get | `(T, String) -> Option<T>` |
 
-### std/time
+## std/time
 
 | 函数 | 签名 |
 |:---|:---|
@@ -4015,7 +4018,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | now_iso | `() -> String` |
 | duration_desc | `(i64) -> String` |
 
-### std/random（mulberry32，默认种子 42）
+## std/random（mulberry32，默认种子 42）
 
 | 函数 | 签名 |
 |:---|:---|
@@ -4026,7 +4029,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | shuffle | `(Vec<T>) -> Vec<T>` |
 | uuid_v4 | `() -> String` |
 
-### std/env
+## std/env
 
 | 函数 | 签名 |
 |:---|:---|
@@ -4035,7 +4038,7 @@ python / typescript / rust / go（以上 4 个为编程语言 logic/full 级别�
 | model_name | `() -> String` |
 | workspace | `() -> String` |
 
-### std/iter
+## std/iter
 
 | 函数 | 签名 |
 |:---|:---|
@@ -4156,8 +4159,7 @@ python3 -m py_compile，TS/JS 用 Bun.Transpiler，bash 用 bash -n，
 
 **Q18：检查器能代替类型系统吗？**
 
-不能也不打算。check 期（两个引擎同口径）是结构级铁律（S-2/S-4/S-6/S-7/S-8 + E 族
-+ G/P/N 子集）加上**字面量级**的类型纪律（S-13 ~ S-16 字面量域与运算、S-19 内建方法面、
+不能也不打算。check 期（两个引擎同口径）是结构级铁律（S-2/S-4/S-6/S-7/S-8 + E 族 G/P/N 子集）加上**字面量级**的类型纪律（S-13 ~ S-16 字面量域与运算、S-19 内建方法面、
 S-20 字段存在性、S-21 注解符合性）；完整类型推导、泛型单态化、S-1/S-3 编译期形态不在
 check 里。写显式类型注解是当前的纪律。
 

@@ -37,7 +37,7 @@ impl CodegenBackend for GoBackend {
                         let _params = sig
                             .params
                             .iter()
-                            .filter_map(|p| go_param(p))
+                            .filter_map(go_param)
                             .collect::<Vec<_>>()
                             .join(", ");
                         let ret = sig
@@ -90,7 +90,7 @@ impl CodegenBackend for GoBackend {
                             export_name(&f.name.name),
                             f.params
                                 .iter()
-                                .filter_map(|p| go_param(p))
+                                .filter_map(go_param)
                                 .collect::<Vec<_>>()
                                 .join(", "),
                             f.ret
@@ -200,7 +200,7 @@ fn go_fn(f: &FnDef) -> String {
     let params = f
         .params
         .iter()
-        .filter_map(|p| go_param(p))
+        .filter_map(go_param)
         .collect::<Vec<_>>()
         .join(", ");
     let ret = f
@@ -242,8 +242,7 @@ fn go_type(ty: &Type) -> String {
                 "Vec" => {
                     let elem = p
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(go_generic)
                         .unwrap_or_else(|| "any".to_string());
                     return format!("[]{}", elem);
@@ -253,16 +252,14 @@ fn go_type(ty: &Type) -> String {
                 "Option" => format!(
                     "*{}",
                     p.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(go_generic)
                         .unwrap_or_else(|| "any".to_string())
                 ),
                 "Result" => "(any, error)".to_string(),
                 "Box" => p
                     .generic_args
-                    .iter()
-                    .next()
+                    .first()
                     .map(go_generic)
                     .unwrap_or_else(|| "any".to_string()),
                 other => export_name(other),
@@ -603,7 +600,7 @@ fn go_arm_info(pat: &Pattern, scrut: &str) -> ArmInfo {
         PatternKind::Ident {
             name, sub: None, ..
         } => ArmInfo {
-            cond: Some(format!("true")),
+            cond: Some("true".to_string()),
             binds: vec![format!("{} := {}", export_name(&name.name), scrut)],
         },
         PatternKind::Path(p) => {
@@ -857,13 +854,7 @@ fn emit_expr_go(expr: &Expr) -> String {
             format!("({} {} {})", emit_expr_go(lhs), op_go, emit_expr_go(rhs))
         }
         ExprKind::Unary { op, operand } => {
-            let op_go = match op.as_str() {
-                "!" => "!",
-                "-" => "-",
-                "*" => "*",
-                "&" => "&",
-                other => other,
-            };
+            let op_go = op.as_str();
             format!("{}{}", op_go, emit_expr_go(operand))
         }
         ExprKind::Call { callee, args } => {
@@ -935,7 +926,7 @@ fn emit_expr_go(expr: &Expr) -> String {
             } else {
                 out.push_str(" } return nil })()");
             }
-            out.push_str(")");
+            out.push(')');
             out
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -1021,7 +1012,7 @@ fn emit_expr_go(expr: &Expr) -> String {
                     let val = f
                         .value
                         .as_ref()
-                        .map(|v| emit_expr_go(v))
+                        .map(emit_expr_go)
                         .unwrap_or_else(|| fname.clone());
                     format!("{}: {}", fname, val)
                 })

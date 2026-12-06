@@ -14,9 +14,11 @@ import * as path from 'node:path';
 
 function readVersion(): string {
   try {
-    return (JSON.parse(
-      fs.readFileSync(path.join(import.meta.dir, '..', 'package.json'), 'utf-8'),
-    ) as { version: string }).version;
+    return (
+      JSON.parse(fs.readFileSync(path.join(import.meta.dir, '..', 'package.json'), 'utf-8')) as {
+        version: string;
+      }
+    ).version;
   } catch {
     if (typeof process !== 'undefined' && process.env?.DHV_VERSION) return process.env.DHV_VERSION;
     return '0.0.0';

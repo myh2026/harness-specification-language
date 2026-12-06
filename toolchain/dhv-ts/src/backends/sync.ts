@@ -15,10 +15,10 @@ import * as path from 'node:path';
 import { parseHslFile } from '../linker';
 
 export interface SyncBlock {
-  module: string;      // 相对路径（围栏内记录）
+  module: string; // 相对路径（围栏内记录）
   line: number;
   block: string;
-  mirror: string[];    // 围栏内 HSL 镜像行（已去注释前缀）
+  mirror: string[]; // 围栏内 HSL 镜像行（已去注释前缀）
 }
 
 export interface SyncResult {
@@ -39,7 +39,10 @@ export function extractFences(text: string): SyncBlock[] {
   let i = 0;
   while (i < lines.length) {
     const m = OPEN_RE.exec(lines[i]!);
-    if (!m) { i++; continue; }
+    if (!m) {
+      i++;
+      continue;
+    }
     const module = m[1]!;
     const line = parseInt(m[2]!, 10);
     const block = m[3]!;
@@ -48,11 +51,19 @@ export function extractFences(text: string): SyncBlock[] {
     let mirrorStart = -1;
     let close = -1;
     while (j < lines.length) {
-      if (MIRROR_RE.test(lines[j]!)) { mirrorStart = j + 1; }
-      if (CLOSE_RE.test(lines[j]!)) { close = j; break; }
+      if (MIRROR_RE.test(lines[j]!)) {
+        mirrorStart = j + 1;
+      }
+      if (CLOSE_RE.test(lines[j]!)) {
+        close = j;
+        break;
+      }
       j++;
     }
-    if (close < 0 || mirrorStart < 0) { i++; continue; }
+    if (close < 0 || mirrorStart < 0) {
+      i++;
+      continue;
+    }
     const mirror: string[] = [];
     for (let k = mirrorStart; k < close; k++) {
       let raw = lines[k]!;
@@ -111,15 +122,25 @@ export function syncFile(generatedFile: string, root: string): SyncResult {
       errors.push(`${module} 解析失败：${(err as Error).message}`);
       continue;
     }
-    const sorted = [...ast.items].filter((it) => it.span?.line).sort((a, b) => a.span.line - b.span.line);
-    const nameOf = (it: typeof sorted[number]): string =>
-      it.kind === 'fn' ? it.fn.name : it.kind === 'graph' ? it.graph.name : it.kind === 'impl' ? it.typeName : (it as { name?: string }).name ?? '';
+    const sorted = [...ast.items]
+      .filter((it) => it.span?.line)
+      .sort((a, b) => a.span.line - b.span.line);
+    const nameOf = (it: (typeof sorted)[number]): string =>
+      it.kind === 'fn'
+        ? it.fn.name
+        : it.kind === 'graph'
+          ? it.graph.name
+          : it.kind === 'impl'
+            ? it.typeName
+            : ((it as { name?: string }).name ?? '');
 
     // 按行号降序替换（避免行号漂移）
     const edits = [...mods].sort((a, b) => b.line - a.line);
     for (const b of edits) {
       // 找到对应项（优先行号附近，其次名字）
-      let idx = sorted.findIndex((it) => nameOf(it) === b.block || nameOf(it) === b.block.replace(/^[^:]+_/, ''));
+      let idx = sorted.findIndex(
+        (it) => nameOf(it) === b.block || nameOf(it) === b.block.replace(/^[^:]+_/, ''),
+      );
       // impl 方法围栏名为 Type_method → 匹配 impl Type 块
       if (idx < 0 && b.block.includes('_')) {
         const tyName = b.block.split('_')[0]!;

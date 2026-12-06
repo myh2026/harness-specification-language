@@ -366,11 +366,11 @@ impl CodegenContext {
                     target: crate::ast::Path {
                         leading_colon: false,
                         segments: vec![name.clone()],
-                        span: name.span.clone(),
+                        span: name.span,
                     },
                     path,
                     lang: rule.lang.clone(),
-                    span: rule.span.clone(),
+                    span: rule.span,
                 });
             }
         }

@@ -53,21 +53,52 @@ export interface HNamespace {
   env: unknown;
 }
 
-export type HValue = undefined | null | number | bigint | boolean | string | HValue[]
-  | Map<unknown, unknown> | HStruct | HEnum | HClosure | HFn | HGraph | HBlockRes | HNamespace
+export type HValue =
+  | undefined
+  | null
+  | number
+  | bigint
+  | boolean
+  | string
+  | HValue[]
+  | Map<unknown, unknown>
+  | HStruct
+  | HEnum
+  | HClosure
+  | HFn
+  | HGraph
+  | HBlockRes
+  | HNamespace
   | Record<string, unknown>;
 
 export class HRuntimeError extends Error {
-  constructor(msg: string, public line?: number, public col?: number, public file?: string) {
+  constructor(
+    msg: string,
+    public line?: number,
+    public col?: number,
+    public file?: string,
+  ) {
     super(msg);
   }
 }
 
 export function isStruct(v: unknown): v is HStruct {
-  return typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Map) && '__struct' in (v as object);
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    !Array.isArray(v) &&
+    !(v instanceof Map) &&
+    '__struct' in (v as object)
+  );
 }
 export function isEnum(v: unknown): v is HEnum {
-  return typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Map) && '__enum' in (v as object);
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    !Array.isArray(v) &&
+    !(v instanceof Map) &&
+    '__enum' in (v as object)
+  );
 }
 export function isClosure(v: unknown): v is HClosure {
   return typeof v === 'object' && v !== null && '__closure' in (v as object);
@@ -82,8 +113,21 @@ export function isBlockRes(v: unknown): v is HBlockRes {
   return typeof v === 'object' && v !== null && '__blockres' in (v as object);
 }
 export function isForeign(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Map)
-    && !isStruct(v) && !isEnum(v) && !isClosure(v) && !isFn(v) && !isGraphVal(v) && !isBlockRes(v) && !(v instanceof HRuntimeError) && !(v instanceof Error) && !(v as { __ns?: boolean }).__ns;
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    !Array.isArray(v) &&
+    !(v instanceof Map) &&
+    !isStruct(v) &&
+    !isEnum(v) &&
+    !isClosure(v) &&
+    !isFn(v) &&
+    !isGraphVal(v) &&
+    !isBlockRes(v) &&
+    !(v instanceof HRuntimeError) &&
+    !(v instanceof Error) &&
+    !(v as { __ns?: boolean }).__ns
+  );
 }
 
 export function enumOf(enumName: string, variant: string, payload?: HEnum['payload']): HEnum {
@@ -155,7 +199,8 @@ export function debug(v: unknown): string {
   if (v === undefined || v === null) return '()';
   if (typeof v === 'number' || typeof v === 'bigint' || typeof v === 'boolean') return display(v);
   if (Array.isArray(v)) return `[${v.map(debug).join(', ')}]`;
-  if (v instanceof Map) return `HashMap { ${[...v.entries()].map(([k, val]) => `${debug(k)}: ${debug(val)}`).join(', ')} }`;
+  if (v instanceof Map)
+    return `HashMap { ${[...v.entries()].map(([k, val]) => `${debug(k)}: ${debug(val)}`).join(', ')} }`;
   if (isStruct(v)) {
     const entries = Object.entries(v).filter(([k]) => k !== '__struct');
     return `${v.__struct} { ${entries.map(([k, val]) => `${k}: ${debug(val)}`).join(', ')} }`;
@@ -172,7 +217,11 @@ export function debug(v: unknown): string {
     return v.variant;
   }
   if (isForeign(v)) {
-    try { return JSON.stringify(v); } catch { return String(v); }
+    try {
+      return JSON.stringify(v);
+    } catch {
+      return String(v);
+    }
   }
   return display(v);
 }
@@ -182,7 +231,11 @@ export function deepEq(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a === 'number' && typeof b === 'number') return a === b;
   if (typeof a === 'bigint' || typeof b === 'bigint') {
-    try { return BigInt(a as number) === BigInt(b as number); } catch { return false; }
+    try {
+      return BigInt(a as number) === BigInt(b as number);
+    } catch {
+      return false;
+    }
   }
   if (typeof a === 'string' && typeof b === 'string') return a === b;
   if (typeof a === 'boolean' && typeof b === 'boolean') return a === b;
@@ -201,11 +254,16 @@ export function deepEq(a: unknown, b: unknown): boolean {
   }
   if (isEnum(a) && isEnum(b)) {
     if (a.variant !== b.variant) return false;
-    const pa = a.payload, pb = b.payload;
+    const pa = a.payload,
+      pb = b.payload;
     if (!pa && !pb) return true;
-    if (pa?.tuple && pb?.tuple) return pa.tuple.length === pb.tuple.length && pa.tuple.every((x, i) => deepEq(x, pb.tuple![i]));
+    if (pa?.tuple && pb?.tuple)
+      return (
+        pa.tuple.length === pb.tuple.length && pa.tuple.every((x, i) => deepEq(x, pb.tuple![i]))
+      );
     if (pa?.named && pb?.named) {
-      const ka = Object.keys(pa.named), kb = Object.keys(pb.named);
+      const ka = Object.keys(pa.named),
+        kb = Object.keys(pb.named);
       if (ka.length !== kb.length) return false;
       return ka.every((k) => k in pb.named! && deepEq(pa.named![k], pb.named![k]));
     }
@@ -218,7 +276,11 @@ export function deepEq(a: unknown, b: unknown): boolean {
     return ka.every((k) => k in b && deepEq(a[k], b[k]));
   }
   if (isForeign(a) && isForeign(b)) {
-    try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -251,7 +313,11 @@ export function cloneValue(v: unknown): unknown {
   }
   if (isClosure(v) || isFn(v) || isGraphVal(v) || isBlockRes(v)) return v;
   // foreign：浅 JSON 克隆
-  try { return JSON.parse(JSON.stringify(v)); } catch { return v; }
+  try {
+    return JSON.parse(JSON.stringify(v));
+  } catch {
+    return v;
+  }
 }
 
 // ---- Rust 风格 format! 引擎 ----
@@ -263,8 +329,16 @@ export function hslFormat(fmt: string, args: unknown[]): string {
   let i = 0;
   while (i < fmt.length) {
     const c = fmt[i]!;
-    if (c === '{' && fmt[i + 1] === '{') { out += '{'; i += 2; continue; }
-    if (c === '}' && fmt[i + 1] === '}') { out += '}'; i += 2; continue; }
+    if (c === '{' && fmt[i + 1] === '{') {
+      out += '{';
+      i += 2;
+      continue;
+    }
+    if (c === '}' && fmt[i + 1] === '}') {
+      out += '}';
+      i += 2;
+      continue;
+    }
     if (c === '{') {
       const end = fmt.indexOf('}', i);
       if (end < 0) throw new HRuntimeError(`format! 模板缺少 "}"：${fmt}`);

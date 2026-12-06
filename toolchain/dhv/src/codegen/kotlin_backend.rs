@@ -188,8 +188,7 @@ fn kt_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "List<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(kt_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -200,16 +199,14 @@ fn kt_type(ty: &Type) -> String {
                 "HashSet" => format!(
                     "HashSet<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(kt_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
                 "Option" => format!(
                     "{}?",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(kt_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -474,11 +471,7 @@ fn kt_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
 }
 
 fn kt_impl(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| kt_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(kt_type).unwrap_or_default();
     let sn = kt_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("class {} : {} {{\n", sn, tn)
@@ -824,13 +817,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             } else {
                 String::new()
             };
-            format!(
-                "{}({}{}{})",
-                name,
-                fs.join(", "),
-                fs.is_empty().then(|| "").unwrap_or(""),
-                spread_str
-            )
+            format!("{}({}{})", name, fs.join(", "), spread_str)
         }
         ExprKind::Tuple(elems) => {
             let es: Vec<String> = elems.iter().map(|e| emit_expr_kt(e, 0)).collect();
@@ -981,7 +968,7 @@ fn kt_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| kt_pattern(p))
+                        .map(kt_pattern)
                         .unwrap_or_else(|| kt_ident(&f.name.name));
                     format!("{} = {}", fn_, p)
                 })
@@ -998,11 +985,7 @@ fn kt_pattern(pat: &Pattern) -> String {
             let es: Vec<String> = elems.iter().map(kt_pattern).collect();
             format!("({})", es.join(", "))
         }
-        PatternKind::Or(elems) => elems
-            .iter()
-            .map(|e| kt_pattern(e))
-            .collect::<Vec<_>>()
-            .join(", "),
+        PatternKind::Or(elems) => elems.iter().map(kt_pattern).collect::<Vec<_>>().join(", "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = kt_pattern(lo);
             let r = kt_pattern(hi);
@@ -1065,7 +1048,7 @@ pub fn emit_block_kt(be: &BlockExpr, indent: usize) -> String {
         match &tail.kind {
             ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
                 // These are expression forms that can be the last expression in a block
-                o.push_str(&format!("{}", emit_expr_kt(tail, indent)));
+                o.push_str(&emit_expr_kt(tail, indent).to_string());
             }
             _ => {
                 o.push_str(&format!("{}{}\n", ind, emit_expr_kt(tail, 0)));

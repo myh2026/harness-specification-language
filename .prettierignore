@@ -1,0 +1,21 @@
+# prettier 忽略清单（生成的产物 / 第三方 / 二进制 / Agent 工作状态）
+node_modules/
+.venv/
+toolchain/node_modules/
+toolchain/dhv/target/
+.hsl-runs/
+gen/
+dist/
+dist-ide/
+ide/dhv-ts/
+.mimosa/
+**/.mimosa/
+.ruff_cache/
+.mypy_cache/
+__pycache__/
+**/*.md.d.ts
+toolchain/**/fixtures/**
+fixtures/**
+*.lock
+toolchain/bun.lock
+uv.lock

@@ -67,31 +67,74 @@ function parseArgs(argv: string[]): CliArgs {
   while (i < argv.length) {
     const a = argv[i]!;
     switch (a) {
-      case 'check': case 'run': case 'emit': case 'help': case 'targets': case 'sync': case 'watch':
+      case 'check':
+      case 'run':
+      case 'emit':
+      case 'help':
+      case 'targets':
+      case 'sync':
+      case 'watch':
         args.cmd = a;
         break;
-      case '--workspace': args.workspace = path.resolve(argv[++i]!); break;
-      case '--task': args.task = argv[++i]!; break;
-      case '--model': args.model = argv[++i]!; break;
-      case '--temperature': args.temperature = parseFloat(argv[++i]!); break;
-      case '--fixture': args.fixture = path.resolve(argv[++i]!); break;
-      case '--max-turns': args.maxTurns = parseInt(argv[++i]!, 10); break;
-      case '--max-bash': args.maxBashCalls = parseInt(argv[++i]!, 10); break;
-      case '--max-output': args.maxOutputChars = parseInt(argv[++i]!, 10); break;
-      case '--allow': args.allow = argv[++i]!.split(',').map((s) => s.trim()).filter(Boolean); break;
-      case '--scale': args.scale = argv[++i]!; args.scaleExplicit = true; break;
-      case '--out': args.out = path.resolve(argv[++i]!); break;
-      case '--root': args.root = path.resolve(argv[++i]!); break;
-      case '--quiet': args.quiet = true; break;
-      case '--no-validate': args.noValidate = true; break;
+      case '--workspace':
+        args.workspace = path.resolve(argv[++i]!);
+        break;
+      case '--task':
+        args.task = argv[++i]!;
+        break;
+      case '--model':
+        args.model = argv[++i]!;
+        break;
+      case '--temperature':
+        args.temperature = parseFloat(argv[++i]!);
+        break;
+      case '--fixture':
+        args.fixture = path.resolve(argv[++i]!);
+        break;
+      case '--max-turns':
+        args.maxTurns = parseInt(argv[++i]!, 10);
+        break;
+      case '--max-bash':
+        args.maxBashCalls = parseInt(argv[++i]!, 10);
+        break;
+      case '--max-output':
+        args.maxOutputChars = parseInt(argv[++i]!, 10);
+        break;
+      case '--allow':
+        args.allow = argv[++i]!.split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        break;
+      case '--scale':
+        args.scale = argv[++i]!;
+        args.scaleExplicit = true;
+        break;
+      case '--out':
+        args.out = path.resolve(argv[++i]!);
+        break;
+      case '--root':
+        args.root = path.resolve(argv[++i]!);
+        break;
+      case '--quiet':
+        args.quiet = true;
+        break;
+      case '--no-validate':
+        args.noValidate = true;
+        break;
       case '--format': {
         const v = argv[++i] as FormatMode;
-        if (!FORMAT_MODES.includes(v)) throw new Error(`--format 只接受 ${FORMAT_MODES.join(' | ')}，收到 "${v}"`);
+        if (!FORMAT_MODES.includes(v))
+          throw new Error(`--format 只接受 ${FORMAT_MODES.join(' | ')}，收到 "${v}"`);
         args.format = v;
         break;
       }
-      case '--no-format': args.format = 'off'; break;
-      case '--help': case '-h': args.cmd = 'help'; break;
+      case '--no-format':
+        args.format = 'off';
+        break;
+      case '--help':
+      case '-h':
+        args.cmd = 'help';
+        break;
       default:
         if (a.startsWith('--')) {
           throw new Error(`未知参数 ${a}`);
@@ -104,7 +147,7 @@ function parseArgs(argv: string[]): CliArgs {
   return args;
 }
 
-function banner(args: CliArgs): string {
+function banner(_args: CliArgs): string {
   return [
     '',
     '  ┌─────────────────────────────────────────────────┐',
@@ -163,7 +206,10 @@ options:
 }
 
 async function cmdCheck(args: CliArgs): Promise<number> {
-  if (!args.entry) { usage(); return 2; }
+  if (!args.entry) {
+    usage();
+    return 2;
+  }
   try {
     const program = loadProgram(args.entry);
     const diags = checkProgram(program);
@@ -183,15 +229,26 @@ async function cmdCheck(args: CliArgs): Promise<number> {
  * 校验结果标签：经宿主工具链真实校验 → 语法✓；括号平衡启发式 / 原样搬运（embedded）
  * 如实标注，不冒充「语法✓」（此前 214 个产物全标语法✓，其中 183 个只查了括号配对）。
  */
-function validationLabel(v: EmittedFile['validation']): { text: string; kind: 'tool' | 'heuristic' | 'none' | 'fail' } {
-  if (!v.ok) return { text: ` · 语法✗ ${v.tool}${v.detail ? '：' + v.detail.slice(0, 120) : ''}`, kind: 'fail' };
-  if (v.tool === 'heuristic:balanced') return { text: ' · 括号平衡✓（未做语法校验）', kind: 'heuristic' };
+function validationLabel(v: EmittedFile['validation']): {
+  text: string;
+  kind: 'tool' | 'heuristic' | 'none' | 'fail';
+} {
+  if (!v.ok)
+    return {
+      text: ` · 语法✗ ${v.tool}${v.detail ? '：' + v.detail.slice(0, 120) : ''}`,
+      kind: 'fail',
+    };
+  if (v.tool === 'heuristic:balanced')
+    return { text: ' · 括号平衡✓（未做语法校验）', kind: 'heuristic' };
   if (v.tool === 'embedded' || v.tool === 'none') return { text: ' · 未校验', kind: 'none' };
   return { text: ` · 语法✓ ${v.tool}`, kind: 'tool' };
 }
 
 async function cmdEmit(args: CliArgs): Promise<number> {
-  if (!args.entry || !args.out) { usage(); return 2; }
+  if (!args.entry || !args.out) {
+    usage();
+    return 2;
+  }
   const t0 = Date.now();
   const program = loadProgram(args.entry);
   const report = await emitProgram(program, args.out, {
@@ -201,16 +258,27 @@ async function cmdEmit(args: CliArgs): Promise<number> {
   });
   const entryScale = program.files.get(program.entry)?.scale?.mode;
   const scale = report.scale;
-  console.log(`\n投射模式：scale = ${scale}${entryScale ? '' : '（未声明，默认）'} · 入口 ${path.basename(program.entry)}`);
+  console.log(
+    `\n投射模式：scale = ${scale}${entryScale ? '' : '（未声明，默认）'} · 入口 ${path.basename(program.entry)}`,
+  );
   const tally = { tool: 0, heuristic: 0, none: 0, fail: 0 };
   // 格式化计数（auto 下 missing 不是失败；required 下由 formatFailed 决定退出码）
-  const fmt: Record<FormatOutcome['status'], number> = { formatted: 0, unchanged: 0, missing: 0, error: 0, none: 0, off: 0 };
+  const fmt: Record<FormatOutcome['status'], number> = {
+    formatted: 0,
+    unchanged: 0,
+    missing: 0,
+    error: 0,
+    none: 0,
+    off: 0,
+  };
   for (const f of report.files) {
     const v = validationLabel(f.validation);
     tally[v.kind]++;
     fmt[f.format.status]++;
     const fb = f.contract_fallbacks ? `（${f.contract_fallbacks.join(', ')} 回退 contract）` : '';
-    console.log(`  ${f.path.padEnd(34)} ${f.lang.padEnd(12)} ${f.tier.padEnd(9)} ${String(f.bytes).padStart(7)} B  ← ${f.items.join(', ')}${fb}${v.text}${formatLabel(f.format)}`);
+    console.log(
+      `  ${f.path.padEnd(34)} ${f.lang.padEnd(12)} ${f.tier.padEnd(9)} ${String(f.bytes).padStart(7)} B  ← ${f.items.join(', ')}${fb}${v.text}${formatLabel(f.format)}`,
+    );
   }
   for (const w of report.warnings) console.log(`  ⚠ ${w}`);
   // 非告警提示（如未投射到该后端的 impl 块）：如实可见，不计入退出码
@@ -230,10 +298,20 @@ async function cmdEmit(args: CliArgs): Promise<number> {
     parts.push(fps.join(' · '));
   }
   const formatBad = report.files.filter((f) => formatFailed(f.format));
-  const mark = report.files.some((f) => !f.validation.ok) || report.warnings.length > 0 || (formatMode === 'required' && formatBad.length > 0) ? '✗' : '✓';
-  console.log(`\n${mark} emit 完成（--format ${formatMode}）：${report.files.length} 个文件（${parts.join(' · ')}）+ manifest.json → ${args.out}（${Date.now() - t0} ms）`);
+  const mark =
+    report.files.some((f) => !f.validation.ok) ||
+    report.warnings.length > 0 ||
+    (formatMode === 'required' && formatBad.length > 0)
+      ? '✗'
+      : '✓';
+  console.log(
+    `\n${mark} emit 完成（--format ${formatMode}）：${report.files.length} 个文件（${parts.join(' · ')}）+ manifest.json → ${args.out}（${Date.now() - t0} ms）`,
+  );
   if (formatMode === 'required' && formatBad.length > 0) {
-    for (const f of formatBad) console.error(`  ✗ 格式化 ${f.format.status}：${f.path} · ${f.format.tool}${f.format.detail ? `：${f.format.detail}` : ''}`);
+    for (const f of formatBad)
+      console.error(
+        `  ✗ 格式化 ${f.format.status}：${f.path} · ${f.format.tool}${f.format.detail ? `：${f.format.detail}` : ''}`,
+      );
     return 1;
   }
   if (report.warnings.length > 0) return 1;
@@ -243,18 +321,26 @@ async function cmdEmit(args: CliArgs): Promise<number> {
 /** 格式化结果标签（与 validationLabel 同风格：工具真跑过 / 如实标注，不冒充） */
 function formatLabel(f: FormatOutcome): string {
   switch (f.status) {
-    case 'formatted': return ` · 格式✓ ${f.tool}（已改写）`;
-    case 'unchanged': return ` · 格式✓ ${f.tool}`;
-    case 'missing': return ` · 未格式化（缺 ${f.tool}${f.detail && !f.detail.startsWith('PATH') ? `：${f.detail}` : ''}）`;
-    case 'error': return ` · 格式✗ ${f.tool}${f.detail ? `：${f.detail.slice(0, 100)}` : ''}`;
-    case 'none': return '';
-    case 'off': return '';
+    case 'formatted':
+      return ` · 格式✓ ${f.tool}（已改写）`;
+    case 'unchanged':
+      return ` · 格式✓ ${f.tool}`;
+    case 'missing':
+      return ` · 未格式化（缺 ${f.tool}${f.detail && !f.detail.startsWith('PATH') ? `：${f.detail}` : ''}）`;
+    case 'error':
+      return ` · 格式✗ ${f.tool}${f.detail ? `：${f.detail.slice(0, 100)}` : ''}`;
+    case 'none':
+      return '';
+    case 'off':
+      return '';
   }
 }
 
 async function cmdTargets(): Promise<number> {
   console.log(banner({ cmd: 'help' } as CliArgs));
-  console.log(`后端语言注册表（BNF v1.5 §5.2）—— ${LANGS.length} 编程语言 + ${STATIC_LANGS.length} 静态格式\n`);
+  console.log(
+    `后端语言注册表（BNF v1.5 §5.2）—— ${LANGS.length} 编程语言 + ${STATIC_LANGS.length} 静态格式\n`,
+  );
   const tiers: [string, string, typeof LANGS][] = [
     ['Tier 1', 'Harness 核心（活体/语句子集翻译优先）', LANGS.filter((l) => l.tier === 1)],
     ['Tier 2', '脚本与动态', LANGS.filter((l) => l.tier === 2)],
@@ -265,27 +351,53 @@ async function cmdTargets(): Promise<number> {
   for (const [label, desc, langs] of tiers) {
     console.log(`  ${label} · ${desc}`);
     for (const l of langs) {
-      const cap = l.body === 'full' ? 'full 活体翻译' : l.body === 'logic' ? 'logic 语句子集' : l.body === 'raw' ? '原文+插值' : 'contract 类型契约';
-      const extra = [l.nativeRuntime ? 'native 可执行' : '', l.validateWith ? `语法校验:${l.validateWith}` : '', l.projectsImpl ? 'impl 方法可投射' : ''].filter(Boolean).join(' · ');
-      console.log(`    ${l.id.padEnd(13)} ${l.name.padEnd(13)} ${l.ext.padEnd(5)} ${cap.padEnd(14)}${extra ? '  ' + extra : ''}${l.note ? '  — ' + l.note : ''}`);
+      const cap =
+        l.body === 'full'
+          ? 'full 活体翻译'
+          : l.body === 'logic'
+            ? 'logic 语句子集'
+            : l.body === 'raw'
+              ? '原文+插值'
+              : 'contract 类型契约';
+      const extra = [
+        l.nativeRuntime ? 'native 可执行' : '',
+        l.validateWith ? `语法校验:${l.validateWith}` : '',
+        l.projectsImpl ? 'impl 方法可投射' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      console.log(
+        `    ${l.id.padEnd(13)} ${l.name.padEnd(13)} ${l.ext.padEnd(5)} ${cap.padEnd(14)}${extra ? '  ' + extra : ''}${l.note ? '  — ' + l.note : ''}`,
+      );
     }
     console.log('');
   }
-  console.log(`  project { Item -> "path${path.sep}file.ext" : <lang-id> } 中的 <lang-id> 取 id 列。`);
-  console.log(`  别名：ts→typescript · js→javascript · py→python · md→markdown · yml→yaml · c++→cpp · sh/bash→bash`);
+  console.log(
+    `  project { Item -> "path${path.sep}file.ext" : <lang-id> } 中的 <lang-id> 取 id 列。`,
+  );
+  console.log(
+    `  别名：ts→typescript · js→javascript · py→python · md→markdown · yml→yaml · c++→cpp · sh/bash→bash`,
+  );
   return 0;
 }
 
 async function cmdSync(args: CliArgs): Promise<number> {
-  if (!args.entry) { usage(); return 2; }
+  if (!args.entry) {
+    usage();
+    return 2;
+  }
   const root = args.root ?? path.dirname(path.resolve(args.entry));
   const t0 = Date.now();
   const result = syncFile(args.entry, root);
   console.log(`\n${result.file}`);
-  console.log(`  围栏：${result.blocks.length} 个 · 回写：${result.written.length} 处 · 错误：${result.errors.length} 个（${Date.now() - t0} ms）`);
+  console.log(
+    `  围栏：${result.blocks.length} 个 · 回写：${result.written.length} 处 · 错误：${result.errors.length} 个（${Date.now() - t0} ms）`,
+  );
   for (const b of result.blocks) {
     const changed = result.written.some((w) => w.module === b.module && w.block === b.block);
-    console.log(`    ${changed ? '↩ 回写' : '  无变化'} ${b.module}:${b.line} block:${b.block}（镜像 ${b.mirror.length} 行）`);
+    console.log(
+      `    ${changed ? '↩ 回写' : '  无变化'} ${b.module}:${b.line} block:${b.block}（镜像 ${b.mirror.length} 行）`,
+    );
   }
   for (const e of result.errors) console.log(`    ✗ ${e}`);
   if (result.written.length > 0) {
@@ -295,7 +407,10 @@ async function cmdSync(args: CliArgs): Promise<number> {
 }
 
 async function cmdWatch(args: CliArgs): Promise<number> {
-  if (!args.entry || !args.out) { usage(); return 2; }
+  if (!args.entry || !args.out) {
+    usage();
+    return 2;
+  }
   console.log(banner(args));
   console.log(`  watch 模式（总纲 §6 File Watcher）`);
   console.log(`  入口    ${args.entry}`);
@@ -309,14 +424,20 @@ async function cmdWatch(args: CliArgs): Promise<number> {
       const diags = checkProgram(program);
       const errs = diags.filter((d) => d.severity === 'error');
       if (errs.length > 0) {
-        console.log(`\n[${new Date().toLocaleTimeString()}] ${reason} → check 失败（${errs.length} errors，不 emit）`);
+        console.log(
+          `\n[${new Date().toLocaleTimeString()}] ${reason} → check 失败（${errs.length} errors，不 emit）`,
+        );
         console.log(formatDiags(errs).split('\n').slice(0, 12).join('\n'));
         return;
       }
       const report = await emitProgram(program, args.out!, { validate: false });
-      console.log(`\n[${new Date().toLocaleTimeString()}] ${reason} → check ✓ · emit ${report.files.length} 文件（${Date.now() - t0} ms）`);
+      console.log(
+        `\n[${new Date().toLocaleTimeString()}] ${reason} → check ✓ · emit ${report.files.length} 文件（${Date.now() - t0} ms）`,
+      );
     } catch (err) {
-      console.log(`\n[${new Date().toLocaleTimeString()}] ${reason} → 失败：${(err as Error).message}`);
+      console.log(
+        `\n[${new Date().toLocaleTimeString()}] ${reason} → 失败：${(err as Error).message}`,
+      );
     }
   };
 
@@ -332,23 +453,36 @@ async function cmdWatch(args: CliArgs): Promise<number> {
       for (const item of ast.items) {
         if (item.kind === 'import') collect(path.resolve(path.dirname(abs), item.path));
       }
-    } catch { /* 解析失败忽略 */ }
+    } catch {
+      /* 解析失败忽略 */
+    }
   };
   collect(args.entry);
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const watchers = [...watchFiles].map((f) => fs.watch(f, () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => { void runOnce(`变更 ${path.basename(f)}`); }, 250);
-  }));
+  const watchers = [...watchFiles].map((f) =>
+    fs.watch(f, () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void runOnce(`变更 ${path.basename(f)}`);
+      }, 250);
+    }),
+  );
   console.log(`\n  监听 ${watchFiles.size} 个 .hsl 文件中…`);
-  await new Promise(() => { /* 永续 */ });
+  await new Promise(() => {
+    /* 永续 */
+  });
   void watchers;
   return 0;
 }
 
 async function cmdRun(args: CliArgs): Promise<number> {
-  if (!args.entry) { usage(); return 2; }
-  const outdir = args.out ?? path.resolve(process.cwd(), '.hsl-runs', new Date().toISOString().replace(/[:.]/g, '-'));
+  if (!args.entry) {
+    usage();
+    return 2;
+  }
+  const outdir =
+    args.out ??
+    path.resolve(process.cwd(), '.hsl-runs', new Date().toISOString().replace(/[:.]/g, '-'));
   fs.mkdirSync(outdir, { recursive: true });
 
   const host = new Host({
@@ -376,10 +510,14 @@ async function cmdRun(args: CliArgs): Promise<number> {
   if (!args.quiet) {
     console.log(banner(args));
     console.log(`  入口      ${path.relative(process.cwd(), args.entry)}`);
-    console.log(`  模型      ${args.model}${args.fixture ? '（剧本 ' + path.basename(args.fixture) + '）' : ''}`);
+    console.log(
+      `  模型      ${args.model}${args.fixture ? '（剧本 ' + path.basename(args.fixture) + '）' : ''}`,
+    );
     console.log(`  工作区    ${args.workspace}`);
     console.log(`  任务      ${args.task || '(未指定)'}`);
-    console.log(`  尺度      ${args.scale}（G6：${args.scale === 'microkernel' ? '边事件 → 事件总线' : '边事件 → 直接调用轨迹'}）`);
+    console.log(
+      `  尺度      ${args.scale}（G6：${args.scale === 'microkernel' ? '边事件 → 事件总线' : '边事件 → 直接调用轨迹'}）`,
+    );
     console.log(`  产物目录  ${outdir}`);
     console.log('');
   }
@@ -395,26 +533,45 @@ async function cmdRun(args: CliArgs): Promise<number> {
     if (!mainItem || mainItem.kind !== 'fn') {
       throw new Error(`入口文件没有 fn main()（运行约定：BNF v1.3 §R-1）`);
     }
-    host.emit('run_start', { entry: args.entry, model: args.model, task: args.task, scale: args.scale });
+    host.emit('run_start', {
+      entry: args.entry,
+      model: args.model,
+      task: args.task,
+      scale: args.scale,
+    });
     const t0 = Date.now();
     const result = await interp.callFn(mainItem.fn, [], program.entry);
     const elapsed = Date.now() - t0;
     host.emit('run_end', { elapsed_ms: elapsed, ok: !isErrResult(result) });
 
     if (isErrResult(result)) {
-      const errPayload = ((result as { payload?: { tuple?: unknown[] } })?.payload)?.tuple?.[0];
+      const errPayload = (result as { payload?: { tuple?: unknown[] } })?.payload?.tuple?.[0];
       console.error(`\n✗ harness 返回 Err：${displayErr(errPayload)}`);
       host.flushArtifacts();
-      writeRunJson(outdir, { ok: false, error: displayErr(errPayload), elapsed_ms: elapsed, model: args.model, task: args.task });
+      writeRunJson(outdir, {
+        ok: false,
+        error: displayErr(errPayload),
+        elapsed_ms: elapsed,
+        model: args.model,
+        task: args.task,
+      });
       return 1;
     }
-    const okPayload = ((result as { payload?: { tuple?: unknown[] } })?.payload)?.tuple?.[0];
+    const okPayload = (result as { payload?: { tuple?: unknown[] } })?.payload?.tuple?.[0];
     console.log(`\n✓ harness 返回 Ok（${elapsed} ms）`);
     if (okPayload !== undefined) {
-      console.log(debug(okPayload).length > 2000 ? debug(okPayload).slice(0, 2000) + ' …' : debug(okPayload));
+      console.log(
+        debug(okPayload).length > 2000 ? debug(okPayload).slice(0, 2000) + ' …' : debug(okPayload),
+      );
     }
     host.flushArtifacts();
-    writeRunJson(outdir, { ok: true, elapsed_ms: elapsed, model: args.model, task: args.task, events: host.events.length });
+    writeRunJson(outdir, {
+      ok: true,
+      elapsed_ms: elapsed,
+      model: args.model,
+      task: args.task,
+      events: host.events.length,
+    });
     console.log(`\n产物：${outdir}/report.md · transcript.jsonl · events.jsonl · run.json`);
     return 0;
   } catch (err) {
@@ -436,15 +593,22 @@ function displayErr(e: unknown): string {
   if (e === null || e === undefined) return '(unit)';
   if (typeof e === 'object' && '__struct' in (e as object)) {
     const s = e as { __struct: string; message?: unknown; kind?: unknown };
-    if (s.message !== undefined) return `${s.__struct} { kind: ${display(s.kind)}, message: ${display(s.message)} }`;
+    if (s.message !== undefined)
+      return `${s.__struct} { kind: ${display(s.kind)}, message: ${display(s.message)} }`;
   }
   return display(e);
 }
 
 function writeRunJson(outdir: string, data: Record<string, unknown>): void {
   try {
-    fs.writeFileSync(path.resolve(outdir, 'run.json'), JSON.stringify({ ts: new Date().toISOString(), ...data }, null, 2), 'utf-8');
-  } catch { /* 尽力而为 */ }
+    fs.writeFileSync(
+      path.resolve(outdir, 'run.json'),
+      JSON.stringify({ ts: new Date().toISOString(), ...data }, null, 2),
+      'utf-8',
+    );
+  } catch {
+    /* 尽力而为 */
+  }
 }
 
 // ---- main ----
@@ -470,6 +634,8 @@ export async function cliMain(cliArgv: string[]): Promise<number> {
       console.error(`error[${err.code}]: ${err.message}`);
     } else {
       console.error(`error[E-0]: ${(err as Error).message}`);
+      // DHV_DEBUG_STACK=1：内部异常打印调用栈（E-0 是兜底码，定位需要栈）
+      if (process.env.DHV_DEBUG_STACK) console.error((err as Error).stack);
     }
     return 1;
   }

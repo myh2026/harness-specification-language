@@ -31,7 +31,12 @@ const MARKER = /^emit::/;
 // —— 受限内核兼容（v0.2.72.1 · iSH 实测）：Bun rmSync(recursive) 在 iSH 类
 // 沙箱恒 EPERM（产品侧同类修复见 org 仓 lib/fssafe.ts）→ 手工遍历兜底。
 function rmrf(t: string): void {
-  try { fs.rmSync(t, { recursive: true, force: true }); return; } catch { /* 降级 */ }
+  try {
+    fs.rmSync(t, { recursive: true, force: true });
+    return;
+  } catch {
+    /* 降级 */
+  }
   try {
     const walk = (p: string): void => {
       const st = fs.lstatSync(p);
@@ -41,12 +46,22 @@ function rmrf(t: string): void {
       } else fs.unlinkSync(p);
     };
     walk(t);
-  } catch { /* 尽力而为 */ }
+  } catch {
+    /* 尽力而为 */
+  }
 }
 
-interface RunResult { code: number; stdout: string; stderr: string }
+interface RunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
 
-function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number } = {}): RunResult {
+function run(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; timeout?: number } = {},
+): RunResult {
   try {
     const stdout = execFileSync(cmd, args, {
       cwd: opts.cwd ?? ROOT,
@@ -63,7 +78,10 @@ function run(cmd: string, args: string[], opts: { cwd?: string; timeout?: number
 
 /** 提取 emit:: 标记行（保序；空行/横幅免疫；CRLF 归一 —— Windows 子进程输出行尾带 \r） */
 function markerLines(out: string): string[] {
-  return out.replace(/\r\n/g, '\n').split('\n').filter((l) => MARKER.test(l));
+  return out
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((l) => MARKER.test(l));
 }
 
 /** 解析 project{} 中 main 的投射目标：[{path, lang}]（语料自决投射矩阵） */
@@ -78,14 +96,21 @@ function mainProjections(src: string): Array<{ file: string; lang: string }> {
 /** 可真实运行的生成后端 → 命令行（其余语言 tier 不支持本护栏执行） */
 function runnable(lang: string): { cmd: string; arg: (abs: string) => string[] } | null {
   switch (lang) {
-    case 'python': return { cmd: 'python3', arg: (abs) => [abs] };
-    case 'javascript': return { cmd: 'bun', arg: (abs) => [abs] };
-    case 'typescript': return { cmd: 'bun', arg: (abs) => [abs] };
-    default: return null;
+    case 'python':
+      return { cmd: 'python3', arg: (abs) => [abs] };
+    case 'javascript':
+      return { cmd: 'bun', arg: (abs) => [abs] };
+    case 'typescript':
+      return { cmd: 'bun', arg: (abs) => [abs] };
+    default:
+      return null;
   }
 }
 
-const fixtures = fs.readdirSync(FIXTURES).filter((f) => f.endsWith('.hsl')).sort();
+const fixtures = fs
+  .readdirSync(FIXTURES)
+  .filter((f) => f.endsWith('.hsl'))
+  .sort();
 if (fixtures.length === 0) {
   console.error('emit 语料缺失：tests/fixtures/emit/*.hsl');
   process.exit(1);
@@ -108,7 +133,9 @@ for (const fx of fixtures) {
   const interp = run('bun', [DHV_TS, 'run', abs]);
   const interpLines = markerLines(interp.stdout);
   if (interp.code !== 0 || interpLines.length === 0) {
-    failures.push(`${fx}: interp run 失败（code=${interp.code}，标记行 ${interpLines.length}）\n${interp.stderr.slice(0, 400)}`);
+    failures.push(
+      `${fx}: interp run 失败（code=${interp.code}，标记行 ${interpLines.length}）\n${interp.stderr.slice(0, 400)}`,
+    );
     continue;
   }
 
@@ -137,20 +164,28 @@ for (const fx of fixtures) {
     backendRuns++;
     if (ran.code !== 0) {
       // 退出码非 0 = 生成物运行期崩溃（ReferenceError/SyntaxError 等）
-      const errTxt = `${ran.stdout}${ran.stderr}`.split('\n').filter((l) => /Error|error|panic/i.test(l)).slice(0, 3).join(' | ');
+      const errTxt = `${ran.stdout}${ran.stderr}`
+        .split('\n')
+        .filter((l) => /Error|error|panic/i.test(l))
+        .slice(0, 3)
+        .join(' | ');
       failures.push(`${fx} [${proj.lang}]: 生成物运行崩溃（exit=${ran.code}）${errTxt}`);
       allMatch = false;
       continue;
     }
     const genLines = markerLines(ran.stdout);
     if (genLines.length !== interpLines.length) {
-      failures.push(`${fx} [${proj.lang}]: 标记行数不一致（interp ${interpLines.length} vs ${proj.lang} ${genLines.length}）`);
+      failures.push(
+        `${fx} [${proj.lang}]: 标记行数不一致（interp ${interpLines.length} vs ${proj.lang} ${genLines.length}）`,
+      );
       allMatch = false;
       continue;
     }
     for (let i = 0; i < interpLines.length; i++) {
       if (interpLines[i] !== genLines[i]) {
-        failures.push(`${fx} [${proj.lang}] 行 ${i + 1}: interp 「${interpLines[i]}」 vs ${proj.lang} 「${genLines[i]}」`);
+        failures.push(
+          `${fx} [${proj.lang}] 行 ${i + 1}: interp 「${interpLines[i]}」 vs ${proj.lang} 「${genLines[i]}」`,
+        );
         allMatch = false;
       }
     }
@@ -163,7 +198,9 @@ for (const fx of fixtures) {
   rmrf(tmp);
 }
 
-console.log(`\nemit 行为级对拍: ${pass} 通过 · ${failures.length} 失败 · ${backendRuns} 个后端真实运行`);
+console.log(
+  `\nemit 行为级对拍: ${pass} 通过 · ${failures.length} 失败 · ${backendRuns} 个后端真实运行`,
+);
 if (failures.length > 0) {
   console.log('\n不一致明细：');
   for (const f of failures) console.log(`  ✗ ${f}`);

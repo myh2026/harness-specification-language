@@ -181,7 +181,7 @@ flowchart TB
 
 ## 📂 目录结构
 
-```
+```text
 HSL/
 ├── toolchain/     # DHV 工具链（主产品）
 │   ├── dhv/       #   Rust 编译器（PEG 文法 hsl.pest，多后端转译）
@@ -319,7 +319,7 @@ irm https://raw.githubusercontent.com/myh2026/harness-specification-language/mai
 
 **CD 自动发布链**（[auto-release.yml](.github/workflows/auto-release.yml)，无人值守）：
 
-```
+```text
 main 合并（版本号变更）→ CI 四 job 全绿（含 version-sync 守卫）
   → Auto Release 比对 Cargo.toml 版本 vs 已有 tag
   → v{VER} 不存在 → 自动打 annotated tag 并 push

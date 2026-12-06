@@ -3,10 +3,22 @@
 """矩阵测试共用的替身：假的子进程执行器与工具定位器（不打真实工具链）."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+
+# Windows 未开开发者模式 / 非管理员时创建符号链接会失败，pytest 的 tmp_path 每次建目录都要
+# 试 `pytest-current` 链接（失败后重试 10 次，每次约 3 秒 —— 单个用例 30 秒实测）。该链接只是
+# 「指向最近一次会话目录」的便利，与测试无关：这里整体跳过（Linux / macOS 上原样保留）。
+if os.name == "nt":
+    import _pytest.pathlib as _pytest_pathlib
+
+    def _skip_symlink(*_args: object, **_kwargs: object) -> None:
+        """不做任何事（替代 pytest 的 `pytest-current` 符号链接创建）."""
+
+    _pytest_pathlib._force_symlink = _skip_symlink
 
 
 class Fake:

@@ -1,0 +1,11 @@
+---
+# markdownlint 规则口径（与校验包 markdown 套件同源：markdownlint-cli2 默认规则集）
+# 只豁免与「中文长文档 / 单文件书籍 / CHANGELOG」结构天然冲突的规则，其余一律按默认严格度。
+MD013: false      # 行宽：中文散文与长表格（单行代码示例）不按 80 列折行
+MD060: false      # 表格列风格：不强制紧凑/对齐风格（现有表格混排两种风格）
+MD033: false      # 行内 HTML：少量徽章 / 换行需要
+MD041: false      # 首行标题：README 以徽章块开头
+MD025: false      # 单 H1：guide/ 是「单文件书籍」，每章一个 H1；CHANGELOG 同
+MD036: false      # 强调转为标题：副标题（**从逻辑到 38 个后端…**）是刻意写法
+MD024:
+  siblings_only: true   # 重复标题只检查同级兄弟（CHANGELOG 各版本都有「### 新增」）

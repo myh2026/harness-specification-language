@@ -66,7 +66,7 @@ impl FormatStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub enum Mode {
     Inplace,
     Stdin,
     None,
@@ -77,6 +77,10 @@ pub struct FormatterSpec {
     pub mode: Mode,
     pub tool: String,
     pub argv: Vec<String>,
+    /// 格式化之后的收尾步（可选；表里以 `post=` 开头的单元格，空白分词）。只做与排版口径
+    /// 绑定的机械清理（python：ruff format 折行后不再需要的 E501 文件级豁免，由 ruff 的
+    /// RUF100 修复回收）。与 dhv-ts 的 `format.ts` 同语义。
+    pub post: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,11 +101,9 @@ pub fn load_table() -> Result<FormatTable, String> {
             continue;
         }
         let bad = || {
-            format!(
-                "formatters.tsv 第 {} 行无法解析：{}",
-                idx + 1,
-                &line[..line.len().min(80)]
-            )
+            // 按字符截断（&line[..80] 在多字节字符边界上会 panic）
+            let head: String = line.chars().take(80).collect();
+            format!("formatters.tsv 第 {} 行无法解析：{}", idx + 1, head)
         };
         let mut cells: Vec<&str> = line
             .split('\t')
@@ -119,7 +121,17 @@ pub fn load_table() -> Result<FormatTable, String> {
             _ => return Err(bad()),
         };
         let tool = cells.remove(0).to_string();
-        if mode != Mode::None && cells.is_empty() {
+        // argv 与收尾步（post=…）同在一行：按单元格前缀分流
+        let mut post: Vec<String> = Vec::new();
+        let mut argv: Vec<String> = Vec::new();
+        for cell in cells {
+            if let Some(cmd) = cell.strip_prefix("post=") {
+                post.extend(cmd.split_whitespace().map(str::to_string));
+            } else {
+                argv.push(cell.to_string());
+            }
+        }
+        if mode != Mode::None && argv.is_empty() {
             return Err(bad());
         }
         if table
@@ -128,7 +140,8 @@ pub fn load_table() -> Result<FormatTable, String> {
                 FormatterSpec {
                     mode,
                     tool,
-                    argv: cells.into_iter().map(str::to_string).collect(),
+                    argv,
+                    post,
                 },
             )
             .is_some()
@@ -212,29 +225,35 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
         .and_then(std::path::Path::parent)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut argv: Vec<String> = spec
-        .argv
-        .iter()
-        .map(|a| {
-            let with_tools = match &tools {
-                Some(root) => a.replace("{tools}", root),
-                None => a.clone(),
-            };
-            with_tools.replace("{repo}", &repo)
-        })
-        .collect();
-    if argv.iter().any(|a| a.contains("{tools}")) {
+    let file_arg = abs.to_string_lossy().into_owned();
+    // 占位符展开：返回（程序名单元格，参数表）；None = 命令引用 {tools} 但未设置 HSL_HQ_TOOLS
+    let expand = |tmpl: &[String]| -> Option<(String, Vec<String>)> {
+        let mut cells: Vec<String> = tmpl
+            .iter()
+            .map(|a| {
+                let with_tools = match &tools {
+                    Some(root) => a.replace("{tools}", root),
+                    None => a.clone(),
+                };
+                with_tools.replace("{repo}", &repo)
+            })
+            .collect();
+        if cells.iter().any(|a| a.contains("{tools}")) {
+            return None;
+        }
+        let program_cell = cells.remove(0);
+        for a in &mut cells {
+            *a = a.replace("{file}", &file_arg);
+        }
+        Some((program_cell, cells))
+    };
+    let Some((program_cell, argv)) = expand(&spec.argv) else {
         return fail(
             FormatStatus::Missing,
             "未设置环境变量 HSL_HQ_TOOLS（jar / phar 所在根目录）".into(),
         );
-    }
-    let program_cell = argv.remove(0);
+    };
     let programs: Vec<&str> = program_cell.split('|').collect();
-    let file_arg = abs.to_string_lossy().into_owned();
-    for a in &mut argv {
-        *a = a.replace("{file}", &file_arg);
-    }
     let cwd: PathBuf = abs.parent().map(Path::to_path_buf).unwrap_or_default();
     let before = match std::fs::read(abs) {
         Ok(b) => b,
@@ -245,34 +264,38 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
         let _ = std::fs::write(abs, &before);
     };
 
-    // 依次尝试备选程序：首个能启动的执行；全部 NotFound = missing
-    let mut spawned: Option<Child> = None;
-    for prog in &programs {
-        let stdin = if spec.mode == Mode::Stdin {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        };
-        let mut cmd = Command::new(prog);
-        cmd.args(&argv)
-            .current_dir(&cwd)
-            .stdin(stdin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        match cmd.spawn() {
-            Ok(child) => {
-                spawned = Some(child);
-                break;
+    // 依次尝试备选程序：首个能启动的执行；全部 NotFound = Ok(None)
+    let spawn_first =
+        |programs: &[&str], argv: &[String], piped_stdin: bool| -> std::io::Result<Option<Child>> {
+            for prog in programs {
+                let stdin = if piped_stdin {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                };
+                let mut cmd = Command::new(prog);
+                cmd.args(argv)
+                    .current_dir(&cwd)
+                    .stdin(stdin)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                match cmd.spawn() {
+                    Ok(child) => return Ok(Some(child)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return fail(FormatStatus::Error, e.to_string()),
+            Ok(None)
+        };
+    let mut child = match spawn_first(&programs, &argv, spec.mode == Mode::Stdin) {
+        Ok(Some(child)) => child,
+        Ok(None) => {
+            return fail(
+                FormatStatus::Missing,
+                format!("PATH 上未找到 {}", programs.join(" / ")),
+            )
         }
-    }
-    let Some(mut child) = spawned else {
-        return fail(
-            FormatStatus::Missing,
-            format!("PATH 上未找到 {}", programs.join(" / ")),
-        );
+        Err(e) => return fail(FormatStatus::Error, e.to_string()),
     };
     // stdin 模式：独立线程喂入（子进程不读 stdin 时也不会卡住写端）
     if spec.mode == Mode::Stdin {
@@ -317,6 +340,54 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
         }
         text
     };
+    // 收尾步（与格式化器同源的工具链）：缺席同样如实记 missing；任何失败都回滚原文件
+    let mut after_text = after_text;
+    if !spec.post.is_empty() {
+        let Some((post_cell, post_argv)) = expand(&spec.post) else {
+            restore();
+            return fail(
+                FormatStatus::Missing,
+                "未设置环境变量 HSL_HQ_TOOLS（jar / phar 所在根目录）".into(),
+            );
+        };
+        let post_programs: Vec<&str> = post_cell.split('|').collect();
+        let post_child = match spawn_first(&post_programs, &post_argv, false) {
+            Ok(Some(child)) => child,
+            Ok(None) => {
+                restore();
+                return fail(
+                    FormatStatus::Missing,
+                    format!("PATH 上未找到 {}（收尾步）", post_programs.join(" / ")),
+                );
+            }
+            Err(e) => {
+                restore();
+                return fail(FormatStatus::Error, e.to_string());
+            }
+        };
+        let post_out = match wait_with_timeout(post_child, timeout) {
+            Ok(out) => out,
+            Err(e) => {
+                restore();
+                return fail(FormatStatus::Error, e.to_string());
+            }
+        };
+        if !post_out.status.success() {
+            restore();
+            let post_err = String::from_utf8_lossy(&post_out.stderr).into_owned();
+            return fail(
+                FormatStatus::Error,
+                format!("收尾步失败：{}", excerpt(&post_err)),
+            );
+        }
+        after_text = match std::fs::read_to_string(abs) {
+            Ok(t) => t,
+            Err(e) => {
+                restore();
+                return fail(FormatStatus::Error, e.to_string());
+            }
+        };
+    }
     if fence_counts(&before_text) != fence_counts(&after_text) {
         restore();
         return fail(

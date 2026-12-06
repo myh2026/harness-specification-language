@@ -36,7 +36,13 @@ interface Finding {
 }
 
 const findings: Finding[] = [];
-const add = (rule: string, level: 'error' | 'warning', file: string, line: number, message: string): void => {
+const add = (
+  rule: string,
+  level: 'error' | 'warning',
+  file: string,
+  line: number,
+  message: string,
+): void => {
   findings.push({ rule, level, file, line, message });
 };
 
@@ -63,13 +69,24 @@ function lintLines(file: string, src: string): void {
     const t = line.trimStart();
     // 注释行不参与（门禁自身与新用例的说明文字会引用这些反模式）
     if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return;
-    if (/\.only\(/.test(line)) add('R1', 'error', file, ln, '`.only(` 会把其余用例静默屏蔽，测试文件不得保留');
-    if (/(?:test|it|describe)\.skip\(/.test(line)) add('R2', 'error', file, ln, '`.skip(` 跳过用例；环境性跳过请显式打印原因并计数');
-    if (/(?:includes|toContain|indexOf)\(\s*(['"`])\1\s*\)/.test(line)) add('R3', 'error', file, ln, '空串包含断言恒真');
-    if (/assert\(\s*(?:true|1)\s*[,)]|assertEq\(\s*1\s*,\s*1\s*[,)]/.test(line)) add('R4', 'error', file, ln, '恒真断言不验证任何行为');
-    if (/catch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(line)) add('R7', 'error', file, ln, '空 catch 会吞掉真实失败；至少断言错误信息或记一条诊断');
+    if (/\.only\(/.test(line))
+      add('R1', 'error', file, ln, '`.only(` 会把其余用例静默屏蔽，测试文件不得保留');
+    if (/(?:test|it|describe)\.skip\(/.test(line))
+      add('R2', 'error', file, ln, '`.skip(` 跳过用例；环境性跳过请显式打印原因并计数');
+    if (/(?:includes|toContain|indexOf)\(\s*(['"`])\1\s*\)/.test(line))
+      add('R3', 'error', file, ln, '空串包含断言恒真');
+    if (/assert\(\s*(?:true|1)\s*[,)]|assertEq\(\s*1\s*,\s*1\s*[,)]/.test(line))
+      add('R4', 'error', file, ln, '恒真断言不验证任何行为');
+    if (/catch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(line))
+      add('R7', 'error', file, ln, '空 catch 会吞掉真实失败；至少断言错误信息或记一条诊断');
     if (/if\s*\(\s*!?fs\.existsSync\([^)]*\)\s*\)\s*return\s*;/.test(line)) {
-      add('R6', 'warning', file, ln, '静默 return 的跳过：请先打印「跳过：<原因>」，否则报告里表现为通过');
+      add(
+        'R6',
+        'warning',
+        file,
+        ln,
+        '静默 return 的跳过：请先打印「跳过：<原因>」，否则报告里表现为通过',
+      );
     }
   });
 }
@@ -78,19 +95,25 @@ function lintLines(file: string, src: string): void {
 function lintSuite(file: string, src: string): number {
   const lines = src.split('\n');
   const starts: number[] = [];
-  lines.forEach((l, i) => { if (/^test\(/.test(l)) starts.push(i); });
+  lines.forEach((l, i) => {
+    if (/^test\(/.test(l)) starts.push(i);
+  });
   const seen = new Map<string, number>();
   for (let k = 0; k < starts.length; k++) {
     const start = starts[k]!;
     const end = k + 1 < starts.length ? starts[k + 1]! : lines.length;
-    const head = lines[start]!;
-    const m = /^test\(\s*'([^']*)'\s*,\s*'([^']*)'/.exec(head);
+    const head = lines.slice(start, Math.min(start + 4, end)).join('\n');
+    // 标题可能被 prettier 折到下一行（printWidth 100）：跨最多 3 行取组/名，仍做机械校验。
+    // 引号两种都收：标题含单引号时（如 &'static str）源码会用双引号
+    const m = /^test\(\s*(?:'([^']*)'|"([^"]*)")\s*,\s*(?:'([^']*)'|"([^"]*)")/.exec(head);
     if (!m) {
-      // 多行形式的 test( 调用：只提示，不当作 error（套件统一单行标题）
-      add('R5', 'warning', file, start + 1, 'test 标题不在首行单行形态，无法机械校验组/名');
+      // 完全无法识别的 test( 形态：只提示，不当作 error
+      add('R5', 'warning', file, start + 1, 'test 标题无法解析（组/名不在 test( 调用头部）');
       continue;
     }
-    const key = `${m[1]} :: ${m[2]}`;
+    const group = m[1] ?? m[2]!;
+    const name = m[3] ?? m[4]!;
+    const key = `${group} :: ${name}`;
     if (seen.has(key)) {
       add('R8', 'error', file, start + 1, `重复用例「${key}」（首次在第 ${seen.get(key)} 行）`);
     } else {
@@ -98,9 +121,10 @@ function lintSuite(file: string, src: string): number {
     }
     const body = lines.slice(start, end).join('\n');
     // 断言或套件内断言助手（它们自身内含 assert）
-    const hasAssertion = /\bassert(?:Eq)?\(|\bmustFailCleanly\(|\bparseFileSource\(|\bdiagCodes\(/.test(body);
+    const hasAssertion =
+      /\bassert(?:Eq)?\(|\bmustFailCleanly\(|\bparseFileSource\(|\bdiagCodes\(/.test(body);
     if (!hasAssertion) {
-      add('R5', 'error', file, start + 1, `用例「${m[2]}」没有任何断言 —— 绿得没有意义`);
+      add('R5', 'error', file, start + 1, `用例「${name}」没有任何断言 —— 绿得没有意义`);
     }
   }
   return starts.length;
@@ -125,7 +149,13 @@ for (const file of targets) {
 // 防止「重构时顺手删掉碍事的用例」让套件规模悄悄缩水。
 const MIN_SUITE_CASES = 251;
 if (suiteCases > 0 && suiteCases < MIN_SUITE_CASES) {
-  add('R9', 'error', 'tests/hsl/run-all.ts', 1, `用例数 ${suiteCases} < 基线 ${MIN_SUITE_CASES}：删用例需同步下调基线并说明原因`);
+  add(
+    'R9',
+    'error',
+    'tests/hsl/run-all.ts',
+    1,
+    `用例数 ${suiteCases} < 基线 ${MIN_SUITE_CASES}：删用例需同步下调基线并说明原因`,
+  );
 }
 
 for (const f of findings) {
@@ -135,11 +165,15 @@ for (const f of findings) {
   else warnCount++;
 }
 
-console.log(`\ntest-quality: ${targets.length} 个测试文件 · ${errorCount} error · ${warnCount} warning`);
+console.log(
+  `\ntest-quality: ${targets.length} 个测试文件 · ${errorCount} error · ${warnCount} warning`,
+);
 if (errorCount > 0 || (STRICT && warnCount > 0)) {
-  console.log(STRICT
-    ? 'test-quality: 失败（--strict：warning 也阻断）'
-    : 'test-quality: 失败（error 阻断；warning 见上，CI 以 --strict 运行）');
+  console.log(
+    STRICT
+      ? 'test-quality: 失败（--strict：warning 也阻断）'
+      : 'test-quality: 失败（error 阻断；warning 见上，CI 以 --strict 运行）',
+  );
   process.exit(1);
 }
 console.log('test-quality: 通过');

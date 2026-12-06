@@ -117,10 +117,22 @@ function pushTokenLit(tok: TokLike, out: LitLine[], neg = false): void {
   const sign = neg ? '-' : '';
   const raw = sign + tok.text;
   if (tok.kind === 'int') {
-    const v = typeof tok.value === 'bigint' ? (neg ? -tok.value : tok.value) : (neg ? -Number(tok.value) : Number(tok.value));
+    const v =
+      typeof tok.value === 'bigint'
+        ? neg
+          ? -tok.value
+          : tok.value
+        : neg
+          ? -Number(tok.value)
+          : Number(tok.value);
     out.push({ kind: 'int', value: String(v), suffix: suffixMark(tok.suffix), raw });
   } else if (tok.kind === 'float') {
-    out.push({ kind: 'float', value: floatBits(neg ? -Number(tok.value) : Number(tok.value)), suffix: tok.suffix ?? '', raw });
+    out.push({
+      kind: 'float',
+      value: floatBits(neg ? -Number(tok.value) : Number(tok.value)),
+      suffix: tok.suffix ?? '',
+      raw,
+    });
   } else if (tok.kind === 'string' || tok.kind === 'rawstr') {
     out.push({ kind: 'string', value: escapeForDump(String(tok.value)), suffix: '', raw });
   }
@@ -342,7 +354,10 @@ function itemLits(item: A.Item, out: LitLine[]): void {
       // dhv-ts 拆成 methods / consts 两个数组，这里按 (line, col) 归并还原
       const members: { at: number[]; walk: () => void }[] = [
         ...item.methods.map((m) => ({ at: [m.span.line, m.span.col], walk: () => fnLits(m, out) })),
-        ...item.consts.map((c) => ({ at: [c.span.line, c.span.col], walk: () => exprLits(c.value, out) })),
+        ...item.consts.map((c) => ({
+          at: [c.span.line, c.span.col],
+          walk: () => exprLits(c.value, out),
+        })),
       ].sort((x, y) => x.at[0]! - y.at[0]! || x.at[1]! - y.at[1]!);
       for (const m of members) m.walk();
       break;
@@ -397,7 +412,8 @@ function dhvTsValues(file: string): LitLine[] {
 
 function dhvValues(file: string): LitLine[] {
   const stdout = execFileSync(DHV, ['parse', file, '--dump-values'], {
-    encoding: 'utf-8', timeout: 60_000,
+    encoding: 'utf-8',
+    timeout: 60_000,
   });
   const out: LitLine[] = [];
   for (const line of stdout.split('\n')) {
@@ -405,7 +421,9 @@ function dhvValues(file: string): LitLine[] {
       // `int\t<raw>\t<value>[u 后缀]`；value 也可能是 `OVERFLOW(<raw>)`（后缀域溢出）——
       // 原样保留参与比对，不得静默丢弃（丢行 = 该字面量退出对拍面）
       const cols = line.split('\t');
-      const m = /^(.*?)(?:u (i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize))?$/.exec(cols[2] ?? '');
+      const m = /^(.*?)(?:u (i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize))?$/.exec(
+        cols[2] ?? '',
+      );
       if (!m) continue;
       out.push({ kind: 'int', value: m[1]!, suffix: m[2] ? `u ${m[2]}` : '', raw: cols[1] ?? '' });
     } else if (line.startsWith('float\t')) {
@@ -432,7 +450,11 @@ let totalLits = 0;
 const diffs: string[] = [];
 
 function fmtLits(lits: LitLine[]): string {
-  return lits.map((l) => `${l.kind}:${l.raw}→${l.value}${l.suffix ? ` [${l.suffix}]` : ''}`).join(', ') || '（无字面量）';
+  return (
+    lits
+      .map((l) => `${l.kind}:${l.raw}→${l.value}${l.suffix ? ` [${l.suffix}]` : ''}`)
+      .join(', ') || '（无字面量）'
+  );
 }
 
 if (!fs.existsSync(DHV)) {
@@ -441,14 +463,21 @@ if (!fs.existsSync(DHV)) {
 }
 // 防空转闸 1：语料目录必须存在且文件数不低于基线（此前目录缺失 →「0 个用例」→ 退出码 0）
 const files = fs.existsSync(VALDIR)
-  ? fs.readdirSync(VALDIR).filter((f) => f.endsWith('.hsl')).sort()
+  ? fs
+      .readdirSync(VALDIR)
+      .filter((f) => f.endsWith('.hsl'))
+      .sort()
   : [];
 if (files.length < MIN_FIXTURES) {
-  console.error(`值级对拍语料不足：${files.length} 个 < 基线 ${MIN_FIXTURES}（目录 ${VALDIR}）—— 对拍面缩水即失败`);
+  console.error(
+    `值级对拍语料不足：${files.length} 个 < 基线 ${MIN_FIXTURES}（目录 ${VALDIR}）—— 对拍面缩水即失败`,
+  );
   process.exit(1);
 }
 
-console.log(`== 值级一致性（${files.length} 个用例 × 双编译器逐字面量比对：int / float / string）==`);
+console.log(
+  `== 值级一致性（${files.length} 个用例 × 双编译器逐字面量比对：int / float / string）==`,
+);
 for (const f of files) {
   const full = path.join(VALDIR, f);
   let a: LitLine[];
@@ -479,8 +508,14 @@ for (const f of files) {
   } else {
     pass++;
     totalLits += a.length;
-    const kinds = a.reduce<Record<string, number>>((acc, l) => { acc[l.kind] = (acc[l.kind] ?? 0) + 1; return acc; }, {});
-    const summary = ['int', 'float', 'string'].map((k) => kinds[k] ? `${k}×${kinds[k]}` : null).filter(Boolean).join(' ');
+    const kinds = a.reduce<Record<string, number>>((acc, l) => {
+      acc[l.kind] = (acc[l.kind] ?? 0) + 1;
+      return acc;
+    }, {});
+    const summary = ['int', 'float', 'string']
+      .map((k) => (kinds[k] ? `${k}×${kinds[k]}` : null))
+      .filter(Boolean)
+      .join(' ');
     console.log(`  ✓ ${f.padEnd(40)} ${summary || '（无字面量）'} 全部一致`);
   }
 }
@@ -493,7 +528,9 @@ if (fail > 0) {
 console.log(`值级一致性: ${pass} 通过 · ${fail} 失败 · 比对字面量 ${totalLits} 个`);
 // 防空转闸 2：实际参与比对的字面量总数不低于基线（两侧同步漏走某一分支会让总数缩水）
 if (fail === 0 && totalLits < MIN_TOTAL_LITERALS) {
-  console.error(`值级对拍字面量总数不足：${totalLits} < 基线 ${MIN_TOTAL_LITERALS} —— 对拍面缩水即失败`);
+  console.error(
+    `值级对拍字面量总数不足：${totalLits} < 基线 ${MIN_TOTAL_LITERALS} —— 对拍面缩水即失败`,
+  );
   process.exit(1);
 }
 process.exit(fail > 0 ? 1 : 0);

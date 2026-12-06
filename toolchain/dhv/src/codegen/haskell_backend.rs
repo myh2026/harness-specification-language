@@ -156,8 +156,7 @@ fn hs_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(hs_generic_arg)
                         .unwrap_or_else(|| "a".into())
                 ),
@@ -168,16 +167,14 @@ fn hs_type(ty: &Type) -> String {
                 "HashSet" | "BTreeSet" => format!(
                     "Set {}",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(hs_generic_arg)
                         .unwrap_or_else(|| "a".into())
                 ),
                 "Option" => format!(
                     "Maybe {}",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(hs_generic_arg)
                         .unwrap_or_else(|| "a".into())
                 ),
@@ -582,12 +579,12 @@ fn hs_trait(t: &TraitDef) -> String {
                 if let Some(body) = &f.body {
                     o.push_str(&hs_emit_block(body, 2));
                 }
-                o.push_str("\n");
+                o.push('\n');
             }
             TraitItem::Const(_) | TraitItem::TypeAlias(_) => {}
         }
     }
-    o.push_str("\n");
+    o.push('\n');
     o
 }
 
@@ -640,7 +637,7 @@ fn hs_fn(f: &FnDef) -> String {
     } else {
         o.push_str("  undefined\n");
     }
-    o.push_str("\n");
+    o.push('\n');
     o
 }
 
@@ -665,16 +662,12 @@ fn hs_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
             GraphStmt::Item(_) => {}
         }
     }
-    o.push_str("\n");
+    o.push('\n');
     o
 }
 
 fn hs_impl(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| hs_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(hs_type).unwrap_or_default();
     let sn = hs_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("instance {} {} where\n", tn, sn)
@@ -740,7 +733,7 @@ fn hs_impl(imp: &ImplDef) -> String {
                 } else {
                     o.push_str("      undefined\n");
                 }
-                o.push_str("\n");
+                o.push('\n');
             }
             ImplItem::Const(c) => {
                 o.push_str(&format!(
@@ -757,7 +750,7 @@ fn hs_impl(imp: &ImplDef) -> String {
             ImplItem::TypeAlias(_) => {}
         }
     }
-    o.push_str("\n");
+    o.push('\n');
     o
 }
 
@@ -1076,7 +1069,7 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
         }
         ExprKind::Match { scrutinee, arms } => {
             let mut o = format!("{}case {} of\n", ind, hs_emit_expr(scrutinee, 0));
-            for (i, arm) in arms.iter().enumerate() {
+            for arm in arms.iter() {
                 let p = hs_pattern(&arm.pattern);
                 let g = if let Some(g) = &arm.guard {
                     format!(" | {}", hs_emit_expr(g, 0))
@@ -1094,24 +1087,14 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                         o.push_str(&format!("{}{}\n", arm_ind, hs_emit_expr(&arm.body, 0)));
                     }
                     _ => {
-                        let is_last = i == arms.len() - 1;
-                        if is_last {
-                            o.push_str(&format!(
-                                "{}  {}{} -> {}\n",
-                                ind,
-                                p,
-                                g,
-                                hs_emit_expr(&arm.body, 0)
-                            ));
-                        } else {
-                            o.push_str(&format!(
-                                "{}  {}{} -> {}\n",
-                                ind,
-                                p,
-                                g,
-                                hs_emit_expr(&arm.body, 0)
-                            ));
-                        }
+                        // 单行臂（非块/非控制流）：统一单行形态（末臂与否同形）
+                        o.push_str(&format!(
+                            "{}  {}{} -> {}\n",
+                            ind,
+                            p,
+                            g,
+                            hs_emit_expr(&arm.body, 0)
+                        ));
                     }
                 }
             }
@@ -1209,7 +1192,7 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                             return format!("(\\_ -> {})", hs_emit_expr(tail, 0));
                         }
                     }
-                    let mut o = format!("(\\_ ->\n",);
+                    let mut o = "(\\_ ->\n".to_string();
                     o.push_str(&hs_emit_block(be, indent + 1));
                     o.push_str(&format!("{} )", ind));
                     return o;
@@ -1330,29 +1313,26 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             let inner_s = hs_emit_expr(inner, 0);
             let type_s = hs_type(ty);
             // Check if it's a numeric cast
-            match &ty.kind {
-                TypeKind::Path(pt) => {
-                    let name = pt.path.last().name.as_str();
-                    if matches!(
-                        name,
-                        "Int"
-                            | "Int64"
-                            | "Word32"
-                            | "Word64"
-                            | "Float"
-                            | "Double"
-                            | "Integer"
-                            | "i32"
-                            | "i64"
-                            | "u32"
-                            | "u64"
-                            | "f32"
-                            | "f64"
-                    ) {
-                        return format!("(fromIntegral {} :: {})", inner_s, type_s);
-                    }
+            if let TypeKind::Path(pt) = &ty.kind {
+                let name = pt.path.last().name.as_str();
+                if matches!(
+                    name,
+                    "Int"
+                        | "Int64"
+                        | "Word32"
+                        | "Word64"
+                        | "Float"
+                        | "Double"
+                        | "Integer"
+                        | "i32"
+                        | "i64"
+                        | "u32"
+                        | "u64"
+                        | "f32"
+                        | "f64"
+                ) {
+                    return format!("(fromIntegral {} :: {})", inner_s, type_s);
                 }
-                _ => {}
             }
             format!("({} :: {})", inner_s, type_s)
         }
@@ -1465,7 +1445,7 @@ fn hs_format_string(fmt: &str, args: &[Expr]) -> String {
         } else if c == '{' {
             // Start of placeholder - consume until }
             let mut spec = String::new();
-            while let Some(nc) = chars.next() {
+            for nc in chars.by_ref() {
                 if nc == '}' {
                     break;
                 }
@@ -1482,12 +1462,8 @@ fn hs_format_string(fmt: &str, args: &[Expr]) -> String {
             // Add argument
             if arg_idx < args.len() {
                 let arg_s = hs_emit_expr(&args[arg_idx], 0);
-                // Check for :? (debug) or other format specs
-                if spec.contains('?') {
-                    parts.push(format!("show ({})", arg_s));
-                } else {
-                    parts.push(format!("show ({})", arg_s));
-                }
+                // 参数一律 show 后再插入（调试格式 => 其它格式当前同形）
+                parts.push(format!("show ({})", arg_s));
                 arg_idx += 1;
             }
         } else if c == '}' {
@@ -1580,13 +1556,13 @@ fn hs_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| hs_pattern(p))
+                        .map(hs_pattern)
                         .unwrap_or_else(|| hs_ident(&f.name.name));
                     format!("{} = {}", fn_, p)
                 })
                 .collect();
             if fs.is_empty() {
-                format!("{}", n)
+                n.to_string()
             } else {
                 format!("({} {{ {} }})", n, fs.join(", "))
             }
@@ -1603,11 +1579,7 @@ fn hs_pattern(pat: &Pattern) -> String {
                 // In GHC 9.x+, or-patterns are supported
                 format!("({} | {})", hs_pattern(&elems[0]), hs_pattern(&elems[1]))
             } else {
-                elems
-                    .iter()
-                    .map(|e| hs_pattern(e))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
+                elems.iter().map(hs_pattern).collect::<Vec<_>>().join(" | ")
             }
         }
         PatternKind::Range { lo, hi, inclusive } => {

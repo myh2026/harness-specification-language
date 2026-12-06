@@ -157,8 +157,7 @@ fn sc_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "List[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sc_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -169,16 +168,14 @@ fn sc_type(ty: &Type) -> String {
                 "HashSet" | "BTreeSet" => format!(
                     "Set[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sc_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
                 "Option" => format!(
                     "Option[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sc_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -621,11 +618,7 @@ fn sc_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
 }
 
 fn sc_impl(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| sc_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(sc_type).unwrap_or_default();
     let sn = sc_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("class {} extends {} {{\n", sn, tn)
@@ -755,7 +748,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                         }
                     }
                     let as_ = args.iter().map(|a| emit_expr_sc(a, 0)).collect::<Vec<_>>();
-                    format!("{}", as_.join(" + "))
+                    as_.join(" + ").to_string()
                 }
                 Some("vec") => {
                     let as_ = args.iter().map(|a| emit_expr_sc(a, 0)).collect::<Vec<_>>();
@@ -1053,13 +1046,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             } else {
                 String::new()
             };
-            format!(
-                "{}({}{}{})",
-                name,
-                fs.join(", "),
-                if fs.is_empty() { "" } else { "" },
-                spread_str
-            )
+            format!("{}({}{})", name, fs.join(", "), spread_str)
         }
         ExprKind::Tuple(elems) => {
             let es: Vec<String> = elems.iter().map(|e| emit_expr_sc(e, 0)).collect();
@@ -1204,9 +1191,9 @@ fn sc_format_string(fmt: &str, args: &[Expr]) -> String {
             result.push('}');
         } else if c == '}' && chars.peek() == Some(&'}') {
             chars.next();
-            result.push_str("}");
+            result.push('}');
         } else if c == '}' {
-            result.push_str("}");
+            result.push('}');
         } else {
             result.push(c);
         }
@@ -1270,7 +1257,7 @@ fn sc_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| sc_pattern(p))
+                        .map(sc_pattern)
                         .unwrap_or_else(|| sc_ident(&f.name.name));
                     format!("{} = {}", fn_, p)
                 })
@@ -1285,11 +1272,7 @@ fn sc_pattern(pat: &Pattern) -> String {
             let es: Vec<String> = elems.iter().map(sc_pattern).collect();
             format!("({})", es.join(", "))
         }
-        PatternKind::Or(elems) => elems
-            .iter()
-            .map(|e| sc_pattern(e))
-            .collect::<Vec<_>>()
-            .join(" | "),
+        PatternKind::Or(elems) => elems.iter().map(sc_pattern).collect::<Vec<_>>().join(" | "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = sc_pattern(lo);
             let r = sc_pattern(hi);
@@ -1351,7 +1334,7 @@ pub fn emit_block_sc(be: &BlockExpr, indent: usize) -> String {
     if let Some(tail) = &be.tail {
         match &tail.kind {
             ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
-                o.push_str(&format!("{}", emit_expr_sc(tail, indent)));
+                o.push_str(&emit_expr_sc(tail, indent).to_string());
             }
             _ => {
                 o.push_str(&format!("{}{}\n", ind, emit_expr_sc(tail, 0)));

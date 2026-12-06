@@ -14,13 +14,15 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import report
-from .engine import FAIL, MISSING, PASS, Runner, tool_env
+from .engine import FAIL, MISSING, PASS, Group, Runner, tool_env
 from .table import KINDS, LANGS, REPO
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
 DEFAULT_CORPORA: tuple[tuple[str, str], ...] = (
     ("kernel-tour", "toolchain/dhv-ts/examples/kernel-tour.hsl"),
     ("pattern-tour", "toolchain/dhv-ts/examples/pattern-tour.hsl"),
@@ -228,6 +230,36 @@ def build_runner(args: argparse.Namespace) -> Runner:
     return Runner(env=env)
 
 
+def collect_groups(
+    args: argparse.Namespace, runner: Runner, *, work: Path, langs: set[str]
+) -> tuple[list[Group], list[str]]:
+    """逐语料、逐车道 emit 并分组；收集错误（emit 失败 / 表外语言）而不是中断.
+
+    Args:
+        args: 解析后的参数。
+        runner: 执行器。
+        work: 工作目录。
+        langs: 要检查的语言集合。
+
+    Returns:
+        ``(分组列表, 错误说明列表)``。
+    """
+    groups: list[Group] = []
+    errors: list[str] = []
+    for name, entry in parse_corpora(args.corpus):
+        for lane in args.lane or ["ts", "rust"]:
+            try:
+                emitted = runner.emit(work, name, (REPO / entry).resolve(), lane, args.dhv)
+            except (RuntimeError, ValueError, TypeError, OSError, KeyError) as err:
+                errors.append(f"{name} / {lane}：{err}")
+                continue
+            # 检查表与后端注册表不一致（manifest 里出现表外语言）如实报错，不静默跳过
+            unknown = {g.lang for g in emitted} - set(LANGS)
+            errors += [f"{name} / {lane}：语言 {lang} 不在检查表里" for lang in sorted(unknown)]
+            groups += [g for g in emitted if g.lang in langs]
+    return groups, errors
+
+
 def run(args: argparse.Namespace, runner: Runner, lines: list[str] | None = None) -> int:
     """矩阵主流程：emit → 检查 → 聚合 → 棘轮判定 → 输出.
 
@@ -243,26 +275,10 @@ def run(args: argparse.Namespace, runner: Runner, lines: list[str] | None = None
         ValueError: ``--corpus`` 格式不对。
     """
     emit: Callable[[str], object] = print if lines is None else lines.append
-    corpora = parse_corpora(args.corpus)
-    lanes = args.lane or ["ts", "rust"]
-    langs = set(args.lang or LANGS)
     work = args.work or REPO / ".hsl-runs" / "hq-matrix"
     scratch = work / "scratch"
-
-    groups, errors, results = [], [], []
-    for name, entry in corpora:
-        for lane in lanes:
-            try:
-                emitted = runner.emit(work, name, (REPO / entry).resolve(), lane, args.dhv)
-            except (RuntimeError, ValueError, TypeError, OSError, KeyError) as err:
-                errors.append(f"{name} / {lane}：{err}")
-                continue
-            # 检查表与后端注册表不一致（manifest 里出现表外语言）如实报错，不静默跳过
-            unknown = {g.lang for g in emitted} - set(LANGS)
-            errors += [f"{name} / {lane}：语言 {lang} 不在检查表里" for lang in sorted(unknown)]
-            groups += [g for g in emitted if g.lang in langs]
-    for group in groups:
-        results += runner.check_group(group, scratch)
+    groups, errors = collect_groups(args, runner, work=work, langs=set(args.lang or LANGS))
+    results = [r for group in groups for r in runner.check_group(group, scratch)]
 
     summary = report.aggregate(results)
     baseline = {} if args.update_baseline else load_baseline(args.baseline)

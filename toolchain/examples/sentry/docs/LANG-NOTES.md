@@ -63,10 +63,12 @@ fn main() -> Result<(), String> {
 - `HashSet<T>` **不可用**（见 §14 陷阱 2）。
 - 泛型 `struct Holder<T> { v: T }`、`fn f<T>(x: T) -> T` 能解析、能 run（T 在解释器被擦除，仅 emit 有意义）。但泛型函数**不做类型校验**，实测 `ident_generic<T>(9)` 返回 9。
 - **类型注解在 dhv-ts 里基本不校验**：
+
   ```hsl
   let x: i64 = "a string";   // check 0 error
   println!("{}", x.len());   // run → 8，不报错
   ```
+
   结构体字段同理。别指望注解兜底；正确性靠 run 与 emit。
 - `Self` 关键字能过 check，但 run 报 `✗ 运行期错误：未知的结构体 "Self"`。impl 的返回类型/构造统一写具体类型名。
 
@@ -154,6 +156,7 @@ fn dispatch_demo() -> i64 {
 | S-19 方法不存在 | check(0.2.67 起 error) | `error[S-19]: 接收者类型为 String，但运行期方法面 STRING_METHODS 没有 "missing_method" —— run 将报「String 没有方法 "missing_method"」（#13 ...）` | 只用 §7 里的方法 |
 
 补充实测：
+
 - S-1/S-5 是 run 期才发现 → **不跑就不知道**。
 - S-7 的 import 检查是源码行扫描（13.3 #12）：字符串里出现同名也算用过；`import * as m` 豁免但 std 场景不可用（见陷阱）。
 - G-4 的 span 有 bug：同一 graph 多个孤岛节点会重复同样位置告警，别被行号骗。
@@ -443,6 +446,7 @@ fn judge(x: i64) -> String {
 - 值跨界：bool/number/String/Vec/Option/HashMap 直通；struct→plain object；enum→`{__variant,...}`；bigint→Number 精度会掉。
 - **plain object / array 回来是 "foreign" 值**：字段直通可读，但 `.clone()`、方法调用、模式匹配都失效（#L-22）。
   - 想要"真正的" struct/enum，用 `$host.make`：
+
     ```hsl
     native typescript {
         $host.make("Decision", { accept: true, reason: "ok" })          // 结构体：字段必须齐全、不许有多余字段
@@ -450,6 +454,7 @@ fn judge(x: i64) -> String {
         $host.make("Result::Ok", [1])                                   // tuple 变体 payload 是数组
     }
     ```
+
   - `let d: Decision = native ... {...}` 不给 `$host.make` 会触发 S-18 warning（见 §4）。
 - `$host` 表面（host.ts 暴露面；下表中 **✔** 的已实跑，其余按源码签名/文档）：
   - ✔ `$host.config`：{model, workspace, task, temperature, maxTurns, maxBashCalls, maxOutputChars, allow, scale, outdir, quiet}（实跑读到 `model=="scripted"`）
@@ -541,6 +546,7 @@ println!("{}", square!(2+3));  // 11 ← 原始 token 代入，不自动加括�
     修：只用 `obj.method()` 方法调用形式。
 
 **额外高频**：
+
 - `String` 下标 → `✗ 运行期错误：String 不支持索引`；用 `chars()`/`char_at`。
 - `(if c {1} else {2}) + 3` → 解析失败（13.3 #26）；先 `let t = if ...;`。
 - `block` 里插值 typealias → `✗ 运行期错误：未绑定变量 "Name"`；只能插值。

@@ -115,11 +115,11 @@ class Script:
 def test_runner_run_outcomes() -> None:
     default = Runner()
     assert default.env == {} and default.timeout == 600
-    code, out = Runner(spawn=Script()).run(["p"], Path("."))
+    code, out = Runner(spawn=Script()).run(["p"], Path())
     assert (code, out) == (0, "outerr")
-    code, out = Runner(spawn=Script(OSError("nope"))).run(["p"], Path("."), {"X": "1"})
+    code, out = Runner(spawn=Script(OSError("nope"))).run(["p"], Path(), {"X": "1"})
     assert code == 1 and out == "OSError: nope"
-    code, out = Runner(spawn=Script(subprocess.TimeoutExpired("p", 1))).run(["p"], Path("."))
+    code, out = Runner(spawn=Script(subprocess.TimeoutExpired("p", 1))).run(["p"], Path())
     assert code == 1 and "TimeoutExpired" in out
 
 
@@ -186,14 +186,37 @@ def test_scaffolds(tmp_path: Path) -> None:
     deeper = (nested.dir / "sub" / "deeper.rs").read_text(encoding="utf-8")
     assert '#[path = "sub/deeper/x.rs"]' in deeper
     runner.scaffold("go-mod", group(tmp_path, "go"))
+    # go 1.25：与校验包 go/go.mod 的语言版本一致
     assert (tmp_path / "out" / "go" / "go.mod").read_text(
         encoding="utf-8"
-    ) == "module hqartifacts\n\ngo 1.22\n"
+    ) == "module hqartifacts\n\ngo 1.25\n"
     runner.scaffold("tsconfig", group(tmp_path, "typescript", ("a.ts",)))
     config = json.loads(
         (tmp_path / "out" / "typescript" / "tsconfig.json").read_text(encoding="utf-8")
     )
-    assert config["compilerOptions"]["strict"] is True and len(config["files"]) == 1
+    opts = config["compilerOptions"]
+    assert opts["strict"] is True and len(config["files"]) == 1
+    # strict 之外的编译器严格开关（最严口径）
+    for flag in (
+        "noUncheckedIndexedAccess",
+        "exactOptionalPropertyTypes",
+        "noImplicitReturns",
+        "noImplicitOverride",
+        "noFallthroughCasesInSwitch",
+        "noUnusedLocals",
+        "noUnusedParameters",
+        "forceConsistentCasingInFileNames",
+    ):
+        assert opts[flag] is True, flag
+    runner.scaffold("pyright", group(tmp_path, "python", ("a.py",)))
+    pyright = json.loads(
+        (tmp_path / "out" / "python" / "pyrightconfig.json").read_text(encoding="utf-8")
+    )
+    assert pyright["typeCheckingMode"] == "strict" and pyright["include"] == ["a.py"]
+    runner.scaffold("dart-options", group(tmp_path, "dart"))
+    assert "strict-casts: true" in (tmp_path / "out" / "dart" / "analysis_options.yaml").read_text(
+        encoding="utf-8"
+    )
     runner.scaffold("csproj", group(tmp_path, "csharp"))
     cs = (tmp_path / "out" / "csharp" / "hq_artifacts.csproj").read_text(encoding="utf-8")
     assert "<ImplicitUsings>disable</ImplicitUsings>" in cs and "OptionStrict" not in cs

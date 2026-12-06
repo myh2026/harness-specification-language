@@ -1170,11 +1170,9 @@ impl TypeChecker {
         // M3: 收集该模块的 export 名集合
         let mut exported: HashSet<String> = HashSet::new();
         for top in &file.items {
-            if let TopLevel::Item(item) = top {
-                if let Item::Export(exp) = item {
-                    if let Some(name) = exp.item.name() {
-                        exported.insert(name.name.clone());
-                    }
+            if let TopLevel::Item(Item::Export(exp)) = top {
+                if let Some(name) = exp.item.name() {
+                    exported.insert(name.name.clone());
                 }
             }
         }
@@ -1706,7 +1704,9 @@ impl TypeChecker {
                             None => "unguarded".to_string(),
                         };
                         let key = format!("{from}->{to}|{guard_fp}");
-                        if edge_seen.contains_key(&key) {
+                        if let std::collections::hash_map::Entry::Vacant(e) = edge_seen.entry(key) {
+                            e.insert(edge.span);
+                        } else {
                             self.diags.push(
                                 Diagnostic::error(
                                     DiagCode::Topology("G8"),
@@ -1715,8 +1715,6 @@ impl TypeChecker {
                                 )
                                 .note("同 (from, to, 守卫) 的边重复声明会使拓扑统计/覆盖率分母翻倍"),
                             );
-                        } else {
-                            edge_seen.insert(key, edge.span);
                         }
                         edge_list.push((from, to, guarded));
                     }
@@ -2182,11 +2180,7 @@ impl TypeChecker {
         if *overflow {
             return;
         }
-        let v: i128 = if neg {
-            -(*value as i128)
-        } else {
-            *value as i128
-        };
+        let v: i128 = if neg { -*value } else { *value };
         if v < lo || v > hi {
             self.diags.push(
                 Diagnostic::error(
@@ -2738,10 +2732,7 @@ impl TypeChecker {
                 op: UnaryOp::Neg,
                 operand,
                 ..
-            } => self
-                .expr_int_val(operand)
-                .map(|v| v.checked_neg())
-                .flatten(),
+            } => self.expr_int_val(operand).and_then(|v| v.checked_neg()),
             ExprKind::Path(p) if p.segments.len() == 1 && !p.leading_colon => {
                 self.symbols.peek_lit_val(&p.segments[0].name)
             }
@@ -2759,7 +2750,8 @@ impl TypeChecker {
                 }
                 let l = self.expr_int_val(lhs)?;
                 let r = self.expr_int_val(rhs)?;
-                let res = match op {
+
+                match op {
                     Add => l.checked_add(r),
                     Sub => l.checked_sub(r),
                     Mul => l.checked_mul(r),
@@ -2775,9 +2767,8 @@ impl TypeChecker {
                         }
                         l.checked_rem(r)
                     }
-                    _ => return None,
-                };
-                res // 折叠自身溢出 i128 → None（保守；dhv-ts BigInt 精确折叠但两侧零误报口径一致 —— 超容量的源字面量已由 S-16 拒绝）
+                    _ => None,
+                } // 折叠自身溢出 i128 → None（保守；dhv-ts BigInt 精确折叠但两侧零误报口径一致 —— 超容量的源字面量已由 S-16 拒绝）
             }
             _ => None,
         }
@@ -2876,7 +2867,6 @@ impl TypeChecker {
                         &mut self.diags,
                         "int 与 float 混算需显式 as 转换（S1 零隐式转换）",
                     );
-                    return;
                 }
             }
             Sub | Mul | Div | Rem => {
@@ -2892,13 +2882,11 @@ impl TypeChecker {
                         &mut self.diags,
                         "int 与 float 混算需显式 as 转换（S1 零隐式转换）",
                     );
-                    return;
                 }
             }
             Eq | Ne | Lt | Gt | Le | Ge => {
                 if lt != rt {
                     fail(&mut self.diags, "比较运算两侧类型不同（数值×字符串等跨类比较在 rustc 拒绝，python/typescript 静默给出错误结果）");
-                    return;
                 }
             }
             And | Or => {
@@ -2907,14 +2895,12 @@ impl TypeChecker {
                         &mut self.diags,
                         "逻辑运算符要求两侧 bool（js 后端静默真值化是语义漂移源）",
                     );
-                    return;
                 }
             }
             BitAnd | BitOr | BitXor | Shl | Shr => {
                 // 位运算：仅整型域（与 rustc 一致；python 宽松但静态拦截漂移）
                 if lt != Int || rt != Int {
                     fail(&mut self.diags, "位运算符要求两侧整型");
-                    return;
                 }
             }
         }
@@ -3303,16 +3289,15 @@ impl TypeChecker {
                                         }
                                     }
                                 }
-                                Some(_) => {
-                                    if !args.is_empty() {
-                                        self.diags.push(Diagnostic::error(
-                                            DiagCode::Reference("4"),
-                                            format!("\"{a}::{b}\" 不是元组变体，不接受位置实参"),
-                                            e.span,
-                                        ));
-                                    }
+                                Some(_) if !args.is_empty() => {
+                                    self.diags.push(Diagnostic::error(
+                                        DiagCode::Reference("4"),
+                                        format!("\"{a}::{b}\" 不是元组变体，不接受位置实参"),
+                                        e.span,
+                                    ));
                                 }
-                                None => {}
+                                // 其余（命名变体 / 单元变体且无位置实参）：无事可做
+                                Some(_) | None => {}
                             }
                         }
                     }
@@ -4502,21 +4487,19 @@ fn collect_variant_refs(pk: &PatternKind, out: &mut Vec<(String, String)>) {
                 collect_variant_refs(&p.kind, out);
             }
         }
-        PatternKind::Struct { path, .. } | PatternKind::TupleStruct { path, .. } => {
-            if path.segments.len() >= 2 {
-                out.push((
-                    path.segments[0].name.clone(),
-                    path.segments[path.segments.len() - 1].name.clone(),
-                ));
-            }
+        PatternKind::Struct { path, .. } | PatternKind::TupleStruct { path, .. }
+            if path.segments.len() >= 2 =>
+        {
+            out.push((
+                path.segments[0].name.clone(),
+                path.segments[path.segments.len() - 1].name.clone(),
+            ));
         }
-        PatternKind::Path(p) => {
-            if p.segments.len() >= 2 {
-                out.push((
-                    p.segments[0].name.clone(),
-                    p.segments[p.segments.len() - 1].name.clone(),
-                ));
-            }
+        PatternKind::Path(p) if p.segments.len() >= 2 => {
+            out.push((
+                p.segments[0].name.clone(),
+                p.segments[p.segments.len() - 1].name.clone(),
+            ));
         }
         _ => {}
     }
@@ -4786,7 +4769,7 @@ fn shape_compatible(value: &Shape, ann: &Shape) -> bool {
         Shape::Vec(Some(_)) => false, // 注解侧不会出现（仅值侧的数组字面量）
         Arr(n) => match value {
             Shape::Vec(None) => true,
-            Shape::Vec(Some(m)) => n.map_or(true, |n| n == *m),
+            Shape::Vec(Some(m)) => n.is_none_or(|n| n == *m),
             _ => false,
         },
         Map | Set | Option_ | Result_ | Closure => value == ann,

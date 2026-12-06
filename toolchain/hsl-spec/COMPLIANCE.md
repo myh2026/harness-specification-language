@@ -19,7 +19,7 @@
 |:---|:---|:---|
 | 1. 逻辑原生 | ✅ | HSL 源码即逻辑；emit 将其转译为 38 后端（tests: emit 全量） |
 | 2. 强类型到底（struct/enum/trait/泛型/Result/Option） | ✅ | BNF §2 全量语法；dhv-ts 解析执行；dhv typecheck 静态校验 |
-| 3. Rust 级严格（零隐式转换/非空默认/强制错误处理/不可变优先） | 🟡 零隐式转换与非空默认已有字面量级闸门、不可变优先已生效：S-2/S-4/S-6/S-7/S-8 + S-13 ~ S-21 双引擎同口径（S-1 的字面量形态只在 dhv(Rust)；tests: 检查规则 + 类型闸门 两组，conformance 对 `errors/` 语料逐条对拍诊断码集合）。**强制错误处理（S-3）未实现**，S-1 的完整编译期形态未实现 |
+| 3. Rust 级严格（零隐式转换/非空默认/强制错误处理/不可变优先） | 🟡 零隐式转换与非空默认已有字面量级闸门、不可变优先已生效：S-2/S-4/S-6/S-7/S-8 + S-13 ~ S-21 双引擎同口径（S-1 的字面量形态只在 dhv(Rust)；tests: 检查规则 + 类型闸门 两组，conformance 对 `errors/` 语料逐条对拍诊断码集合）。**强制错误处理（S-3）未实现**，S-1 的完整编译期形态未实现 | 检查规则 + 类型闸门两组 tests；conformance 对拍诊断码集合 |
 | 4. 尺度自由（scale = monolith \| microkernel） | ✅ | emit 按 scale 生成两种脚手架形态（tests: scale 切换用例）；运行期 G6 边事件观测 |
 | 5. 生态不替代（native 逃生舱） | ✅ | native python/typescript 运行期可执行（ABI 见 BNF 附录 B）；38 语言 native 块合法 |
 | 6. 定义与投射分离 | ✅ | 定义层/投射层分文件区块；project{} 集中声明（BNF §2.1/§3.4） |
@@ -78,7 +78,7 @@
 |:---|:---|:---|
 | 编译期防线 | 零隐式转换/非空默认/强制错误处理/不可变优先/跨语言转译安全 | 🟡 S-2/S-4/S-6/S-7/S-8 与 S-13 ~ S-21（字面量域、运算、方法面、字段存在性、注解符合性）双引擎实现，v0.2.73 起 S-20 / S-21 / E 族在 dhv-ts 与 dhv(Rust) 同码；N 系列块语言合法性（N-1）。强制错误处理（S-3）与 S-1 的完整形态未实现 |
 | 第 1 层 Lint | AST 层（未使用/死锁/越界/遮蔽） | ✅ S-7（含宏实参下探与 native 捕获语义）/S-8/S-13 ~ S-16（字面量域与越界；S-17 cast 域折叠以 S-15 码报告）/S-21（注解符合性）/E-1（定义内重名）/E-3/E-4/E-5（引用、实参个数、循环跳转位置）/G-3/G-4 |
-| 第 2 层 Lint | 目标语言交叉 Lint | ✅✅ **超出**：emit 自动执行 python3 -m py_compile / bun 转译器(ts|js) / bash -n；其余语言括号平衡启发式 |
+| 第 2 层 Lint | 目标语言交叉 Lint | ✅✅ **超出**：emit 自动执行 python3 -m py_compile / bun 转译器(ts\|js) / bash -n；其余语言括号平衡启发式 |
 | 第 3 层 Lint | 回写反向净化 | ✅ 回写后重新解析校验，失败回滚（sync.ts） |
 
 ## 八、模块系统（§八）
@@ -86,7 +86,7 @@
 | 要求 | 状态 |
 |:---|:---|
 | 文件即模块 / import-export | ✅ M1-M5；循环 import 按引用补全（tests: CLI 循环 import 用例） |
-| 三层职责（契约/实现/编排） | ✅ nova/dsh 实测（types/ + plugins|providers/ + 入口） |
+| 三层职责（契约/实现/编排） | ✅ nova/dsh 实测（types/ + plugins\|providers/ + 入口） |
 | std 虚拟模块 | ✅✅ **超出**：`std/<mod>` 10 模块虚拟解析（BNF 附录 C） |
 
 ## 九、Agent 核心循环（§九）

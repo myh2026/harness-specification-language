@@ -162,7 +162,7 @@ fn cpp_trait(t: &TraitDef) -> String {
             let ret = sig
                 .ret
                 .as_ref()
-                .map(|t| cpp_type(t))
+                .map(cpp_type)
                 .unwrap_or_else(|| "void".into());
             out.push_str(&format!(
                 "    virtual {} {}({}) = 0;\n",
@@ -192,7 +192,7 @@ fn cpp_fn(f: &FnDef) -> String {
     let ret = f
         .ret
         .as_ref()
-        .map(|t| cpp_type(t))
+        .map(cpp_type)
         .unwrap_or_else(|| "void".into());
     out.push_str(&format!(
         "{} {}({}) {{\n",
@@ -252,11 +252,12 @@ fn cpp_impl(imp: &ImplDef) -> String {
             let ret = f
                 .ret
                 .as_ref()
-                .map(|t| cpp_type(t))
+                .map(cpp_type)
                 .unwrap_or_else(|| "void".into());
+            // trait impl 的 virtual 由 trait 侧统一处理：这里不加额外修饰符
+            let _ = is_override;
             out.push_str(&format!(
-                "{} {} {}::{}({}) {{\n",
-                if is_override { "" } else { "" }, // virtual handled by trait
+                "{} {}::{}({}) {{\n",
                 ret,
                 self_type,
                 cpp_ident(&f.name.name),
@@ -325,8 +326,7 @@ fn cpp_type(ty: &Type) -> String {
                 "Vec" => {
                     let elem = p
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(cpp_generic)
                         .unwrap_or_else(|| "int".into());
                     format!("std::vector<{}>", elem)
@@ -338,8 +338,7 @@ fn cpp_type(ty: &Type) -> String {
                 "HashSet" => {
                     let elem = p
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(cpp_generic)
                         .unwrap_or_else(|| "int".into());
                     format!("std::unordered_set<{}>", elem)
@@ -347,8 +346,7 @@ fn cpp_type(ty: &Type) -> String {
                 "Option" => {
                     let elem = p
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(cpp_generic)
                         .unwrap_or_else(|| "int".into());
                     format!("std::optional<{}>", elem)
@@ -360,8 +358,7 @@ fn cpp_type(ty: &Type) -> String {
                 "Box" => {
                     let elem = p
                         .generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(cpp_generic)
                         .unwrap_or_else(|| "int".into());
                     format!("std::unique_ptr<{}>", elem)
@@ -584,7 +581,7 @@ fn emit_stmt_cpp(stmt: &Stmt, pad: &str, out: &mut String) {
                 name,
                 l.init
                     .as_ref()
-                    .map(|e| emit_expr_cpp(e))
+                    .map(emit_expr_cpp)
                     .unwrap_or_else(|| "0".into())
             ));
         }
@@ -650,7 +647,7 @@ fn emit_expr_cpp(expr: &Expr) -> String {
         }
         ExprKind::Slice { base, .. } => {
             // C++ slice: just reference the vector (no built-in slicing)
-            format!("{}", emit_expr_cpp(base))
+            emit_expr_cpp(base).to_string()
         }
         ExprKind::Range(_re) => String::from("/* range */"),
         ExprKind::Assign { lhs, rhs } => {
@@ -704,8 +701,7 @@ fn emit_expr_cpp(expr: &Expr) -> String {
                         inner_pad,
                         cpp_match_condition(&arm.pattern, "_scrut")
                     ));
-                } else if arm.guard.is_some()
-                    || !matches!(&arm.pattern.kind, PatternKind::Wildcard { .. })
+                } else if arm.guard.is_some() || !matches!(&arm.pattern.kind, PatternKind::Wildcard)
                 {
                     out.push_str(&format!(
                         "{}else if ({}) {{\n",
@@ -820,7 +816,7 @@ fn emit_expr_cpp(expr: &Expr) -> String {
                     ParamKind::Self_(_) => "auto _self".into(),
                 })
                 .collect();
-            let body_expr = emit_expr_cpp(&body);
+            let body_expr = emit_expr_cpp(body);
             format!("[&]({}) {{ {} }}", ps.join(", "), body_expr)
         }
         ExprKind::Return(value) => {
@@ -985,7 +981,7 @@ fn cpp_std_method(recv: &str, name: &str, args: &[String]) -> String {
         "reverse" => format!("std::reverse({}.begin(), {}.end())", recv, recv),
         "first" => format!("_dhvFirst({})", recv),
         "last" => format!("_dhvLast({})", recv),
-        "clone" => format!("{}", recv),
+        "clone" => recv.to_string(),
         "extend" => format!("_dhvExtend({}, {})", recv, a0()),
         "remove_at" => format!("_dhvRemoveAt({}, {})", recv, a0()),
         // String methods
@@ -1029,7 +1025,7 @@ fn cpp_std_method(recv: &str, name: &str, args: &[String]) -> String {
 /// Generate match arm condition from pattern + scrutinee variable
 fn cpp_match_condition(pat: &Pattern, scrut: &str) -> String {
     match &pat.kind {
-        PatternKind::Wildcard { .. } => "true".into(),
+        PatternKind::Wildcard => "true".into(),
         PatternKind::Literal(lit) => {
             format!("{} == {}", scrut, cpp_literal(lit))
         }
@@ -1053,9 +1049,7 @@ fn cpp_match_condition(pat: &Pattern, scrut: &str) -> String {
             format!("std::holds_alternative<{}>({})", vname, scrut)
         }
         PatternKind::Struct { .. } => "/* struct pattern */ true".into(),
-        PatternKind::Tuple { .. } => {
-            format!("/* tuple pattern */ true")
-        }
+        PatternKind::Tuple { .. } => "/* tuple pattern */ true".to_string(),
         PatternKind::Or(pats) => {
             let conds: Vec<String> = pats.iter().map(|p| cpp_match_condition(p, scrut)).collect();
             format!("({})", conds.join(" || "))
@@ -1068,7 +1062,7 @@ fn cpp_match_condition(pat: &Pattern, scrut: &str) -> String {
 fn cpp_pattern_binding(pat: &Pattern) -> (String, String) {
     match &pat.kind {
         PatternKind::Ident { name, .. } => ("const auto&".into(), cpp_ident(&name.name)),
-        PatternKind::Wildcard { .. } => ("const auto&".into(), "_".into()),
+        PatternKind::Wildcard => ("const auto&".into(), "_".into()),
         PatternKind::TupleStruct { path, .. } => {
             let vname = path
                 .segments
@@ -1089,7 +1083,7 @@ fn cpp_let_condition(pat: &Pattern, scrut: &str) -> (String, Vec<String>) {
             binds.push(format!("auto& {} = {}", cpp_ident(&name.name), scrut));
             "true".into()
         }
-        PatternKind::Wildcard { .. } => "true".into(),
+        PatternKind::Wildcard => "true".into(),
         PatternKind::TupleStruct { path, .. } => {
             let vname = path
                 .segments
@@ -1130,7 +1124,7 @@ fn cpp_let_condition(pat: &Pattern, scrut: &str) -> (String, Vec<String>) {
 fn cpp_pattern(pat: &Pattern) -> String {
     match &pat.kind {
         PatternKind::Ident { name, .. } => cpp_ident(&name.name),
-        PatternKind::Wildcard { .. } => "_".into(),
+        PatternKind::Wildcard => "_".into(),
         PatternKind::Literal(lit) => cpp_literal(lit),
         PatternKind::Path(p) => p
             .segments
@@ -1170,7 +1164,7 @@ fn cpp_pattern(pat: &Pattern) -> String {
                         cpp_ident(&f.name.name),
                         f.pattern
                             .as_ref()
-                            .map(|p| cpp_pattern(p))
+                            .map(cpp_pattern)
                             .unwrap_or_else(|| "_".into())
                     )
                 })

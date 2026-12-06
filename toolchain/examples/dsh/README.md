@@ -6,7 +6,7 @@
 
 ## 拓扑：一次会话的状态机
 
-```
+```text
                  ┌──────────────────────────────────────┐
                  │                                      │
                  ▼         on Action::Tool              │ on Event::Observed
@@ -25,7 +25,7 @@
 
 ## 项目结构（10 个 HSL 模块）
 
-```
+```text
 dsh/
 ├── dsh.hsl                  入口：Dsh 主 graph + main + project + scale + bump! 宏
 ├── types/
@@ -75,7 +75,7 @@ bun dhv-ts/src/main.ts run examples/dsh/dsh.hsl \
 
 **实测记录**：✅ 13.6s，verdict=accepted，工作区测试全 PASS。真实决策链（transcript.jsonl）：
 
-```
+```text
 assistant: {"tool": "read_file", "path": "stats.ts"}
 assistant: {"tool": "read_file", "path": "stats.test.ts"}        ← 先读实现再读测试
 assistant: {"tool": "edit_file", ...old_text: "// BUG: 样本方差应为 n-1 分母..."}   ← 修分母
@@ -144,7 +144,7 @@ bun dhv-ts/src/main.ts emit examples/dsh/dsh.hsl --out /tmp/dsh-emit
 
 ## 产物清单（每次运行）
 
-```
+```text
 <outdir>/
 ├── report.md         运行报告（任务/裁决/预算消耗，HSL format! 渲染）
 ├── transcript.jsonl  完整对话转录（四角色流）

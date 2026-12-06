@@ -22,7 +22,7 @@ use std::fmt;
 pub type FileId = u32;
 
 /// 源码区间 [start, end)，字节偏移
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub file: FileId,
     pub start: usize,
@@ -39,16 +39,6 @@ impl Span {
             file: a.file,
             start: a.start.min(b.start),
             end: a.end.max(b.end),
-        }
-    }
-}
-
-impl Default for Span {
-    fn default() -> Self {
-        Span {
-            file: 0,
-            start: 0,
-            end: 0,
         }
     }
 }
@@ -107,6 +97,10 @@ pub struct SourceFile {
 }
 
 /// 文件顶层：定义层项 + 投射层声明（BNF §2.1）
+///
+/// AST 变体刻意内联（不装箱）：整棵树按所有权遍历与模式匹配，装箱会给每个遍历点带来
+/// 解引用噪音，而解析产物是一次性短生命周期数据 —— 体积差异可接受。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum TopLevel {
     /// 定义层：struct / enum / trait / impl / fn / graph / block / import ...
@@ -1001,6 +995,8 @@ pub enum ResourceKind {
     Static,
 }
 
+/// 原始内容的分段（逐字文本 / 插值表达式）。与其它 AST 枚举同理：内联优于装箱。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum RawContentPart {
     /// 原始文本（保留逐字原文，供 SourceMap 回写保真）

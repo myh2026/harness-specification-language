@@ -106,5 +106,6 @@ jobs:
             echo "v${{ steps.ver.outputs.version }} already released." >> $GITHUB_STEP_SUMMARY
           else
             echo "### CD: released 🚀" >> $GITHUB_STEP_SUMMARY
-            echo "Tagged v${{ steps.ver.outputs.version }} → Release workflow running (4 platforms + sha256sums)." >> $GITHUB_STEP_SUMMARY
+            echo "Tagged v${{ steps.ver.outputs.version }} → Release workflow running" >> $GITHUB_STEP_SUMMARY
+            echo "(4 platforms + sha256sums)." >> $GITHUB_STEP_SUMMARY
           fi

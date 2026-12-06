@@ -14,12 +14,18 @@ PLACEHOLDERS = {"{files}", "{file}", "{dir}", "{out}", "{repo}", "{tools}", "{py
 
 def test_parse_ok_keeps_order_and_strips_cr() -> None:
     text = (
-        "# 注释\r\n\r\npython\tinplace\truff format\truff\tformat\t{file}\r\nini\tnone\t—\t说明\r\n"
+        "# 注释\r\n\r\npython\tinplace\truff format\truff\tformat\t{file}"
+        "\tpost=ruff check --fix {file}\r\nini\tnone\t—\t说明\r\n"
     )
     out = parse_formatters(text)
     assert list(out) == ["python", "ini"]
+    # post= 单元格不进 argv，按空白分词单独收
     assert out["python"] == Formatter(
-        "python", "inplace", "ruff format", ("ruff", "format", "{file}")
+        "python",
+        "inplace",
+        "ruff format",
+        ("ruff", "format", "{file}"),
+        ("ruff", "check", "--fix", "{file}"),
     )
     assert out["ini"] == Formatter("ini", "none", "—", ("说明",))
 

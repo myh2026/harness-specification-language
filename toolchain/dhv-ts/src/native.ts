@@ -17,7 +17,10 @@ const execFileP = promisify(execFile);
 /** 跨平台 python 启动：python3 优先，宿主无该别名（Windows 常态）回退
  *  python；并注入 PYTHONUTF8=1（Windows 代码页兼容）。与 backends/
  *  validate.ts 的 execPy 同源（三平台 CI 兼容层）。 */
-async function execPy(args: string[], opts: { env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number } = {}) {
+async function execPy(
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number } = {},
+) {
   const env = { ...process.env, PYTHONUTF8: '1', ...(opts.env ?? {}) };
   try {
     return await execFileP('python3', args, { ...opts, env });
@@ -29,7 +32,8 @@ async function execPy(args: string[], opts: { env?: NodeJS.ProcessEnv; timeout?:
   }
 }
 
-const PY_STMT_KEYWORDS = /^(if|else|elif|for|while|def|class|return|import|from|try|except|finally|with|pass|break|continue|print|raise|assert|del|global|nonlocal|lambda|yield|and|or|not|in|is)\b/;
+const PY_STMT_KEYWORDS =
+  /^(if|else|elif|for|while|def|class|return|import|from|try|except|finally|with|pass|break|continue|print|raise|assert|del|global|nonlocal|lambda|yield|and|or|not|in|is)\b/;
 
 /**
  * 去除 native 块体的公共前导缩进（textwrap.dedent 语义）。
@@ -49,9 +53,7 @@ function dedentBlock(body: string): string {
     if (ws < min) min = ws;
   }
   if (!Number.isFinite(min) || min === 0) return body;
-  return lines
-    .map((l) => (l.trim().length === 0 ? '' : l.slice(min)))
-    .join('\n');
+  return lines.map((l) => (l.trim().length === 0 ? '' : l.slice(min))).join('\n');
 }
 
 /** 扫描 native 体中引用的、存在于 HSL 词法作用域的变量名（N1：按名捕获） */
@@ -86,7 +88,8 @@ export function marshalForPython(v: unknown): unknown {
   if (isEnum(v)) {
     const e = v as HEnum;
     const out: Record<string, unknown> = { __variant: e.variant };
-    if (e.payload?.named) for (const [k, val] of Object.entries(e.payload.named)) out[k] = marshalForPython(val);
+    if (e.payload?.named)
+      for (const [k, val] of Object.entries(e.payload.named)) out[k] = marshalForPython(val);
     if (e.payload?.tuple) out.__tuple = e.payload.tuple.map(marshalForPython);
     return out;
   }
@@ -113,7 +116,10 @@ function transformPythonBody(body: string): string {
   let lastIdx = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     const t = lines[i]!.trim();
-    if (t.length > 0 && !t.startsWith('#')) { lastIdx = i; break; }
+    if (t.length > 0 && !t.startsWith('#')) {
+      lastIdx = i;
+      break;
+    }
   }
   if (lastIdx < 0) return body + '\n__hsl_result__ = None';
   const line = lines[lastIdx]!.trim();
@@ -135,7 +141,10 @@ function transformPythonBody(body: string): string {
 /** #23（v0.2.71）：native 体源码摘录 —— 构造期语法错误的可诊断性兜底。
  * 取前 2 个非空行、每行截 80 字符，避免长体刷屏。 */
 function excerptNativeBody(body: string): string {
-  const lines = body.split('\n').filter((l) => l.trim().length > 0).slice(0, 2);
+  const lines = body
+    .split('\n')
+    .filter((l) => l.trim().length > 0)
+    .slice(0, 2);
   const shown = lines.map((l) => (l.length > 80 ? `${l.slice(0, 80)}…` : l)).join(' ⏎ ');
   return shown.length > 0 ? shown : '（空块体）';
 }
@@ -147,9 +156,16 @@ function excerptNativeBody(body: string): string {
 function nativeShimPrelude(captured: string[]): string {
   const shadowed = new Set(captured);
   const lines: string[] = [];
-  if (!shadowed.has('Ok')) lines.push('const Ok = (v) => ({ __enum: "Result", variant: "Ok", payload: { tuple: [v] } });');
-  if (!shadowed.has('Err')) lines.push('const Err = (v) => ({ __enum: "Result", variant: "Err", payload: { tuple: [v] } });');
-  if (!shadowed.has('Some')) lines.push('const Some = (v) => ({ __enum: "Option", variant: "Some", payload: { tuple: [v] } });');
+  if (!shadowed.has('Ok'))
+    lines.push('const Ok = (v) => ({ __enum: "Result", variant: "Ok", payload: { tuple: [v] } });');
+  if (!shadowed.has('Err'))
+    lines.push(
+      'const Err = (v) => ({ __enum: "Result", variant: "Err", payload: { tuple: [v] } });',
+    );
+  if (!shadowed.has('Some'))
+    lines.push(
+      'const Some = (v) => ({ __enum: "Option", variant: "Some", payload: { tuple: [v] } });',
+    );
   if (!shadowed.has('None')) lines.push('const None = { __enum: "Option", variant: "None" };');
   return lines.length > 0 ? `${lines.join('\n')}\n` : '';
 }
@@ -166,7 +182,7 @@ export async function evalNativeBlock(
     for (const n of captured) ctx[n] = env.lookup(n)!.value;
     const hasReturn = /\breturn\b/.test(body);
     const code = hasReturn ? body : `return (\n${body}\n);`;
-    let fn: Function;
+    let fn: ($host: unknown, ...argv: unknown[]) => unknown;
     try {
       // #23 修复（v0.2.71）：new Function 构造移入 try —— 此前构造期
       // SyntaxError（如 HSL 习语 Ok(()) 的空分组）裸穿透，连「native 块

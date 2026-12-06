@@ -121,7 +121,7 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
     merged_items.extend(file.items.iter().cloned());
     let merged = ast::SourceFile {
         items: merged_items,
-        span: file.span.clone(),
+        span: file.span,
     };
     let scale = file
         .items

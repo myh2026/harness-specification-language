@@ -1,0 +1,12 @@
+version = 1
+SPDX-PackageName = "harness-specification-language"
+SPDX-PackageSupplier = "HSL/DHV contributors"
+SPDX-PackageDownloadLocation = "https://github.com/myh2026/harness-specification-language"
+
+# 未在文件头写 SPDX 标识符的文件（配置、工作流、示例、文档）按本标注；
+# 文件自带的 SPDX 头优先（precedence = closest）。
+[[annotations]]
+path = ["**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 HSL/DHV contributors"
+SPDX-License-Identifier = "MIT"

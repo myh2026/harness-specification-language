@@ -8,14 +8,22 @@
 #   列 3  tool      展示名（manifest 的 format_tool）
 #   列 4+ argv      命令行；占位符 {file} = 产物绝对路径，{tools} = HSL_HQ_TOOLS（jar/phar 所在根）；
 #                   程序名可用 a|b 写备选（按顺序取 PATH 上第一个存在的）
+#   post=…          可选的收尾步单元格（同一行内，空白分词，占位符同上）：格式化成功后执行，
+#                   只用于与排版口径绑定的机械清理（不得改写代码语义、不得触碰 @dhv: 标记行）
 # 规则：只调用各语言生态的官方格式化器，不自写排版逻辑；工具全部来自 PATH。
-# 口径与 MegaLinter 描述符 / 《多语言工程规范与CI参考》「按语言速查表》一致。
+# 口径与 MegaLinter 描述符 / 《多语言工程规范与CI参考》「按语言速查表」一致。
 # 改这张表 = 同时改两个引擎的 emit 行为（toolchain/tests/run-all.ts 校验 38 行全覆盖）。
 # ============================================================================
 # --line-length 100：与仓库 pyproject 的 ruff 基线一致（产物目录不在仓库内，ruff
 # 找不到配置文件会退回 88 列 —— 产物与门禁必须同一口径，否则「emit 已格式化」
 # 与「--check 不过」并存）。
-python	inplace	ruff format	ruff	format	--line-length	100	{file}
+# post（ruff）：生成器按「格式化之前」的文本决定是否加 E501 文件级豁免（镜像围栏 / 字符串
+# 字面量是格式化器拆不了的长行）；ruff format 把可折行的长代码行折掉后，这个豁免可能已
+# 不再需要 —— 交给 ruff 自己的 RUF100 修复回收。--isolated + 显式 140 列：只评估 E501
+# 豁免这一个口径，不受产物所在目录配置的影响；判定以 ruff 的行宽计量为准。
+# lint.external=['D','ANN']：产物里逐行的 D102 / ANN401 等 noqa 不在本次选中的规则内，
+# ruff 会把「规则未启用的 noqa」一律判为未使用 —— 必须声明为外部代码，收尾步才只动 E501。
+python	inplace	ruff format	ruff	format	--line-length	100	{file}	post=ruff check --isolated --select E501,RUF100 --config lint.external=['D','ANN'] --config lint.pycodestyle.max-line-length=140 --fix {file}
 # 行宽 100：与 ruff 产物格式一致（--line-length 100）
 typescript	inplace	prettier	prettier	--write	--print-width	100	--single-quote	{file}
 javascript	inplace	prettier	prettier	--write	--print-width	100	--single-quote	{file}
@@ -36,9 +44,9 @@ bash	inplace	shfmt	shfmt	-w	-i	4	-ci	-sr	{file}
 powershell	stdin	Invoke-Formatter	pwsh|powershell	-NoProfile	-NonInteractive	-Command	[Console]::InputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8; Import-Module PSScriptAnalyzer; Invoke-Formatter -Script ([Console]::In.ReadToEnd())
 r	stdin	styler	Rscript	-e	cat(styler::style_text(readLines(file("stdin"))), sep = "\n")
 julia	stdin	JuliaFormatter	julia	-e	using JuliaFormatter; print(format_text(read(stdin, String)))
-scala	inplace	scalafmt	scalafmt	--config	{tools}/scalafmt.conf	{file}
+scala	inplace	scalafmt	scalafmt	--config	{repo}/toolchain/scalafmt.conf	{file}
 dart	inplace	dart format	dart	format	{file}
-groovy	inplace	npm-groovy-lint	npm-groovy-lint	--fix	--no-insights	{file}
+groovy	inplace	npm-groovy-lint	npm-groovy-lint	--fix	--no-insight	{file}
 elixir	inplace	mix format	mix	format	{file}
 erlang	inplace	erlfmt	erlfmt	-w	{file}
 haskell	inplace	fourmolu	fourmolu	-i	{file}
@@ -58,4 +66,4 @@ json	inplace	prettier	prettier	--write	{file}
 toml	inplace	taplo	taplo	format	{file}
 ini	none	—	ini 没有官方格式化器（只做解析校验）
 # prettier 核心不带 XML 解析器：用官方插件 @prettier/plugin-xml（MegaLinter 的 XML_PRETTIER 同源）
-xml	inplace	prettier	prettier	--plugin={repo}/toolchain/node_modules/@prettier/plugin-xml	--write	{file}
+xml	inplace	prettier	prettier	--plugin={repo}/toolchain/node_modules/@prettier/plugin-xml/src/plugin.js	--write	{file}
