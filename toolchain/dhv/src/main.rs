@@ -197,15 +197,15 @@ fn cmd_emit(path: &Path, out: &Path, format_mode: &str) -> Result<(), String> {
         println!("（无 project 投射声明，未生成文件）");
         return Ok(());
     }
-    // 官方格式化（Lint 第 1 层）：写盘之后立即执行，manifest 记录的是最终落盘内容
+    // 官方格式化（Lint 第 1 层）：产物全部落盘之后统一执行，manifest 记录的是最终落盘内容。
+    // 先写盘再并发格式化 —— 每个文件只被自己的格式化器触碰，互不相干
     let table = if mode == FormatMode::Off {
         format::FormatTable::new()
     } else {
         format::load_table()?
     };
     fs::create_dir_all(out).map_err(|e| format!("创建输出目录失败: {e}"))?;
-    let mut emitted: HashMap<&str, Emitted> = HashMap::new();
-    let mut tally = [0usize; 4]; // 已格式化 / 缺席 / 出错 / 无单文件格式化器
+    let mut jobs: Vec<(std::path::PathBuf, String)> = Vec::with_capacity(result.files.len());
     for f in &result.files {
         let target = out.join(&f.path);
         if let Some(parent) = target.parent() {
@@ -213,14 +213,12 @@ fn cmd_emit(path: &Path, out: &Path, format_mode: &str) -> Result<(), String> {
         }
         fs::write(&target, &f.content)
             .map_err(|e| format!("写入 {} 失败: {e}", target.display()))?;
-        let outcome = match table.get(&f.lang) {
-            Some(spec) => format::format_file(spec, &target, std::time::Duration::from_secs(120)),
-            None => format::FormatOutcome {
-                status: FormatStatus::None,
-                tool: "—".into(),
-                detail: None,
-            },
-        };
+        jobs.push((target, f.lang.clone()));
+    }
+    let outcomes = format::format_all(&jobs, &table);
+    let mut emitted: HashMap<&str, Emitted> = HashMap::new();
+    let mut tally = [0usize; 4]; // 已格式化 / 缺席 / 出错 / 无单文件格式化器
+    for ((f, (target, _)), outcome) in result.files.iter().zip(&jobs).zip(outcomes) {
         match outcome.status {
             FormatStatus::Formatted | FormatStatus::Unchanged => tally[0] += 1,
             FormatStatus::Missing => tally[1] += 1,
@@ -233,7 +231,7 @@ fn cmd_emit(path: &Path, out: &Path, format_mode: &str) -> Result<(), String> {
             target.display(),
             format_label(&outcome)
         );
-        let bytes = fs::metadata(&target)
+        let bytes = fs::metadata(target)
             .map(|m| m.len())
             .unwrap_or(f.content.len() as u64);
         emitted.insert(f.path.as_str(), Emitted { bytes, outcome });

@@ -9,12 +9,23 @@
 //!
 //! 围栏保护：格式化后 `@dhv:` 标记行数必须与格式化前一致，否则回滚并报错 ——
 //! 镜像围栏（`@dhv:hsl-mirror … @dhv:end-source-map`）是 `dhv sync` 的回写依据。
+//!
+//! 子进程口径与 dhv-ts 的 `format.ts` 逐条对齐（双引擎对同一份产物必须给出同一结论）：
+//! 有界并发、`.cmd/.bat` 垫片经 cmd.exe 转发、`DHV_FORMAT_TIMEOUT_MS` 超时、
+//! 诊断摘要取 stderr 否则 stdout。
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+/// 批量格式化的并发数（与 dhv-ts `formatAll` 的默认值相同）
+const CONCURRENCY: usize = 4;
+/// 单个格式化器的默认超时（毫秒；与 dhv-ts `TIMEOUT_MS` 相同）
+const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 
 /// 双引擎共用的格式化器表（改这张表 = 同时改两个引擎的 emit 行为）
 const TABLE: &str = include_str!("../../../dhv-ts/src/backends/formatters.tsv");
@@ -94,8 +105,12 @@ pub type FormatTable = HashMap<String, FormatterSpec>;
 
 /// 解析 formatters.tsv（malformed 行直接报错：表是双引擎契约，不允许静默跳过）
 pub fn load_table() -> Result<FormatTable, String> {
+    load_table_text(TABLE)
+}
+
+fn load_table_text(text: &str) -> Result<FormatTable, String> {
     let mut table = FormatTable::new();
-    for (idx, raw) in TABLE.split('\n').enumerate() {
+    for (idx, raw) in text.split('\n').enumerate() {
         let line = raw.trim_end_matches('\r');
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
@@ -159,8 +174,16 @@ fn fence_counts(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// 诊断摘要（完整输出进不了 manifest，只留可定位的前几行）
-fn excerpt(text: &str) -> String {
+/// 诊断摘要（完整输出进不了 manifest，只留可定位的前几行）。
+/// `fallback`：有的工具把失败原因只打到 stdout（npm-groovy-lint / zig fmt）—— stderr 为空时取它
+fn excerpt(text: &str, fallback: &[u8]) -> String {
+    if text.trim().is_empty() {
+        return excerpt_lines(&String::from_utf8_lossy(fallback));
+    }
+    excerpt_lines(text)
+}
+
+fn excerpt_lines(text: &str) -> String {
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .take(4)
@@ -179,32 +202,184 @@ fn read_all(mut src: Option<impl Read>) -> Vec<u8> {
     buf
 }
 
-/// 带超时的子进程等待；stdout / stderr 由并行线程持续排空（避免管道写满互锁）
+/// 单个格式化器的超时（环境变量 `DHV_FORMAT_TIMEOUT_MS` 可调，与 dhv-ts 同名同义）
+fn format_timeout() -> Duration {
+    timeout_from_env(std::env::var("DHV_FORMAT_TIMEOUT_MS").ok().as_deref())
+}
+
+/// `DHV_FORMAT_TIMEOUT_MS` 的取值口径：正整数（毫秒）生效，缺省 / 非数字 / 非正数一律回落默认值
+fn timeout_from_env(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_millis(DEFAULT_TIMEOUT_MS))
+}
+
+/// 超时收尾：结束格式化器进程并回收，返回超时错误
+fn kill_timed_out(child: &mut Child) -> std::io::Error {
+    let _ = child.kill();
+    let _ = child.wait();
+    std::io::Error::new(std::io::ErrorKind::TimedOut, "格式化器超时")
+}
+
+/// 带超时的子进程等待；stdout / stderr 由并行线程持续排空（避免管道写满互锁）。
+/// 超时口径覆盖「进程退出 + 两路管道关闭」两件事：只盯进程退出时，继承了管道写端的
+/// 后代进程会让收尾的 join 永远等不到 EOF。
 fn wait_with_timeout(mut child: Child, timeout: Duration) -> std::io::Result<Output> {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let t_out = std::thread::spawn(move || read_all(stdout));
-    let t_err = std::thread::spawn(move || read_all(stderr));
-    let start = Instant::now();
+    let (tx_out, rx_out) = mpsc::channel();
+    let (tx_err, rx_err) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx_out.send(read_all(stdout));
+    });
+    std::thread::spawn(move || {
+        let _ = tx_err.send(read_all(stderr));
+    });
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait()? {
             Some(status) => break status,
-            None if start.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "格式化器超时",
-                ));
-            }
+            None if Instant::now() > deadline => return Err(kill_timed_out(&mut child)),
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
+    // 进程已退出：给还在路上的管道尾部一个短暂的收尾窗口，窗口过后不再等待
+    let grace = Duration::from_secs(5);
+    let stdout = rx_out.recv_timeout(grace).unwrap_or_default();
+    let stderr = rx_err.recv_timeout(grace).unwrap_or_default();
     Ok(Output {
         status,
-        stdout: t_out.join().unwrap_or_default(),
-        stderr: t_err.join().unwrap_or_default(),
+        stdout,
+        stderr,
     })
+}
+
+/// `{repo}` = 仓库根（formatters.tsv 里需要仓库内资源时用，如 scalafmt 的配置、prettier 的
+/// XML 插件）。优先按可执行文件所在位置向上找：cargo-dist 的产物与 target/release 下的构建
+/// 产物都落在仓库目录结构里，而编译期烤进去的路径只在那次构建的机器上成立。
+fn repo_root() -> String {
+    let is_repo = |dir: &Path| {
+        dir.join("toolchain")
+            .join("dhv-ts")
+            .join("src")
+            .join("backends")
+            .join("formatters.tsv")
+            .is_file()
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent();
+        while let Some(d) = dir {
+            if is_repo(d) {
+                return d.to_string_lossy().into_owned();
+            }
+            dir = d.parent();
+        }
+    }
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 在 PATH 上定位可执行文件，其次仓库自带的 `toolchain/node_modules/.bin`（与 dhv-ts 的
+/// `findProgram` 同口径）。Windows 上 npm / gem / Mix 安装的是 `.cmd` / `.bat` 垫片 ——
+/// 只认 `.exe` 会把它们误判成「缺席」。`None` = 未安装。
+fn find_program(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    const EXTS: [&str; 4] = ["exe", "cmd", "bat", "com"];
+    #[cfg(not(windows))]
+    const EXTS: [&str; 0] = [];
+    if name.contains('/') || name.contains('\\') {
+        let bare = Path::new(name);
+        if bare.is_file() {
+            return Some(bare.to_path_buf());
+        }
+        return EXTS
+            .iter()
+            .map(|ext| PathBuf::from(format!("{name}.{ext}")))
+            .find(|p| p.is_file());
+    }
+    let hit = |dir: &Path| -> Option<PathBuf> {
+        EXTS.iter()
+            .map(|ext| dir.join(format!("{name}.{ext}")))
+            .find(|p| p.is_file())
+            .or_else(|| dir.join(name).is_file().then(|| dir.join(name)))
+    };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            if let Some(p) = hit(&dir) {
+                return Some(p);
+            }
+        }
+    }
+    let mut roots: Vec<PathBuf> = std::env::var_os("HSL_NODE_BIN")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
+    roots.push(
+        Path::new(&repo_root())
+            .join("toolchain")
+            .join("node_modules")
+            .join(".bin"),
+    );
+    roots.into_iter().find_map(|root| hit(&root))
+}
+
+/// cmd.exe 批处理垫片的参数引用（与 dhv-ts 的 quoteCmd 相同：整体加引号，内部引号加倍）
+#[cfg(windows)]
+fn quote_cmd(arg: &str) -> String {
+    format!("\"{}\"", arg.replace('"', "\"\""))
+}
+
+/// 经 cmd.exe 转发批处理垫片时的原始命令行尾：`/d /s /c "<垫片>" "<参数>"…`
+/// （`/s` 让 cmd 只剥最外层一对引号，其余引号原样留给垫片）
+#[cfg(windows)]
+fn batch_raw_tail(program: &str, argv: &[String]) -> String {
+    let quoted = std::iter::once(quote_cmd(program))
+        .chain(argv.iter().map(|a| quote_cmd(a)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("/d /s /c \"{quoted}\"")
+}
+
+/// 组装格式化器进程。`.cmd` / `.bat` 不能被直接 exec：经 `cmd.exe /d /s /c` 转发，
+/// 参数整体作为一条原始命令行传入（等价于 node 的 `windowsVerbatimArguments: true`）
+fn build_command(program: &Path, argv: &[String], cwd: &Path, piped_stdin: bool) -> Command {
+    let stdin = if piped_stdin {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let is_batch = program
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        if is_batch {
+            // 参数全部折进那一条原始命令行：不能再单独追加，否则会落到 /c 的命令串之外
+            let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let mut via_cmd = Command::new(comspec);
+            via_cmd.raw_arg(batch_raw_tail(&program.to_string_lossy(), argv));
+            via_cmd
+                .current_dir(cwd)
+                .stdin(stdin)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            return via_cmd;
+        }
+    }
+    let mut cmd = Command::new(program);
+    cmd.args(argv)
+        .current_dir(cwd)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
 }
 
 /// 用目标语言的官方格式化器格式化 `abs`（原地改写或 stdin → stdout 回写）
@@ -220,11 +395,7 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
     let fail = |status: FormatStatus, detail: String| plain(status, Some(detail));
     let tools = std::env::var("HSL_HQ_TOOLS").ok();
     // {repo} = 仓库根（formatters.tsv 里需要仓库内资源时用，如 prettier 的 XML 插件）
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let repo = repo_root();
     let file_arg = abs.to_string_lossy().into_owned();
     // 占位符展开：返回（程序名单元格，参数表）；None = 命令引用 {tools} 但未设置 HSL_HQ_TOOLS
     let expand = |tmpl: &[String]| -> Option<(String, Vec<String>)> {
@@ -264,28 +435,15 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
         let _ = std::fs::write(abs, &before);
     };
 
-    // 依次尝试备选程序：首个能启动的执行；全部 NotFound = Ok(None)
+    // 依次取备选程序里 PATH 上的第一个；都不在 = None（如实记 missing）
     let spawn_first =
         |programs: &[&str], argv: &[String], piped_stdin: bool| -> std::io::Result<Option<Child>> {
-            for prog in programs {
-                let stdin = if piped_stdin {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                };
-                let mut cmd = Command::new(prog);
-                cmd.args(argv)
-                    .current_dir(&cwd)
-                    .stdin(stdin)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                match cmd.spawn() {
-                    Ok(child) => return Ok(Some(child)),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e),
-                }
-            }
-            Ok(None)
+            let Some(program) = programs.iter().find_map(|p| find_program(p)) else {
+                return Ok(None);
+            };
+            build_command(&program, argv, &cwd, piped_stdin)
+                .spawn()
+                .map(Some)
         };
     let mut child = match spawn_first(&programs, &argv, spec.mode == Mode::Stdin) {
         Ok(Some(child)) => child,
@@ -318,7 +476,7 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
         if spec.mode == Mode::Inplace {
             restore();
         }
-        return fail(FormatStatus::Error, excerpt(&stderr));
+        return fail(FormatStatus::Error, excerpt(&stderr, &out.stdout));
     }
     let after_text = if spec.mode == Mode::Inplace {
         match std::fs::read_to_string(abs) {
@@ -381,7 +539,7 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
             let post_err = String::from_utf8_lossy(&post_out.stderr).into_owned();
             return fail(
                 FormatStatus::Error,
-                format!("收尾步失败：{}", excerpt(&post_err)),
+                format!("收尾步失败：{}", excerpt(&post_err, &post_out.stdout)),
             );
         }
         after_text = match std::fs::read_to_string(abs) {
@@ -407,4 +565,180 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
         },
         None,
     )
+}
+
+/// 批量格式化（有界并发：各语言的格式化器互不相干，JVM / node 类工具冷启动慢，串行会让
+/// 一次几百个产物的 emit 多花几分钟）。结果与 `files` 同下标 —— 输出顺序不随完成先后变。
+/// 表里没有该语言、或模式为 none 的，如实记 `None`。
+pub fn format_all(files: &[(PathBuf, String)], table: &FormatTable) -> Vec<FormatOutcome> {
+    let none = |lang: &str| FormatOutcome {
+        status: FormatStatus::None,
+        tool: table
+            .get(lang)
+            .map(|s| s.tool.clone())
+            .unwrap_or_else(|| "—".into()),
+        detail: None,
+    };
+    let mut outcomes: Vec<Option<FormatOutcome>> = Vec::new();
+    outcomes.resize_with(files.len(), || None);
+    let timeout = format_timeout();
+    let next = AtomicUsize::new(0);
+    let slots = std::sync::Mutex::new(&mut outcomes);
+    std::thread::scope(|scope| {
+        // 各 worker 只持有共享引用：游标原子自增，结果按下标写入各自的槽位
+        let (next, slots, none) = (&next, &slots, &none);
+        for _ in 0..CONCURRENCY.min(files.len()) {
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some((abs, lang)) = files.get(i) else {
+                    return;
+                };
+                let outcome = match table.get(lang) {
+                    Some(spec) => format_file(spec, abs, timeout),
+                    None => none(lang),
+                };
+                slots.lock().expect("格式化结果锁中毒")[i] = Some(outcome);
+            });
+        }
+    });
+    outcomes.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_covers_every_language_with_valid_specs() {
+        let table = load_table().expect("formatters.tsv 必须可解析");
+        assert!(
+            table.len() >= 38,
+            "每个后端语言恰一行，实际 {}",
+            table.len()
+        );
+        for (lang, spec) in &table {
+            assert!(
+                spec.mode == Mode::None || !spec.argv.is_empty(),
+                "{lang}: 非 none 模式必须有命令行"
+            );
+            for cell in spec.argv.iter().chain(&spec.post) {
+                assert!(!cell.contains('\t'), "{lang}: 单元格内不应残留制表符");
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_table_is_an_error() {
+        assert!(load_table_text("# 只有注释\n\n").unwrap().is_empty());
+        assert!(load_table_text("python\tinplace\truff format\n").is_err());
+        assert!(load_table_text("rust\tinplace\trusfmt\trustfmt\nrust\tnone\t—\n").is_err());
+        assert!(load_table_text("rust\tbogus\t—\tx\n").is_err());
+    }
+
+    #[test]
+    fn post_steps_are_split_from_argv() {
+        let table = load_table_text(
+            "python\tinplace\truff format\truff\tformat\t{file}\tpost=ruff check --fix {file}\n",
+        )
+        .unwrap();
+        let spec = &table["python"];
+        assert_eq!(spec.argv, ["ruff", "format", "{file}"]);
+        assert_eq!(spec.post, ["ruff", "check", "--fix", "{file}"]);
+    }
+
+    #[test]
+    fn timeout_env_accepts_positive_milliseconds_only() {
+        assert_eq!(timeout_from_env(None), Duration::from_millis(120_000));
+        assert_eq!(timeout_from_env(Some("0")), Duration::from_millis(120_000));
+        assert_eq!(timeout_from_env(Some("-5")), Duration::from_millis(120_000));
+        assert_eq!(
+            timeout_from_env(Some("soon")),
+            Duration::from_millis(120_000)
+        );
+        assert_eq!(timeout_from_env(Some("1500")), Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn excerpt_prefers_stderr_and_falls_back_to_stdout() {
+        assert_eq!(excerpt("a\n\nb\nc\nd\ne\nf\n", b"ignored"), "a | b | c | d");
+        assert_eq!(
+            excerpt("   \n", b"x Styling failed\nline 2"),
+            "x Styling failed | line 2"
+        );
+        let long = "x".repeat(500);
+        assert_eq!(excerpt(&long, b"").chars().count(), 400);
+    }
+
+    #[test]
+    fn fence_counts_track_each_marker() {
+        let text =
+            "// @dhv:generated\n// @dhv:hsl-mirror\n// @dhv:hsl-mirror\n// @dhv:end-source-map\n";
+        assert_eq!(fence_counts(text), [1, 0, 2, 1]);
+        assert_eq!(fence_counts("no markers"), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn find_program_resolves_absolute_paths_and_reports_missing() {
+        let exe = std::env::current_exe().expect("测试二进制路径");
+        assert_eq!(find_program(&exe.to_string_lossy()), Some(exe));
+        assert!(find_program("dhv-no-such-formatter-zq").is_none());
+        assert!(find_program("Z:/no/such/dir/dhv-no-such-formatter-zq").is_none());
+    }
+
+    #[test]
+    fn plain_commands_keep_program_args_and_cwd() {
+        let cmd = build_command(
+            Path::new("gofmt"),
+            &["-w".to_string(), "a b.go".to_string()],
+            Path::new("out/dir"),
+            false,
+        );
+        assert_eq!(cmd.get_program().to_string_lossy(), "gofmt");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-w", "a b.go"]);
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("out/dir")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn batch_shims_are_routed_through_cmd_exe_with_verbatim_quoting() {
+        let tail = batch_raw_tail(
+            r"C:\tools\node_modules\.bin\prettier.cmd",
+            &[
+                "--write".to_string(),
+                "a b.js".to_string(),
+                "say \"hi\"".to_string(),
+            ],
+        );
+        assert_eq!(
+            tail,
+            "/d /s /c \"\"C:\\tools\\node_modules\\.bin\\prettier.cmd\" \"--write\" \"a b.js\" \"say \"\"hi\"\"\"\""
+        );
+        // 大小写不敏感：.CMD / .BAT 都按批处理垫片处理
+        let cmd = build_command(
+            Path::new(r"C:\tools\PRETTIER.CMD"),
+            &["--write".to_string()],
+            Path::new("."),
+            true,
+        );
+        let program = cmd.get_program().to_string_lossy().to_lowercase();
+        assert!(program.ends_with("cmd.exe"), "实际程序：{program}");
+        // 参数只以那一条原始命令行的形式存在，不会被再单独追加一遍
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [batch_raw_tail(
+                r"C:\tools\PRETTIER.CMD",
+                &["--write".into()]
+            )]
+        );
+        let plain = build_command(Path::new(r"C:\tools\gofmt.exe"), &[], Path::new("."), false);
+        assert_eq!(plain.get_program().to_string_lossy(), r"C:\tools\gofmt.exe");
+    }
 }
