@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+# Super-Linter（MIT）—— 一站式聚合 100+ linter / formatter
+# （ShellCheck · shfmt · zizmor · actionlint · Gitleaks · Trivy · Checkov · jscpd ·
+#  EditorConfig Checker · codespell …）。底本：校验包 github-suite/super-linter.yml。
+#
+# ⚠ 当前是「基线采集」模式（DISABLE_ERRORS: true）：只出报告、不拦截。
+# 这套规则集第一次跑在本仓库上，必然有一批与现有门禁口径无关的发现
+# （例如 Markdown / YAML 的 prettier 格式、pylint 的默认风格规则）。
+# 先拿到完整清单再逐项收敛；收敛完成后删掉 DISABLE_ERRORS 即为正式门禁 ——
+# 在那之前设成拦截只会让所有 PR 常红，反而没人看报告。
+#
+# 仓库自身的门禁（uv / bun / cargo 那一套）在 CI 的 quality job 里跑；
+# pre-commit 钩子在 linter 容器里跑不了（容器里没有这些工具链），这里关掉。
+
+name: Super-Linter
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Super-Linter (MIT stack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      statuses: write
+      # 把本次运行的发现汇总成一条 PR 评论（报告模式的出口）
+      pull-requests: write
+    steps:
+      # Super-Linter 靠完整历史算「相对默认分支改了哪些文件」
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_BRANCH: main
+          # push 到 main：全仓；PR：只查相对 main 改动过的文件
+          VALIDATE_ALL_CODEBASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          DISABLE_ERRORS: true
+          ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: true
+          VALIDATE_PRE_COMMIT: false

@@ -79,6 +79,9 @@ pub fn wrap_with_mirror(ref_: &SourceRef, body: &str, lang: &str, mirror: Option
     let style = comment_style(lang);
     let open = |text: &str| match style.block {
         Some((o, c)) => format!("{o} {text} {c}"),
+        // 行注释语言的空行不能再补空格：`# ` 带尾随空格，ruff W291 / 各语言的
+        // trailing-whitespace 检查都会报（镜像围栏里本来就常有无内容的空源行）
+        None if text.is_empty() => style.line.to_string(),
         None => format!("{} {text}", style.line),
     };
     let mut out = String::new();
@@ -99,6 +102,9 @@ pub fn wrap_with_mirror(ref_: &SourceRef, body: &str, lang: &str, mirror: Option
         }
     }
     out.push_str(&open(FENCE_END));
+    // 文件末尾补换行：此前以 `…@dhv:end-source-map` 结尾（无 \n），
+    // 每个产物都触发「No newline at end of file」（ruff W292 等）
+    out.push('\n');
     out
 }
 

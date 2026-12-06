@@ -1,4 +1,11 @@
 # HSL/DHV CI — 每次推送 main 或 PR 时运行全量测试矩阵
+#
+# 供应链口径（OpenSSF Scorecard / GitHub Actions 安全加固指南）：
+#   · 所有 action 钉到完整 commit SHA（注释里写明对应的版本号；更新靠 Dependabot）
+#   · 顶层最小权限 contents: read；需要写权限的 job 单独声明
+#   · checkout 一律 persist-credentials: false（本工作流没有任何 git 写操作）
+#   · 第三方安装不走 `curl | sh`：uv / cargo-deny / ruff 都走锁定版本
+# 这些约束由 zizmor 在 quality job 里机械校验（发现任何级别的问题即失败）。
 
 name: CI
 
@@ -35,14 +42,19 @@ jobs:
   rust-test:
     name: Rust test (cargo test --release)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -51,22 +63,28 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('toolchain/dhv/Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
 
+      # --locked：Cargo.lock 与 Cargo.toml 不一致时直接失败，CI 不替你改锁文件
       - name: Build & test
         working-directory: toolchain/dhv
-        run: cargo test --release
+        run: cargo test --release --locked
 
   # ── Job 2: 双编译器一致性 ───────────────────────────────
   conformance:
     name: Dual-compiler conformance
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -76,13 +94,13 @@ jobs:
           restore-keys: rust-${{ runner.os }}-
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Build dhv release binary
         working-directory: toolchain/dhv
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Run conformance suite
         working-directory: toolchain
@@ -92,11 +110,14 @@ jobs:
   dhv-ts-suite:
     name: dhv-ts full suite
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
@@ -112,11 +133,14 @@ jobs:
   test-quality:
     name: Test quality gate
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
@@ -131,11 +155,14 @@ jobs:
   ide:
     name: HSL IDE (validate + vsix)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
@@ -146,7 +173,7 @@ jobs:
         run: bun scripts/package-ide.ts
 
       - name: Upload vsix artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hsl-ide-vsix
           path: dist-ide/*.vsix
@@ -157,8 +184,11 @@ jobs:
   version-sync:
     name: Version sync check
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Extract dhv version
         id: dhv
@@ -171,13 +201,17 @@ jobs:
         run: |
           echo "version=$(grep -oP '(?<="version": ")\d+\.\d+\.\d+' package.json)" >> $GITHUB_OUTPUT
 
+      # 步骤输出先进 env 再进脚本：不把 ${{ }} 展开直接拼进 shell（防模板注入）
       - name: Verify versions match
+        env:
+          DHV_VER: ${{ steps.dhv.outputs.version }}
+          DHV_TS_VER: ${{ steps.dhv-ts.outputs.version }}
         run: |
-          if [ "${{ steps.dhv.outputs.version }}" != "${{ steps.dhv-ts.outputs.version }}" ]; then
-            echo "ERROR: dhv=${{ steps.dhv.outputs.version }} != dhv-ts=${{ steps.dhv-ts.outputs.version }}"
+          if [ "$DHV_VER" != "$DHV_TS_VER" ]; then
+            echo "ERROR: dhv=$DHV_VER != dhv-ts=$DHV_TS_VER"
             exit 1
           fi
-          echo "OK: both at ${{ steps.dhv.outputs.version }}"
+          echo "OK: both at $DHV_VER"
 
   # ── Job 5: dhv-ts 三平台矩阵（Windows / macOS / Linux）──
   # dhv-ts 是纯 Bun/TS 跨平台实现，测试套件自带 Windows 意识（run-all.ts 的
@@ -188,15 +222,18 @@ jobs:
   dhv-ts-matrix:
     name: dhv-ts suite (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
@@ -204,7 +241,7 @@ jobs:
       # setup-python 在 Windows 上会同时提供 python 与 python3 别名。
       # bash -n 依赖 Windows runner 自带的 Git for Windows bash.exe（在 PATH 中）。
       - name: Install Python (for python3 cross-validation)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
 
@@ -215,29 +252,32 @@ jobs:
         timeout-minutes: 20
 
   # ── Job 7: python 产物 ruff 门禁（v0.2.64）────────────────
-  # 「所有产物 ruff 检测均可通过」的执行级门禁：四语料 emit → ruff 0.16
-  # 默认全规则集（E4/E7/E9/F/I001/PLR0124…）。生成器任何卫生回归
-  # （F401 按需导入 / E701 单行 if / UP034 多余括号 / 复合赋值翻倍）
-  # 在此 job 当场可见 —— 与 run-all.ts 内嵌断言（ruff 缺席跳过）互补：
-  # 本 job 保证 ruff 真的在跑。
+  # 「所有产物 ruff 检测均可通过」的执行级门禁：四语料 emit → ruff 默认全规则集
+  # （E4/E7/E9/F/I001/PLR0124…）。生成器任何卫生回归（F401 按需导入 / E701 单行
+  # if / UP034 多余括号 / 复合赋值翻倍）在此 job 当场可见 —— 与 run-all.ts 内嵌断言
+  # （ruff 缺席跳过）互补：本 job 保证 ruff 真的在跑。
+  # ruff 版本 = uv.lock 锁定版本（scripts/python-linter-setup.sh）：不再装最新版，
+  # 避免新版规则让门禁在仓库零改动时变红。
   ruff-gate:
     name: Python artifact ruff gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      # ruff 定位约定：scripts/ruff-gate.ts 找 PATH → ~/.local/bin
-      - name: Install ruff (uv tool)
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          uv tool install ruff
-          ruff --version
+      # ruff 定位约定：scripts/ruff-gate.ts 找 PATH → ~/.local/bin（uv tool 的默认落点）
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      - name: Install ruff（uv.lock 锁定版本）
+        run: bash scripts/python-linter-setup.sh
 
       - name: Run ruff gate (4 corpora → emit → ruff check)
         run: bun scripts/ruff-gate.ts --ts-only
@@ -257,14 +297,19 @@ jobs:
   rust-ruff-gate:
     name: dhv (Rust) python ruff gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -274,20 +319,19 @@ jobs:
           restore-keys: rust-${{ runner.os }}-
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Install ruff (uv tool)
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          uv tool install ruff
-          ruff --version
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      - name: Install ruff（uv.lock 锁定版本）
+        run: bash scripts/python-linter-setup.sh
 
       - name: Build dhv release
         working-directory: toolchain/dhv
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Run Rust ruff gate (4 corpora → emit → ruff check)
         run: bun scripts/ruff-gate.ts --rust-only --require-rust
@@ -296,25 +340,29 @@ jobs:
   # 「提交前跑的门禁」与「CI 跑的门禁」是同一份清单（单一入口），避免两处列表漂移：
   # uv lock --check / reuse lint / ruff(ALL) / ruff format / mypy --strict /
   # pytest(100% 分支覆盖) / prettier / ESLint / test-quality / markdownlint /
-  # yamllint / cargo fmt / cargo clippy -D warnings。
+  # yamllint / actionlint / zizmor / cargo fmt / cargo clippy -D warnings。
   quality:
     name: Repo quality gate (fast)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -324,7 +372,7 @@ jobs:
           restore-keys: rust-${{ runner.os }}-
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
@@ -335,6 +383,64 @@ jobs:
       - name: Sync uv environment (frozen)
         run: uv sync --frozen
 
+      # GH_TOKEN：让 zizmor 走联网审计（多出依赖 GitHub 元数据的规则）；只读令牌
       - name: Run fast quality gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/quality-gate.sh fast
         timeout-minutes: 20
+
+  # ── Job 10: 供应链审计（依赖漏洞 + 许可证 + 密钥）─────────────────────
+  # 全部走锁文件（Cargo.lock / uv.lock / bun.lock）：审计「锁定的那一版」，
+  # 不解析、不升级。本地同一入口：bash scripts/supply-chain.sh。
+  #   cargo deny  RustSec 通告 + 不再维护 / 不健全的 crate + 许可证允许清单 + 来源
+  #   pip-audit   uv.lock 全量依赖树（含传递依赖）
+  #   bun audit   toolchain 的 npm 依赖图（GitHub Advisory DB）
+  #   gitleaks    全部提交历史的密钥泄漏（官方镜像，按 digest 钉死）
+  #   osv-scanner / trivy  跨生态复核 —— 这两个的漏洞库只能在线拉取，
+  #                没法并入本地脚本，作为 CI 侧的独立步骤
+  supply-chain:
+    name: Supply-chain audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # gitleaks 扫的是全部提交历史 → 完整检出
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+
+      # 与本地验证过的同一版本；安装器校验发布件的 SHA256
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-deny@0.22.3
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: cargo-deny · pip-audit · bun audit · gitleaks
+        run: bash scripts/supply-chain.sh
+
+      - name: osv-scanner（OSV 漏洞库跨生态复核）
+        uses: google/osv-scanner-action/osv-scanner-action@6bc832ee85d316ab9aeccf71929026841bd0e1ee # v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            ./
+
+      - name: trivy（Trivy 漏洞库跨生态复核）
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          ignore-unfixed: true
+          exit-code: 1

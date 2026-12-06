@@ -8,9 +8,12 @@
 #
 # 全部检查都是「现成的官方工具」，本脚本只按顺序调用、不做等价实现：
 #   uv lock --check · reuse lint · ruff check/format · mypy --strict · pytest(100% 分支覆盖)
-#   prettier/ESLint（TS）· markdownlint-cli2 · yamllint · actionlint（若安装）
-#   cargo fmt --check · cargo clippy -D warnings · test-quality --strict
-# full 额外：cargo test · conformance（双引擎对拍）· run-all（256 例）· 38 语言生成物矩阵（--strict）
+#   prettier/ESLint（TS）· test-quality · markdownlint-cli2 · yamllint · actionlint ·
+#   zizmor（工作流安全审计）· cargo fmt --check · cargo clippy -D warnings
+# full 额外：供应链审计（cargo-deny · pip-audit · bun audit · gitleaks）· cargo test ·
+#   conformance（双引擎对拍）· run-all（256 例）· 38 语言生成物矩阵（--strict）
+#
+# 本脚本也是 CI 的 quality / supply-chain job 的入口：本地与 CI 是同一份清单。
 #
 # 环境变量（全部可选）：
 #   HSL_HQ_TOOLS_ROOT  工具链根（矩阵 / 校验包用到的 jar / 可执行目录）
@@ -24,10 +27,15 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
 step() { printf '\n=== %s\n' "$*"; }
-have() { command -v "$1" >/dev/null 2>&1; }
 
 UV="uv run --frozen"
-export PATH="$ROOT/.venv/Scripts:$ROOT/toolchain/node_modules/.bin:$PATH"
+# Linux 的 venv 落点是 .venv/bin，Windows 是 .venv/Scripts —— 两个都挂上
+export PATH="$ROOT/.venv/bin:$ROOT/.venv/Scripts:$ROOT/toolchain/node_modules/.bin:$PATH"
+
+# cargo 联网口径：本地默认 --offline（不碰网络，缺包立刻暴露）；CI runner 的 registry
+# 是空的（缓存未命中时），必须联网拉取。CI 变量是 GitHub Actions 自动设置的。
+CARGO_NET=()
+if [ "${CI:-}" != "true" ]; then CARGO_NET+=(--offline); fi
 
 # ---- 1. 依赖锁与许可证 ------------------------------------------------------
 step "uv lock --check"
@@ -71,24 +79,33 @@ step "markdownlint-cli2"
 step "yamllint（GitHub Actions 工作流）"
 $UV yamllint .github
 
-if have actionlint; then
-  step "actionlint"
-  actionlint -no-color
-else
-  step "actionlint（跳过：未安装；CI 的 lint job 会跑）"
-fi
+# actionlint / zizmor 都是 uv 锁定的 dev 依赖：本地与 CI 版本一致，不存在「没装就跳过」
+step "actionlint（工作流语法 + 表达式 + shell）"
+$UV actionlint -no-color
+
+step "zizmor（工作流安全审计：模板注入 / 权限 / action 钉版 / 缓存投毒 …）"
+# 任何级别的发现都非零退出。有令牌时联网审计（多出依赖 GitHub 元数据的规则）；
+# 本地没有令牌就走 --offline：行为确定，不受匿名限流影响
+ZIZMOR_NET=()
+[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] && ZIZMOR_NET=(--offline)
+$UV zizmor --no-progress "${ZIZMOR_NET[@]}" .github
 
 # ---- 5. Rust（dhv 编译器）---------------------------------------------------
 step "cargo fmt --check"
 ( cd toolchain/dhv && cargo fmt --check )
 
 step "cargo clippy -D warnings"
-( cd toolchain/dhv && cargo clippy --all-targets --offline -- -D warnings )
+( cd toolchain/dhv && cargo clippy --all-targets "${CARGO_NET[@]}" -- -D warnings )
 
-# ---- 6. full 模式：全部测试套件 + 生成物矩阵 --------------------------------
+# ---- 6. full 模式：供应链审计 + 全部测试套件 + 生成物矩阵 --------------------
 if [ "$MODE" = "full" ]; then
+  step "供应链审计（cargo-deny · pip-audit · bun audit · gitleaks）"
+  # 退出码 2 = 有工具缺席（本地没装全，逐项打印过「跳过」），不算门禁失败；
+  # 退出码 1 = 真有审计失败 → 门禁失败。CI 的 supply-chain job 直接跑脚本本体（缺席即失败）
+  HSL_SC_OPTIONAL=1 bash scripts/supply-chain.sh || [ "$?" -eq 2 ]
+
   step "cargo test（Rust 引擎）"
-  ( cd toolchain/dhv && cargo test --offline )
+  ( cd toolchain/dhv && cargo test "${CARGO_NET[@]}" )
 
   step "conformance（双引擎对拍：诊断码 / 值级 / 行为级）"
   bash toolchain/tests/run_conformance.sh

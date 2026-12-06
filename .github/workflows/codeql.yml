@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+# CodeQL —— GitHub 官方 SAST（语义级代码查询：注入 / 污点传播 / 危险 API …）
+# 覆盖仓库自身的四类代码：GitHub Actions 工作流（actions）、TypeScript/JS、Python、Rust。
+# 查询集取 security-extended + security-and-quality（比默认的 security-queries 更严）。
+# 发现进入 Security → Code scanning（PR 上行内标注），不影响构建产物。
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # 每周一跑一次：查询规则更新后即使代码没变也能发现新问题
+  schedule:
+    - cron: '35 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # 上传 SARIF 到 Code scanning
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+          # Rust 需要真实构建给 CodeQL 追踪：manual = 自己写构建命令（可复现、可 --locked）
+          - language: rust
+            build-mode: manual
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended,security-and-quality
+
+      - if: matrix.language == 'rust'
+        name: Build dhv (Rust)
+        working-directory: toolchain/dhv
+        run: cargo build --release --locked
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

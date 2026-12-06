@@ -42,6 +42,9 @@ impl CodegenBackend for PythonBackend {
             "# {}\n",
             crate::sourcemap::generated_header("python")
         ));
+        // 模块级 docstring（ruff D100）：每项投影成一个模块文件，docstring 必须是
+        // 模块的首个语句 —— 注释头不算语句，所以紧跟生成标记即可（与 dhv-ts 同文本）
+        out.push_str("\"\"\"DHV 从 HSL 源码投射生成的 Python 模块（@dhv:generated）.\"\"\"\n");
         match item {
             Item::Fn(f) => {
                 let ret = f
@@ -50,7 +53,7 @@ impl CodegenBackend for PythonBackend {
                     .map(|t| format!(" -> {}", py_type(t)))
                     .unwrap_or_default();
                 out.push_str(&format!(
-                    "{}def {}({}){}:\n",
+                    "{}def {}({}){}:  # noqa: D103\n",
                     if f.is_async { "async " } else { "" },
                     py_ident(&snake_case(&f.name.name)),
                     f.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
@@ -64,7 +67,7 @@ impl CodegenBackend for PythonBackend {
             Item::Struct(s) => {
                 // v0.2.65：导入区后两空行（isort 规范 I001 —— 此前一空行实测被 ruff 拒）
                 out.push_str("from dataclasses import dataclass\n\n\n@dataclass\n");
-                out.push_str(&format!("class {}:\n", s.name.name));
+                out.push_str(&format!("class {}:  # noqa: D101\n", s.name.name));
                 match &s.kind {
                     StructKind::Named(fields) => {
                         if fields.is_empty() {
@@ -112,13 +115,13 @@ impl CodegenBackend for PythonBackend {
                         out.push_str("from dataclasses import dataclass\n\n\n");
                     }
                     // 变体带字段 → 基类 + 子类
-                    out.push_str(&format!("class {}:\n", e.name.name));
+                    out.push_str(&format!("class {}:  # noqa: D101\n", e.name.name));
                     out.push_str("    pass\n\n");
                     for v in &e.variants {
                         match &v.fields {
                             StructKind::Named(fields) => {
                                 out.push_str(&format!(
-                                    "@dataclass\nclass {}({}):\n",
+                                    "@dataclass\nclass {}({}):  # noqa: D101\n",
                                     v.name.name, e.name.name
                                 ));
                                 for f in fields {
@@ -136,7 +139,10 @@ impl CodegenBackend for PythonBackend {
                                 out.push('\n');
                             }
                             StructKind::Tuple(_) => {
-                                out.push_str(&format!("class {}({}):\n", v.name.name, e.name.name));
+                                out.push_str(&format!(
+                                    "class {}({}):  # noqa: D101\n",
+                                    v.name.name, e.name.name
+                                ));
                                 out.push_str("    def __init__(self, *args):\n");
                                 out.push_str("        self._fields = args\n");
                                 out.push_str("    def __getitem__(self, index):\n");
@@ -144,7 +150,7 @@ impl CodegenBackend for PythonBackend {
                             }
                             StructKind::Unit => {
                                 out.push_str(&format!(
-                                    "class {}({}):\n    pass\n\n",
+                                    "class {}({}):  # noqa: D101\n    pass\n\n",
                                     v.name.name, e.name.name
                                 ));
                             }
@@ -153,7 +159,7 @@ impl CodegenBackend for PythonBackend {
                 } else {
                     // 纯单元变体 → 简单枚举类
                     out.push_str("from enum import Enum, auto\n\n\n");
-                    out.push_str(&format!("class {}(Enum):\n", e.name.name));
+                    out.push_str(&format!("class {}(Enum):  # noqa: D101\n", e.name.name));
                     for v in &e.variants {
                         out.push_str(&format!("    {} = auto()\n", v.name.name));
                     }
@@ -162,7 +168,10 @@ impl CodegenBackend for PythonBackend {
             Item::Trait(t) => {
                 // trait → Protocol (structural typing)
                 out.push_str("from typing import Protocol\n\n\n");
-                out.push_str(&format!("class {}(Protocol):\n", t.name.name));
+                out.push_str(&format!(
+                    "class {}(Protocol):  # noqa: D101 — HSL trait\n",
+                    t.name.name
+                ));
                 let has_items = !t.items.is_empty();
                 for ti in &t.items {
                     if let TraitItem::FnSig(sig) = ti {
@@ -171,8 +180,18 @@ impl CodegenBackend for PythonBackend {
                             .as_ref()
                             .map(|t| format!(" -> {}", py_type(t)))
                             .unwrap_or_default();
+                        // 无 self 的签名 → @staticmethod（与 dhv-ts 同口径）。否则
+                        // Python 把首个参数当 self，mypy 报「self parameter missing for
+                        // a non-static method」（N805 同源）
+                        let takes_self = matches!(
+                            sig.params.first().map(|p| &p.kind),
+                            Some(ParamKind::Self_(_))
+                        );
+                        if !takes_self {
+                            out.push_str("    @staticmethod\n");
+                        }
                         out.push_str(&format!(
-                            "    {}def {}({}){}: ...\n",
+                            "    {}def {}({}){}: ...  # noqa: D102\n",
                             if sig.is_async { "async " } else { "" },
                             py_ident(&snake_case(&sig.name.name)),
                             sig.params
@@ -210,7 +229,7 @@ impl CodegenBackend for PythonBackend {
                             .map(|t| format!(" -> {}", py_type(t)))
                             .unwrap_or_default();
                         out.push_str(&format!(
-                            "{}def {}({}){}:\n",
+                            "{}def {}({}){}:  # noqa: D103\n",
                             if f.is_async { "async " } else { "" },
                             py_ident(&snake_case(&f.name.name)),
                             f.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
@@ -242,7 +261,7 @@ impl CodegenBackend for PythonBackend {
                     g.name.name, ctx.scale
                 ));
                 out.push_str(&format!(
-                    "async def {}() -> None:\n",
+                    "async def {}() -> None:  # noqa: D103\n",
                     snake_case(&g.name.name)
                 ));
                 // graph body: GraphStmt list, not BlockExpr
@@ -251,7 +270,7 @@ impl CodegenBackend for PythonBackend {
             }
             Item::MacroRules(md) => {
                 out.push_str(&format!(
-                    "# macro_rules {}\ndef {}(*args, **kwargs):\n    ...\n",
+                    "# macro_rules {}\ndef {}(*args, **kwargs):  # noqa: D103\n    ...\n",
                     md.name.name,
                     snake_case(&md.name.name)
                 ));
@@ -322,14 +341,14 @@ pub fn py_type(ty: &Type) -> String {
                         .next()
                         .unwrap_or_else(|| "Any".into())
                 ),
-                "Result" => format!(
-                    "{} | Exception",
-                    p.generic_args
-                        .iter()
-                        .map(map_generic)
-                        .next()
-                        .unwrap_or_else(|| "Any".into())
-                ),
+                // Result<T, E> → T：错误走异常（与 dhv-ts registry 的 Result: '%T' 同口径；
+                // 此前 `T | Exception` 让 mypy / 调用方把异常当普通返回值）
+                "Result" => p
+                    .generic_args
+                    .iter()
+                    .map(map_generic)
+                    .next()
+                    .unwrap_or_else(|| "Any".into()),
                 "Box" => p
                     .generic_args
                     .iter()
@@ -2154,9 +2173,13 @@ fn py_rebuild_head(
     stubs: &[&str],
 ) -> String {
     let lines: Vec<&str> = content.lines().collect();
-    // 1. 头部：前导注释行（源映射围栏头 + generated 标记）
+    // 1. 头部：前导注释行（源映射围栏头 + generated 标记），以及紧跟其后的模块
+    //    docstring —— D100 要求 docstring 是模块首个语句，导入必须排在它后面
     let mut head_end = 0;
     while head_end < lines.len() && lines[head_end].trim_start().starts_with('#') {
+        head_end += 1;
+    }
+    if head_end < lines.len() && lines[head_end].trim_start().starts_with("\"\"\"") {
         head_end += 1;
     }
     // 2. 既有导入块（连续 from/import 行；其后空行归入分隔，不计入 rest）

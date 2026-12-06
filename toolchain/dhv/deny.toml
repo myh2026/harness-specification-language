@@ -1,23 +1,33 @@
-# cargo deny 配置（许可证 / 依赖策略；CI 与本地同一份）
-# 允许的许可证 = Rust 生态主流宽松许可 + 本项目（MIT）兼容项。
-# 需要收紧时改这里（例如禁止 MPL-2.0），不要用命令行参数另开一套口径。
+# cargo deny 配置（安全通告 / 许可证 / 依赖策略；CI 与本地同一份）
+# 口径：全部取最严 —— 通告只要有就拦（不管有没有修复版）、不再维护 / 不健全的 crate
+# 连传递依赖也算、许可证允许清单只保留依赖树里真实出现的、来源只认 crates.io。
+# 需要调整时改这里，不要用命令行参数另开一套口径。
+#
+# 许可证允许清单 = 依赖树（Cargo.lock）里实际出现的全部许可证。新增依赖带来别的
+# 许可证时会直接拦下，由人判断后再加；清单里出现依赖树用不到的许可证同样是错误
+# （unused-allowed-license = "deny"），不允许「顺手多放几条」。
+
+[advisories]
+# 漏洞类通告（vulnerability）在 cargo-deny 里不可配置：命中即拒绝
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# ignore 列表里已经不再命中的条目同样是错误：不允许「忽略一次就永远忽略」
+unused-ignored-advisory = "deny"
+
 [licenses]
 allow = [
     "MIT",
     "Apache-2.0",
-    "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "ISC",
     "Unicode-3.0",
-    "Zlib",
-    "MPL-2.0",
-    "CC0-1.0",
     "Unlicense",
 ]
 confidence-threshold = 0.93
+unused-allowed-license = "deny"
 
 [bans]
+# syn 2（pest_derive）与 syn 3（clap_derive）并存是上游的版本分裂，本仓库无法收敛；
+# 留在 warn 级让它持续可见（版本不兼容，cargo-deny 也不允许用 skip 抹掉）。
 multiple-versions = "warn"
 wildcards = "deny"
 

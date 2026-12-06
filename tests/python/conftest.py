@@ -88,6 +88,18 @@ class Fake:
         return [Path(a[0]).name for a, _, _ in self.calls]
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_hq_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """清掉会改变参数解析器默认值的环境变量，保证用例与调用 shell 无关.
+
+    ``--tools-root`` 的默认值取自 ``$HSL_HQ_TOOLS_ROOT``：``quality-gate.sh full`` 要求
+    调用者设置它（给生成物矩阵用），同一 shell 里再跑 pytest 时所有 ``parse_args([])``
+    都会带上 tools_root —— 「没有 tools_root」的分支不再被覆盖，100% 分支覆盖随机失败。
+    """
+    monkeypatch.delenv("HSL_HQ_TOOLS_ROOT", raising=False)
+    monkeypatch.delenv("HSL_HQ_TOOLS", raising=False)
+
+
 @pytest.fixture
 def fake() -> Fake:
     """假执行器夹具."""
