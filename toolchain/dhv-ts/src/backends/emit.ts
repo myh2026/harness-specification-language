@@ -992,10 +992,11 @@ function importHeaderForTypeDeps(
       break;
     }
     case 'crystal': {
-      // crystal：require 整文件，顶层类型互相可见（require 是 idempotent 的）
+      // crystal：require 整文件，顶层类型互相可见。本地文件必须带 "./" 前缀
+      // （裸 "action" 走 lib 搜索路径，编译期找不到 —— crystal 语义）
       for (const [src] of srcEntries) {
         out.push(
-          `require "${path.posix.relative(path.posix.dirname(relPath), src).replace(/\.cr$/, '')}"`,
+          `require "./${path.posix.relative(path.posix.dirname(relPath), src).replace(/\.cr$/, '')}"`,
         );
       }
       break;

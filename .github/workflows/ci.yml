@@ -5,8 +5,9 @@ name: CI
 on:
   push:
     branches: [main]
+    # 不再忽略 '**.md'：quality job 里的 markdownlint / prettier 需要覆盖文档改动
+    # （此前纯文档推送会整体跳过 CI，markdownlint 实际从未在 CI 上跑过）
     paths-ignore:
-      - '**.md'
       - 'LICENSE'
       - '.gitignore'
   pull_request:
@@ -20,6 +21,10 @@ on:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+# 最小权限：本工作流只读仓库（发布 / 打包在 release.yml，权限在那里单独声明）
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -286,3 +291,50 @@ jobs:
 
       - name: Run Rust ruff gate (4 corpora → emit → ruff check)
         run: bun scripts/ruff-gate.ts --rust-only --require-rust
+
+  # ── Job 9: 仓库源码质量门禁（与本地 scripts/quality-gate.sh fast 完全同源）──
+  # 「提交前跑的门禁」与「CI 跑的门禁」是同一份清单（单一入口），避免两处列表漂移：
+  # uv lock --check / reuse lint / ruff(ALL) / ruff format / mypy --strict /
+  # pytest(100% 分支覆盖) / prettier / ESLint / test-quality / markdownlint /
+  # yamllint / cargo fmt / cargo clippy -D warnings。
+  quality:
+    name: Repo quality gate (fast)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            toolchain/dhv/target
+          key: rust-${{ runner.os }}-${{ hashFiles('toolchain/dhv/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install toolchain node deps (prettier / ESLint / markdownlint)
+        working-directory: toolchain
+        run: bun install --frozen-lockfile
+
+      - name: Sync uv environment (frozen)
+        run: uv sync --frozen
+
+      - name: Run fast quality gate
+        run: bash scripts/quality-gate.sh fast
+        timeout-minutes: 20

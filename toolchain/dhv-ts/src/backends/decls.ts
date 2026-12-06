@@ -471,7 +471,7 @@ export function emitFile(
     goSkipHelpers = ctx.goHelpersState.done;
     ctx.goHelpersState.done = true;
   }
-  out.push(...fileHeader(p, items, goSkipHelpers));
+  out.push(...fileHeader(p, items, goSkipHelpers, fileStem));
   if (extraHeader) {
     // v0.2.51：接线 import 置于「运行期助手」def 之前 —— 此前附加在助手之后，
     // 在「exec 裸函数体」消费形态（tests/hsl 语义级验证）下 `from color import Red`
@@ -990,7 +990,12 @@ function trimGoImports(lines: string[]): string {
   );
 }
 
-function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string[] {
+function fileHeader(
+  p: P,
+  items: ProjectedItem[],
+  goSkipHelpers = false,
+  fileStem?: string,
+): string[] {
   const { lang, ctx } = p;
   const c = (text: string): string => cline(lang, text);
   const head: string[] = [];
@@ -1117,7 +1122,9 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
       head.push('import scala.collection.immutable.*', 'import scala.util.*');
       break;
     case 'erlang': {
-      const mod = erlModuleName(items);
+      // Erlang 要求模块名与文件名一致（describe.erl 必须是 -module(describe)），
+      // 否则 code loading / 编译产物对不上；此前按源 .hsl 模块名生成，多个文件撞名
+      const mod = erlModuleName(items, fileStem);
       const fns = items.filter((i) => i.kind === 'fn');
       head.push(`-module(${mod}).`);
       if (fns.length > 0)
@@ -1130,11 +1137,16 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
   return head;
 }
 
-function erlModuleName(items: ProjectedItem[]): string {
-  const first = items[0];
-  if (!first) return 'hsl';
-  const base = (first.module.split(/[\\/]/).pop() ?? 'hsl').replace(/\.hsl$/, '');
-  return 'hsl_' + base.toLowerCase();
+function erlModuleName(items: ProjectedItem[], fileStem?: string): string {
+  // 优先用投射文件名（Erlang 的模块名 = 文件名，code loading 依赖它）
+  const stem =
+    fileStem ??
+    items[0]?.module
+      .split(/[\\/]/)
+      .pop()
+      ?.replace(/\.hsl$/, '');
+  if (!stem) return 'hsl';
+  return stem.replace(/[^A-Za-z0-9_]/g, '_').toLowerCase();
 }
 
 /** Java 宿主类名：Dhv<文件 stem PascalCase>（每文件唯一 + 前缀防与顶层类型名碰撞） */
