@@ -33,6 +33,9 @@ impl CodegenBackend for CppBackend {
         out.push_str("#include <stdexcept>\n");
         out.push_str("#include <algorithm>\n");
         out.push_str("#include <functional>\n");
+        // println! / print! / eprintln! → std::cout / std::cerr；format! → std::format
+        out.push_str("#include <iostream>\n");
+        out.push_str("#include <format>\n");
         out.push_str("using namespace std;\n\n");
         match item {
             Item::Struct(s) => out.push_str(&cpp_struct(s)),
@@ -901,14 +904,38 @@ fn emit_expr_cpp(expr: &Expr) -> String {
         }
         ExprKind::Cast { expr, .. } => emit_expr_cpp(expr),
         ExprKind::Macro { path, args, .. } => {
-            let a: Vec<String> = args.tokens.iter().map(|t| format!("{:?}", t)).collect();
+            // 此前每个 token 直接 `format!("{:?}", t)` —— `Token(Punct(","), Span { … })`
+            // 这种调试转储被原样写进 C++ 产物（「能编译但语义是垃圾」）。改为把 token 树
+            // 翻译成 C++ 实参文本，再按宏语义装配（println → std::cout 链 / format → std::format）。
             let macro_name = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
-            match macro_name {
-                "println" => format!("std::cout << {} << std::endl", a.join(" << ")),
-                "format" => format!("/* format! */ \"{}\"", a.join(", ")),
-                "eprintln" => format!("std::cerr << {} << std::endl", a.join(" << ")),
-                "dbg" => format!("/* dbg! */ ({})", a.join(", ")),
-                other => format!("/* macro {} */ {}({})", other, other, a.join(", ")),
+            let groups = cpp_split_top_commas(&args.tokens);
+            let mut rendered: Vec<String> = groups.iter().map(|g| cpp_tokens(g)).collect();
+            let fmt = groups
+                .first()
+                .and_then(|g| g.first())
+                .and_then(|tt| match tt {
+                    TokenTree::Token(Token::Literal(lit), _) => match &lit.kind {
+                        LiteralKind::Str { value, .. } => Some(value.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+            if fmt.is_some() {
+                rendered.remove(0);
+            }
+            match (macro_name, fmt) {
+                ("println" | "print" | "eprintln", Some(f)) => {
+                    cpp_fmt_chain(&f, &rendered, macro_name == "eprintln")
+                }
+                ("format", Some(f)) => {
+                    if rendered.is_empty() {
+                        format!("std::string({})", cpp_str_lit(&f))
+                    } else {
+                        format!("std::format({}, {})", cpp_str_lit(&f), rendered.join(", "))
+                    }
+                }
+                ("dbg", _) => format!("({})", rendered.join(", ")),
+                (name, _) => format!("/* macro {name} */ {}", rendered.join(", ")),
             }
         }
         // Fallback for unhandled expressions
@@ -919,6 +946,118 @@ fn emit_expr_cpp(expr: &Expr) -> String {
 // ────────────────────────────────────────────────────────────────
 // Helpers
 // ────────────────────────────────────────────────────────────────
+
+/// C++ 字符串字面量（转义引号 / 反斜杠 / 换行）
+fn cpp_str_lit(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// token 树按顶层逗号切成实参组（Delimited 内部的逗号不切）
+fn cpp_split_top_commas(tokens: &[TokenTree]) -> Vec<Vec<TokenTree>> {
+    let mut groups: Vec<Vec<TokenTree>> = vec![Vec::new()];
+    for tt in tokens {
+        if let TokenTree::Token(Token::Punct(p), _) = tt {
+            if p == "," {
+                groups.push(Vec::new());
+                continue;
+            }
+        }
+        groups.last_mut().expect("groups 恒非空").push(tt.clone());
+    }
+    if groups.len() == 1 && groups[0].is_empty() {
+        Vec::new()
+    } else {
+        groups
+    }
+}
+
+/// token 树 → C++ 源码文本（标识符 / 字面量 / 标点 / 嵌套分组）
+fn cpp_tokens(tokens: &[TokenTree]) -> String {
+    let mut out = String::new();
+    let mut prev = String::new();
+    for tt in tokens {
+        let (text, is_punct) = match tt {
+            TokenTree::Token(tok, _) => match tok {
+                Token::Ident(s) | Token::RawIdent(s) | Token::Label(s) => (s.clone(), false),
+                Token::Literal(lit) => (lit.raw.clone(), false),
+                Token::Punct(p) => (p.clone(), true),
+            },
+            TokenTree::Delimited { delim, tokens, .. } => {
+                let (o, c) = match delim {
+                    Delimiter::Paren => ("(", ")"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::Brace => ("{", "}"),
+                };
+                (format!("{o}{}{c}", cpp_tokens(tokens)), true)
+            }
+        };
+        let no_space_before = is_punct
+            && matches!(
+                text.as_str(),
+                "," | ")" | "]" | "}" | "." | ";" | "?" | "!" | ":" | "::"
+            );
+        let no_space_after_prev = matches!(prev.as_str(), "(" | "[" | "." | "::" | "!" | "#" | "");
+        // `::` 由两个 `:` token 组成：第二个紧贴前一个冒号
+        let glue_colon = text == ":" && prev == ":";
+        if !out.is_empty() && !no_space_before && !no_space_after_prev && !glue_colon {
+            out.push(' ');
+        }
+        out.push_str(&text);
+        prev = text;
+    }
+    out
+}
+
+/// 格式串 + 实参 → `std::cout << … << std::endl`（`{}` / `{:?}` 都按位置插值）
+fn cpp_fmt_chain(fmt: &str, args: &[String], to_stderr: bool) -> String {
+    let stream = if to_stderr { "std::cerr" } else { "std::cout" };
+    let mut chain = vec![stream.to_string()];
+    let mut idx = 0usize;
+    let mut rest = fmt;
+    loop {
+        match rest.find('{') {
+            None => {
+                if !rest.is_empty() {
+                    chain.push(cpp_str_lit(rest));
+                }
+                break;
+            }
+            Some(open) => {
+                let (head, tail) = rest.split_at(open);
+                if !head.is_empty() {
+                    chain.push(cpp_str_lit(head));
+                }
+                match tail.find('}') {
+                    Some(close) => {
+                        if let Some(a) = args.get(idx) {
+                            chain.push(format!("({a})"));
+                        }
+                        idx += 1;
+                        rest = &tail[close + 1..];
+                    }
+                    None => {
+                        // 未闭合的花括号按字面量处理（非法格式串不吞掉后续文本）
+                        chain.push(cpp_str_lit(tail));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    format!("{} << std::endl", chain.join(" << "))
+}
 
 fn cpp_literal(lit: &Literal) -> String {
     match &lit.kind {

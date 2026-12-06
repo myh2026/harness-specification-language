@@ -31,4 +31,7 @@ extend-ignore = [
     # HSL 的 if / else-if / else 链逐字映射为 if/elif/else：镜像围栏要能原样回写
     # （pylint 侧同理由关闭 no-else-return）
     "RET505",
+    # T201  print 是生成物 CLI 入口的输出通道（HSL 的 println! 直译）——
+    # 与仓库自身 scripts/hq/cli.py 的豁免同理由
+    "T201",
 ]

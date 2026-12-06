@@ -1235,7 +1235,8 @@ export class Body {
           // ruff UP034；元组由 pyStripOuter 保护）
           const args = e.args.map((a) => {
             const t = this.expr(a);
-            return L === 'python' ? pyStripOuter(t) : t;
+            // python：UP034 多余括号；rust：clippy double_parens（Some((n - 1))）
+            return L === 'python' ? pyStripOuter(t) : L === 'rust' ? stripOuterParens(t) : t;
           });
           return this.pathCall(e.callee.segs, args);
         }
@@ -1245,7 +1246,7 @@ export class Body {
         const recv = this.expr(e.recv);
         const args = e.args.map((a) => {
           const t = this.expr(a);
-          return L === 'python' ? pyStripOuter(t) : t;
+          return L === 'python' ? pyStripOuter(t) : L === 'rust' ? stripOuterParens(t) : t;
         });
         // v1.4.9：透传原始实参 AST（go sort_by 闭包体内联替换需要）+ turbofish 泛型实参（parse::<T>）
         return this.method(recv, e.recv, e.name, args, e.args, e.generics);
@@ -1690,7 +1691,9 @@ export class Body {
         if (kind === 'vec') return `(${recv}[${k}] ?? null)`;
         return `((${recv}) instanceof Map ? (${recv}.get(${k}) ?? null) : (${recv}[${k}] ?? null))`;
       }
-      if (L === 'rust') return `${recv}.get(${k})`;
+      // Rust：Vec/HashMap::get 返回 Option<&T>，而 HSL 的 Option<T> 是值语义 ——
+      // 不 .cloned() 时模式绑定拿到 &T（`return v` 报 expected i32 found &i32）
+      if (L === 'rust') return `${recv}.get(${k}).cloned()`;
       // v1.4.7：cpp/go 类型感知 Option 语义（关闭 v1.4.3 遗留的「下标近似」历史行为）——
       // vec → _dhvVecGet（越界 nullopt/nil）；map → _dhvMapGet（缺键 nullopt/nil）。
       // unknown → 下标近似（静态类型无运行时分发通道，语义由 @dhv:source-map 围栏纪律保障）
@@ -2519,6 +2522,14 @@ export class Body {
     asValue: boolean | string = false,
   ): void {
     const L = this.lang.id;
+    // 语句位置的「两分支各自给同一变量赋值」折叠为三元（ruff SIM108 / clippy 同款提醒）：
+    // HSL `if n > 1 { fuel = n - 1; } else { fuel = None; }` 直译成 if/else 两块
+    // 会被 ruff SIM108 判为「该用三元」。仅在语句位置、且两侧都是单条同目标简单赋值时折叠。
+    const tern = asValue === false ? this.ternaryAssign(e) : null;
+    if (tern) {
+      out.push(this.assignLine(indent, tern.target, tern.value));
+      return;
+    }
     out.push(this.ifLine(indent, this.expr(e.cond)));
     this.blockIntoValue(e.then, indent + '    ', out, asValue);
     if (e.els) {
@@ -2540,6 +2551,62 @@ export class Body {
       this.blockIntoValue(e.els, indent + '    ', out, asValue);
     }
     out.push(this.closeLine(indent));
+  }
+
+  /**
+   * `if c { x = a } else { x = b }` → `x = a if c else b`（仅语句位置）。
+   *
+   * 要求：两分支都恰有一条语句、都是 `=` 赋值、目标都是同一个简单标识符
+   * （带属性/下标的赋值有副作用差异，不折叠）；then 分支不得含 let/控制流。
+   * 三元在各语言的写法一致（python/go/ts/rust/cpp/c# …），由 cond 与两侧值拼装。
+   */
+  private ternaryAssign(e: A.Expr & { kind: 'if' }): { target: string; value: string } | null {
+    const els = e.els;
+    if (!els || els.kind === 'if' || els.kind === 'iflet') return null;
+    const single = (blk: A.Expr): A.Expr | null => {
+      if (blk.kind !== 'block' || blk.stmts.length !== 1) return null;
+      const st = blk.stmts[0]!;
+      if (st.kind !== 'expr') return null;
+      const ex = st.expr;
+      return ex.kind === 'assign' && ex.op === '=' ? ex : null;
+    };
+    const a = single(e.then);
+    const b = single(els);
+    if (!a || !b) return null;
+    if (a.target.kind !== 'path' || b.target.kind !== 'path') return null;
+    const tn = a.target.segs.join('::');
+    if (tn !== b.target.segs.join('::')) return null;
+    const cond = this.expr(e.cond);
+    const av = this.expr(a.value);
+    const bv = this.expr(b.value);
+    // rust：if 条件与分支值不能带冗余括号（clippy unused_parens / double_parens）
+    const rs = (t: string): string => (this.lang.id === 'rust' ? stripOuterParens(t) : t);
+    // 各语言的三元形态；没有三元且形态不同的语言（go / bash / vb …）不折叠，保持 if/else
+    const L = this.lang.id;
+    let value: string;
+    if (L === 'python') value = `${av} if ${cond} else ${bv}`;
+    else if (L === 'rust') value = `if ${rs(cond)} { ${rs(av)} } else { ${rs(bv)} }`;
+    else if (
+      [
+        'typescript',
+        'javascript',
+        'java',
+        'csharp',
+        'cpp',
+        'kotlin',
+        'swift',
+        'dart',
+        'scala',
+        'php',
+        'groovy',
+        'd',
+        'crystal',
+        'julia',
+      ].includes(L)
+    ) {
+      value = `${cond} ? ${av} : ${bv}`;
+    } else return null;
+    return { target: this.expr(a.target), value };
   }
 
   private ifLet(
@@ -2810,10 +2877,12 @@ export class Body {
       }
       // Result::Ok(x) / Result::Err(e) —— 运行期 Ok/Err 是带 f0 字段的变体类
       // （tuple 变体 → f0 命名域）；匹配模式与用户自定义 tuple 变体同构。
-      // cpp/go 例外：类型映射无变体通道（cpp Result→%T 裸值 / go→(T, error) 多返回值），
-      // 诚实回退 contract（宁缺毋滥纪律）
+      // cpp/go/ts/js 例外：类型映射没有变体通道（cpp / ts / js 的 Result→%T 裸值，
+      // go 走 (T, error) 多返回值）—— 运行期不存在可判别的变体对象，生成 `r.kind`
+      // 会同时骗过类型（tsc 实测：Property 'kind' does not exist on type 'number'）
+      // 与运行期，诚实回退 contract（宁缺毋滥纪律，与 cpp/go 同口径）
       if (head === 'Result' && (variant === 'Ok' || variant === 'Err')) {
-        if (L === 'cpp' || L === 'go') return null;
+        if (L === 'cpp' || L === 'go' || L === 'typescript' || L === 'javascript') return null;
         if (pattern.sub?.kind === 'tuple') {
           const binds: string[] = [];
           pattern.sub.items.forEach((p, i) => {
@@ -3090,6 +3159,14 @@ export class Body {
         }
         if (head === 'Option' && variant === 'Some' && p.sub?.kind === 'tuple')
           return `Some(${nm(p.sub.items[0]!)})`;
+        // Result::Ok(v) / Result::Err(e)：Result 不在 ctx.enums（预置类型），此前落到
+        // 末尾 `return variant` —— 裸 `Ok` 会被 rustc 判为「let 绑定遮蔽 tuple 变体」
+        // （E0530）且丢掉载荷绑定（pattern-tour first_ok 实测）。单元写法用 `Ok(..)`。
+        if (head === 'Result' && (variant === 'Ok' || variant === 'Err')) {
+          if (p.sub?.kind === 'tuple')
+            return `${variant}(${p.sub.items.map((x) => nm(x)).join(', ')})`;
+          return `${variant}(..)`;
+        }
         return variant;
       }
       default:
@@ -3214,6 +3291,9 @@ export class Body {
       const bare = v ? pyStripOuter(v) : '';
       return bare ? `${i}return ${bare}` : `${i}return`;
     }
+    // rust：clippy unused_parens —— 表达式打印器给一元/二元统一加括号，
+    // `return (-1);` 在语句位是多余的（与 assignLine 同口径剥一层）
+    if (L === 'rust') return v ? `${i}return ${stripOuterParens(v)};` : `${i}return;`;
     if (L === 'python' || L === 'go') return v ? `${i}return ${v}` : `${i}return`;
     return v ? `${i}return ${v};` : `${i}return;`;
   }
@@ -3402,12 +3482,11 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         'def _dhv_pop(v: Any) -> Any:',
         '    return v.pop() if v else None',
         'def _dhv_clone(x: Any) -> Any:',
+        // 直接 return cast(...)：先赋给局部再 return 会被 ruff RET504 判为多余赋值
         '    if isinstance(x, list):',
-        "        copied_list = cast('list[Any]', x)  # type: ignore[redundant-cast]",
-        '        return copied_list',
+        "        return cast('list[Any]', x)  # type: ignore[redundant-cast]",
         '    if isinstance(x, dict):',
-        "        copied_dict = cast('dict[Any, Any]', x)  # type: ignore[redundant-cast]",
-        '        return copied_dict',
+        "        return cast('dict[Any, Any]', x)  # type: ignore[redundant-cast]",
         '    return x',
         'def _dhv_is_sorted(v: Any) -> bool:',
         '    return all(v[i] <= v[i + 1] for i in range(len(v) - 1))',

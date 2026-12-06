@@ -559,7 +559,15 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c("prettier", "format", "prettier --check {files}"),
         ),
         "markdown": (
-            _c("markdownlint", "lint", "markdownlint-cli2 {files}"),
+            # 规则口径 = 仓库自己的 .markdownlint.yaml（与「生成物套件与仓库同源」一致）：
+            # 静态资源是逐字保留的作者内容（如 dsh 的 AGENTS.md 智能体提示词），
+            # 默认规则会把 `<relative path>` 这类占位符判成行内 HTML（MD033）、
+            # 把长提示行判成 MD013 —— 这些在 .markdownlint.yaml 里已有明确豁免理由
+            _c(
+                "markdownlint",
+                "lint",
+                "markdownlint-cli2 --config {repo}/.markdownlint.yaml {files}",
+            ),
             _c(
                 "prettier",
                 "format",

@@ -1068,6 +1068,46 @@ function importHeaderForTypeDeps(
  * TS/JS：按实际用法裁剪 import 名单（未用者整行删除）。判定只看非注释、非 import 行 ——
  * `// @dhv:hsl-mirror` 围栏里的名字是注释，不算使用。
  */
+/**
+ * `let x = …` → `const x = …`（eslint prefer-const）。
+ *
+ * HSL 的 `let mut x = …` 直译成 `let`，但很多「mut」只用于调用变更方法（`cur.pop()`），
+ * 绑定本身从不重新赋值 —— eslint 判为「该用 const」。判定：整个文件里该名字没有
+ * 简单赋值 / 复合赋值 / 自增自减 / for-of 迭代目标，就是把声明改成 const。
+ * 同名变量在多处声明时按文件级保守判定（任一处被重赋值 → 全部保持 let），不会误改。
+ */
+function preferConst(text: string): string {
+  const lines = text.split('\n');
+  const reassigned = new Set<string>();
+  const decl = /^\s*let ([A-Za-z_$][\w$]*)\s*=/;
+  for (const line of lines) {
+    const code = line.trimStart().startsWith('//') ? '' : line;
+    for (const m of code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:[+\-*/%]?=(?!=)|\+\+|--)/g)) {
+      reassigned.add(m[1]!);
+    }
+    for (const m of code.matchAll(/for\s*\(\s*(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s+of\b/g)) {
+      reassigned.add(m[1]!);
+    }
+  }
+  return lines
+    .map((line) => {
+      const m = line.match(decl);
+      if (!m) return line;
+      // `let x = …` 自身也命中赋值正则，需排除声明本身的这次「赋值」
+      const name = m[1]!;
+      const selfDecl = new RegExp(`^\\s*let ${name}\\s*=`);
+      const other = lines.some(
+        (l) =>
+          l !== line &&
+          !l.trimStart().startsWith('//') && // 镜像围栏是注释，不是代码
+          !selfDecl.test(l) &&
+          new RegExp(`(?<![\\w$.])${name}\\s*(?:[+\\-*/%]?=(?!=)|\\+\\+|--)`).test(l),
+      );
+      return other ? line : line.replace(/^(\s*)let /, '$1const ');
+    })
+    .join('\n');
+}
+
 function pruneTsImports(text: string): string {
   const lines = text.split('\n');
   const isImport = (l: string): boolean => /^import .* from '.+';$/.test(l);
@@ -1618,7 +1658,9 @@ export async function emitProgram(
       // TS/JS：按实际用法裁剪 import 名单 —— 变体名 / 类型名是按源码引用接线的，翻译后
       // 可能完全用不到（TS 翻译把枚举变体译成字符串 tag，实测 TS6192「All imports ...
       // unused」）。镜像围栏是注释，不参与判定。
-      if (agg.lang === 'typescript' || agg.lang === 'javascript') text = pruneTsImports(text);
+      if (agg.lang === 'typescript' || agg.lang === 'javascript') {
+        text = preferConst(pruneTsImports(text));
+      }
       // Java / C# 跨文件类型告警：类型已顶层（同包/命名空间裸名互见），未投射类型诚实 X-1
       if (agg.lang === 'java' || agg.lang === 'csharp') {
         warnTopLevelTypeRefs(agg, relPath, typeLoc, allTypes, warnings);

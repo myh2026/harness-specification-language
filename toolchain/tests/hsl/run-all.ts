@@ -7680,6 +7680,44 @@ project { Doc -> "gen/python/doc.py" : python }`,
   },
 );
 
+test('emit', 'Crystal / Julia 契约桩以 end 收尾（花括号函数体不是合法语法）', () => {
+  // 回归锁定：此前 crystal / julia 与 swift / groovy 共用 `{ … }` 分支，
+  // 生成 `def f(x) : Int64 {`（Crystal）/ `function f(x)::Int64 {`（Julia）——
+  // 两种语言都没有花括号函数体，container 矩阵的 crystal build / julia parse 必红。
+  const dir = path.join(TMP, 'block-langs');
+  fs.mkdirSync(dir, { recursive: true });
+  const hsl = path.join(dir, 'blk.hsl');
+  fs.writeFileSync(
+    hsl,
+    [
+      // 两个独立函数 + 同一个 project 块（多个 project 块是「后一个覆盖前一个」语义）
+      'fn clamp_c(x: i64) -> i64 { x }',
+      'fn clamp_j(x: i64) -> i64 { x }',
+      'fn main() {}',
+      'project {',
+      '    clamp_c -> "clamp.cr" : crystal,',
+      '    clamp_j -> "clamp.jl" : julia,',
+      '}',
+      '',
+    ].join('\n'),
+    'utf-8',
+  );
+  const r = run(['emit', hsl, '--out', dir]);
+  assertEq(r.code, 0, `emit 应成功：${r.stdout}`);
+  const cr = fs.readFileSync(path.join(dir, 'clamp.cr'), 'utf-8');
+  const jl = fs.readFileSync(path.join(dir, 'clamp.jl'), 'utf-8');
+  assert(
+    /(^|\n)def clamp_c\([^\n]*\)\s*:\s*\w+\n/.test(cr),
+    `crystal 函数头不应带花括号：${cr.slice(0, 240)}`,
+  );
+  assert(/(^|\n)end(\n|$)/.test(cr), `crystal 桩应以 end 收尾：${cr.slice(-160)}`);
+  assert(
+    /(^|\n)function clamp_j\([^\n]*\)::\w+\n/.test(jl),
+    `julia 函数头不应带花括号：${jl.slice(0, 240)}`,
+  );
+  assert(/(^|\n)end(\n|$)/.test(jl), `julia 桩应以 end 收尾：${jl.slice(-160)}`);
+});
+
 async function main(): Promise<number> {
   console.log(`\n╔══════════════════════════════════════════════════════════════╗`);
   console.log(`║  HSL / DHV 严格测试套件 · ${cases.length} 个用例                       ║`);

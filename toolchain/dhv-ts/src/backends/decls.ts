@@ -56,7 +56,7 @@ export interface P {
   lc: string; // 行注释前缀
   fence(item: A.Item, name: string, body: string[] | null, indent: string): string[];
   contractFence(item: A.Item, name: string, indent: string): string[];
-  unimpl(indent: string, what: string): string;
+  unimpl(indent: string, what: string, fn?: A.FnDef): string;
   comment(indent: string, text: string): string;
   strLit(s: string): string;
   params(fn: A.FnDef, typed: boolean): string;
@@ -109,7 +109,7 @@ function makeP(ctx: EmitCtx): P {
       return out;
     },
     contractFence: (item, name, indent) => p.fence(item, name, null, indent),
-    unimpl: (indent, what) => unimplFor(lang.id, indent, what),
+    unimpl: (indent, what, fn) => unimplFor(lang.id, indent, what, fn),
     comment: (indent, text) => `${indent}${lang.lineComment} ${text}`,
     strLit: (s) => strLitFor(lang.id, s),
     params: (fn, typed) => paramsFor(p, fn, typed),
@@ -130,7 +130,7 @@ function strLitFor(langId: string, s: string): string {
   return `"${body}"`;
 }
 
-function unimplFor(langId: string, indent: string, what: string): string {
+function unimplFor(langId: string, indent: string, what: string, fn?: A.FnDef): string {
   const msg = `dhv: ${what} — HSL 逻辑在 @dhv:source-map 围栏内，运行请用 dhv-ts 或 dhv 编译`;
   switch (langId) {
     case 'python':
@@ -143,8 +143,14 @@ function unimplFor(langId: string, indent: string, what: string): string {
       return `${indent}todo!("${msg}");`;
     case 'go':
       return `${indent}panic("${msg}");`;
-    case 'cpp':
-      return `${indent}throw std::runtime_error("${msg}");`;
+    case 'cpp': {
+      // contract 桩体只有 throw：命名形参在 -Wall -Werror 下触发 unused-parameter
+      // （pattern-tour first_ok.cpp 实测）—— 先逐个 (void) 掉，再抛（诚实回退不变）
+      const voids = (fn?.params ?? [])
+        .filter((prm) => !prm.self)
+        .map((prm) => `${indent}(void)${patternName(prm.pat) ?? 'arg'};`);
+      return [...voids, `${indent}throw std::runtime_error("${msg}");`].join('\n');
+    }
     case 'java':
       return `${indent}throw new UnsupportedOperationException("${msg}");`;
     case 'csharp':
@@ -207,7 +213,13 @@ function paramsFor(p: P, fn: A.FnDef, typed: boolean): string {
   const out: string[] = [];
   for (const prm of fn.params) {
     if (prm.self) continue; // 由调用方处理
-    const name = patternName(prm.pat) ?? 'arg';
+    // Rust：HSL 的 `mut name: T` 形参在函数体内会被重新赋值（while-let 循环用
+    // 变量驱动是最常见形态），不带 mut 会直接 E0384（count_down 实测）
+    const mutKw =
+      p.lang.id === 'rust' && (prm.mut || (prm.pat.kind === 'binding' && prm.pat.mut))
+        ? 'mut '
+        : '';
+    const name = `${mutKw}${patternName(prm.pat) ?? 'arg'}`;
     if (typed && prm.ty) {
       out.push(typedParam(p, name, prm.ty));
     } else {
@@ -273,6 +285,36 @@ export function patternName(pat: A.Pattern): string | undefined {
   if (pat.kind === 'wildcard') return '_';
   if (pat.kind === 'path') return pat.segs[pat.segs.length - 1];
   return undefined;
+}
+
+/**
+ * 形参名加 `_` 前缀（TS/JS 的「刻意未用」约定）：仅改参数列表里、类型注解之前的
+ * 标识符；类型实参（`Map<string, number>`）与已带下划线的名字不动。
+ */
+function muffleParamNames(head: string): string {
+  const open = head.indexOf('(');
+  const close = head.lastIndexOf(')');
+  if (open < 0 || close <= open) return head;
+  const inner = head.slice(open + 1, close);
+  // 按顶层逗号切段（<>、()、[] 内的逗号不是分隔符）
+  const segs: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of inner) {
+    if ('<([{'.includes(ch)) depth++;
+    else if ('>)]}'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) {
+      segs.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  segs.push(cur);
+  const muffled = segs.map((seg) => {
+    const m = seg.match(/^(\s*)([A-Za-z_$][\w$]*)(\??\s*:)/);
+    if (!m || m[2]!.startsWith('_')) return seg;
+    return `${m[1]}_${m[2]}${seg.slice((m[1]! + m[2]!).length)}`;
+  });
+  return head.slice(0, open + 1) + muffled.join(',') + head.slice(close);
 }
 
 /** 顶层 fn 的声明签名前缀（含 async / 返回类型），返回 [声明头, 是否需要体] */
@@ -623,7 +665,7 @@ function finalizePython(lines: string[]): string {
   const markerIdx = lines.indexOf('# __DHV_PY_IMPORTS__');
   if (markerIdx < 0)
     return (
-      lines
+      foldReturnAssignments(lines)
         .join('\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim() + '\n'
@@ -798,11 +840,37 @@ function finalizePython(lines: string[]): string {
     out.splice(doc >= 0 ? doc + 1 : 0, 0, ...directives);
   }
   return (
-    pruneUnusedHelpers(out)
+    foldReturnAssignments(pruneUnusedHelpers(out))
       .join('\n')
       .replace(/\n{4,}/g, '\n\n\n')
       .trim() + '\n'
   );
+}
+
+/**
+ * `x = expr` 紧跟 `return x` → `return expr`（ruff RET504）。
+ *
+ * HSL 的 `let v = <表达式>; return v;`（模式绑定后立刻返回是最常见形态）直译会得到
+ * 两条语句，ruff 判为「return 前的多余赋值」。只折叠紧邻的、同缩进的、单行右侧、
+ * 且不带行尾注释的简单赋值；带注释的保持原样（注释不能丢）。
+ */
+function foldReturnAssignments(lines: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i]!;
+    const m = ln.match(/^(\s*)([A-Za-z_]\w*) = (\S.*)$/);
+    const nxt = lines[i + 1];
+    if (m && nxt !== undefined) {
+      const ret = nxt.match(/^(\s*)return ([A-Za-z_]\w*)$/);
+      if (ret && ret[1] === m[1] && ret[2] === m[2] && !m[3]!.includes('#')) {
+        out.push(`${m[1]}return ${m[3]}`);
+        i++; // 吞掉 return 行
+        continue;
+      }
+    }
+    out.push(ln);
+  }
+  return out;
 }
 
 /**
@@ -2542,7 +2610,7 @@ export function fnDecl(
       // —— 逐 def 行 noqa（只豁免这一行，其余 D 规则照常）。
       out.push(`${head}${ret}:  # noqa: ${isMethod ? 'D102' : 'D103'}`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
-      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       else if (fn.ret && !/None|->\s*$/.test(ret)) {
         /* python 隐式返回尾表达式 */
       }
@@ -2567,9 +2635,11 @@ export function fnDecl(
       break;
     }
     case 'typescript': {
-      out.push(`export ${head}${ret} {`);
+      // contract 桩体只有 throw：命名形参在 tsc noUnusedParameters / eslint 下报未使用
+      // （first_ok.ts 实测）—— 桩体时把参数名改成 `_x`（TS 的「刻意未用」约定）
+      out.push(`export ${body === null ? muffleParamNames(head) : head}${ret} {`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
-      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
       if (isEntryForm) {
         out.push('');
@@ -2592,11 +2662,16 @@ export function fnDecl(
       break;
     }
     case 'javascript': {
-      const params = fn.params.filter((x) => !x.self).map((x) => patternName(x.pat) ?? 'arg');
+      const params = fn.params
+        .filter((x) => !x.self)
+        .map((x) => {
+          const n = patternName(x.pat) ?? 'arg';
+          return body === null && !n.startsWith('_') ? `_${n}` : n;
+        });
       const allParams = isMethod && selfType ? ['self', ...params] : params;
       out.push(`export ${fn.isAsync ? 'async ' : ''}function ${name}(${allParams.join(', ')}) {`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
-      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
       if (isEntryForm) {
         out.push('');
@@ -2628,7 +2703,7 @@ export function fnDecl(
       const head2 = isEntry ? head.replace(/fn main\(/, 'fn hsl_main(') : head;
       out.push(`${head2}${ret} {`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
-      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
       if (isEntry) out.push(`fn main() { std::process::exit(hsl_main() as i32); }`);
       break;
@@ -2637,7 +2712,7 @@ export function fnDecl(
       out.push(`${head}${ret} {`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
       if (body === null) {
-        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       } else if (fn.ret && !goBodyEndsWithReturn(body) && !goTailIfChainReturns(body)) {
         // v1.4.10（真机 go vet 实测）：body 尾已是 return 时再补零值兜底 = unreachable code。
         // v0.2.73：尾链 if/else 全分支 return 同样算「已返回」（此前漏判 → vet unreachable）。
@@ -2651,26 +2726,24 @@ export function fnDecl(
     case 'cpp': {
       out.push(`${head} {`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
-      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
       break;
     }
     case 'swift':
     case 'kotlin':
     case 'scala':
-    case 'julia':
-    case 'crystal':
     case 'dart':
     case 'groovy': {
       if (L === 'scala') {
         out.push(`${head}${ret} = {`);
         out.push(...p.fence(pi.item, fenceName, null, p.ind));
-        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
         out.push('}');
       } else if (L === 'kotlin') {
         out.push(`${head}${ret} {`);
         out.push(...p.fence(pi.item, fenceName, null, p.ind));
-        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
         out.push('}');
       } else if (L === 'dart') {
         const retTy = fn.ret ? p.ty(fn.ret) : 'dynamic';
@@ -2680,12 +2753,12 @@ export function fnDecl(
           .join(', ');
         out.push(`${retTy} ${fn.name}(${params}) {`);
         out.push(...p.fence(pi.item, fenceName, null, p.ind));
-        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
         out.push('}');
       } else {
         out.push(`${head}${ret} {`);
         out.push(...p.fence(pi.item, fenceName, null, p.ind));
-        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+        out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
         out.push('}');
       }
       break;
@@ -2693,7 +2766,7 @@ export function fnDecl(
     case 'ruby': {
       out.push(`${head}`);
       out.push(...p.fence(pi.item, fenceName, null, p.ind));
-      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('end');
       break;
     }
@@ -2701,7 +2774,7 @@ export function fnDecl(
       // PSR-12：函数的开花括号独占一行（php-cs-fixer braces_position 实测）
       out.push(`${head}${ret}`, '{');
       out.push(...p.fence(pi.item, fenceName, null, p.ind));
-      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
       break;
     }
@@ -2712,7 +2785,7 @@ export function fnDecl(
         .join(', ');
       out.push(`function ${fn.name}(${params})`);
       out.push(...p.fence(pi.item, fenceName, null, p.ind));
-      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('end');
       break;
     }
@@ -2725,7 +2798,7 @@ export function fnDecl(
           .join(', ')}) = @_;`,
       );
       out.push(...p.fence(pi.item, fenceName, null, p.ind));
-      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
+      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
       break;
     }
@@ -2898,6 +2971,17 @@ export function fnDecl(
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('End Function');
+      break;
+    }
+    // Crystal / Julia 是 end 结尾的块语言：此前与 swift/groovy 共用 `{ … }` 分支，
+    // 生成 `def f(x) : Int64 {` —— Crystal 没有花括号函数体，语法直接非法
+    // （container 矩阵的 crystal build 会当场红）
+    case 'crystal':
+    case 'julia': {
+      out.push(`${head}${ret}`);
+      out.push(...p.fence(pi.item, fenceName, null, p.ind));
+      out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
+      out.push('end');
       break;
     }
     default: {

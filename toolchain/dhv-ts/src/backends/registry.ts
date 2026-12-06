@@ -217,7 +217,11 @@ export const LANGS: LangSpec[] = [
       String: 'string',
       char: 'rune',
       bool: 'bool',
-      i32: 'int32',
+      // i32 → int（Go 惯例：计数 / 索引 / 通用整数用 int；内置 len() 也是 int）。
+      // 此前映射 int32：`let mut steps = 0` 推断成 int 后与 int32 形参做算术
+      // 直接编译失败（pattern-tour count_down 实测 mismatched types int and int32）。
+      // 需要定宽的场景（i64/u32/u64）不受影响。
+      i32: 'int',
       i64: 'int64',
       u32: 'uint32',
       u64: 'uint64',
