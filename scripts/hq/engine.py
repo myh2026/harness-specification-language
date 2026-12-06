@@ -407,7 +407,62 @@ class Runner:
             (group.dir / ".editorconfig").write_text(
                 "root = true\n\n[*.kt]\n"
                 "ktlint_standard_filename = disabled\n"
+                # 图（graph）投射在 contract 级后端只有注释骨架 —— 文件没有声明是正常形态
+                "ktlint_standard_no-empty-file = disabled\n"
                 "ktlint_function_signature_rule_force_multiline_when_parameter_count_greater_or_equal_than = 8\n",
+                encoding="utf-8",
+            )
+        elif kind == "lintr":
+            # 生成物专用 .lintr：镜像围栏是逐行保留的 HSL 源码，行宽按 140（与 python 的
+            # E501 上限同口径）；return_linter / object_name_linter 关闭 —— 生成器把 HSL 的
+            # 显式 return 与函数名逐字直译（@dhv:hsl-mirror 的逐行回写依据），风格交给
+            # 宿主工程。lintr 按 DCF 读配置，必须单行（多行的 `)` 会报 Invalid DCF format）
+            (group.dir / ".lintr").write_text(
+                "linters: linters_with_defaults("
+                "line_length_linter = line_length_linter(140), "
+                "return_linter = NULL, object_name_linter = NULL)\n",
+                encoding="utf-8",
+            )
+        elif kind == "hlint":
+            # 生成物把 HSL 的 snake_case 函数名直译（与源镜像一一对应）；hlint 的
+            # Use camelCase 对「逐字镜像」的生成物没有意义，其余建议全开
+            (group.dir / ".hlint.yaml").write_text(
+                '- ignore: {name: "Use camelCase"}\n',
+                encoding="utf-8",
+            )
+        elif kind == "groovylint":
+            # contract 桩函数的参数按签名保留、函数体是未实现标记：UnusedMethodParameter
+            # 对占位形态没有意义（其余 CodeNarc 规则全开）
+            (group.dir / ".groovylintrc.json").write_text(
+                json.dumps({"rules": {"UnusedMethodParameter": {"enabled": False}}}, indent=1)
+                + "\n",
+                encoding="utf-8",
+            )
+        elif kind == "composer":
+            # php-cs-fixer 需要 composer.json 才能确定 PHP 版本约束（项目本身不是 composer 工程）
+            (group.dir / "composer.json").write_text(
+                '{\n    "name": "hq/artifacts",\n    "require": { "php": ">=8.1" }\n}\n',
+                encoding="utf-8",
+            )
+        elif kind == "psanalyzer":
+            # 生成物专用 PSScriptAnalyzer 设置：contract 桩函数的参数按签名保留、函数体是
+            # 未实现标记 —— PSReviewUnusedParameter 对占位形态没有意义（其余规则全开）
+            (group.dir / "PSScriptAnalyzerSettings.psd1").write_text(
+                "@{\n    Rules = @{\n        PSReviewUnusedParameter = @{ Enable = $false }\n"
+                "    }\n}\n",
+                encoding="utf-8",
+            )
+        elif kind == "detekt":
+            # 生成物专用 detekt 配置：镜像围栏是逐行保留的 HSL 源码（行宽 140，与 python 的
+            # E501 上限同口径）；contract 桩函数的参数按签名保留、函数体是未实现标记 ——
+            # UnusedParameter 对占位形态没有意义。其余规则全部保持开启（--all-rules）
+            (group.dir / "detekt.yml").write_text(
+                "style:\n"
+                "  MaxLineLength:\n"
+                "    active: true\n"
+                "    maxLineLength: 140\n"
+                "  UnusedParameter:\n"
+                "    active: false\n",
                 encoding="utf-8",
             )
         elif kind in {"csproj", "fsproj", "vbproj"}:
@@ -427,9 +482,20 @@ class Runner:
                     "<OptionExplicit>On</OptionExplicit>",
                     "<RootNamespace>hq_artifacts</RootNamespace>",
                 ]
-            if kind == "fsproj":  # F# 编译顺序敏感：按 manifest 顺序显式列出
+            if kind == "fsproj":  # F# 编译顺序敏感：显式列出，且类型定义文件必须先于引用方
                 props.append("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>")
-                compiles = "".join(f'<Compile Include="{f.name}" />' for f in group.files)
+
+                def defines_types(f: Path) -> bool:
+                    """文件是否含顶层类型定义（F# 同一程序集内按 Compile 顺序解析名字）."""
+                    return (
+                        re.search(r"^type\s", f.read_text(encoding="utf-8"), re.MULTILINE)
+                        is not None
+                    )
+
+                ordered = sorted(
+                    group.files, key=lambda f: (not defines_types(f), group.files.index(f))
+                )
+                compiles = "".join(f'<Compile Include="{f.name}" />' for f in ordered)
                 item_group = f"<ItemGroup>{compiles}</ItemGroup>"
             body = "\n    ".join(props)
             project = group.dir / f"hq_artifacts.{kind}"  # 文件名不带连字符（vbc 根命名空间约束）

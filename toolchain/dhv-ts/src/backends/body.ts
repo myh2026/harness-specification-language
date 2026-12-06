@@ -3106,6 +3106,9 @@ export class Body {
     if (L === 'rust') {
       const m = /^([A-Za-z_][\w.[\]]*) = (.*)$/.exec(stmt);
       if (m) stmt = `${m[1]} = ${stripOuterParens(m[2]!)}`;
+      // clippy assign_op_pattern：`x = x + 1` → `x += 1`（HSL 源的直译形态）
+      const op = /^([A-Za-z_][\w.[\]]*) = \1 ([+\-*]) (.+)$/.exec(stmt);
+      if (op) stmt = `${op[1]} ${op[2]}= ${op[3]}`;
     }
     if (L === 'python' || L === 'go') return `${i}${stmt}`;
     return `${i}${stmt};`;

@@ -62,3 +62,10 @@ def test_build_runner_without_repo_tool_dirs(
     monkeypatch.setattr(cli_mod, "REPO", bare)
     runner = cli_mod.build_runner(cli_mod.build_parser().parse_args([]))
     assert str(bare / ".venv" / "Scripts") not in runner.env["PATH"].split(os.pathsep)
+
+
+def test_build_runner_registers_psmodulepath(tmp_path: Path) -> None:
+    # PowerShell 模块（PSScriptAnalyzer）不查 PATH，按 PSModulePath 发现
+    (tmp_path / "psmodules").mkdir()
+    args = build_parser().parse_args(["--tools-root", str(tmp_path)])
+    assert str(tmp_path / "psmodules") in build_runner(args).env["PSModulePath"].split(os.pathsep)

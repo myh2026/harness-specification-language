@@ -329,9 +329,13 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
             }
         }
     } else {
-        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let mut text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         if text.trim().is_empty() {
             return fail(FormatStatus::Error, "格式化器无输出".into());
+        }
+        // BOM 保留：stdin 模式的格式化器输出不带 BOM，而 PowerShell 5.1 靠 BOM 判定 UTF-8
+        if before_text.starts_with('\u{feff}') && !text.starts_with('\u{feff}') {
+            text.insert(0, '\u{feff}');
         }
         if text != before_text {
             if let Err(e) = std::fs::write(abs, &text) {

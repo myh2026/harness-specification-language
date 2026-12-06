@@ -200,6 +200,8 @@ project {
     // describe_action 的签名引用 Action —— D 后端同样要投射 Action（否则 describe.d
     // 引用未定义类型：emit 的 X-1 告警 + dmd 报 undefined identifier）
     Action          -> "gen/d/action.d"                : d,
+    // 同上：F# 每个文件是独立 module，describe.fs 需要 open Action 才能引用该类型
+    Action          -> "gen/fsharp/Action.fs"          : fsharp,
     Verdict         -> "gen/python/verdict.py"         : python,
     Verdict         -> "gen/typescript/verdict.ts"     : typescript,
     Verdict         -> "gen/go/verdict.go"             : go,

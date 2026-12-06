@@ -840,7 +840,15 @@ function importHeaderForTypeDeps(
   // 可表达跨文件类型导入的 contract 级后端：签名里引用别的文件的类型必须接线，
   // 否则目标语言直接报「未声明标识符」（zig build-obj / dmd / nim / crystal 实测）。
   // 其余 contract / static 后端不接线（围栏纪律）。
-  const CONTRACT_IMPORTABLE: ReadonlySet<string> = new Set(['zig', 'd', 'nim', 'crystal', 'dart']);
+  const CONTRACT_IMPORTABLE: ReadonlySet<string> = new Set([
+    'zig',
+    'd',
+    'nim',
+    'crystal',
+    'dart',
+    'fsharp',
+    'ocaml',
+  ]);
   if (tier === 'static') return [];
   if (tier === 'contract' && !CONTRACT_IMPORTABLE.has(langId)) return [];
 
@@ -996,6 +1004,24 @@ function importHeaderForTypeDeps(
       // dart：相对 import（同目录 = 文件名）；analyzer 对未导入的跨文件类型报 undefined_class
       for (const [src] of srcEntries) {
         out.push(`import '${path.posix.relative(path.posix.dirname(relPath), src)}';`);
+      }
+      break;
+    }
+    case 'fsharp': {
+      // fsharp：每个文件是独立 module（`module <Stem>Types`），跨文件类型需 open 该 module
+      // （dotnet build 报 FS0039 未定义类型 —— 实测）
+      for (const [src] of srcEntries) {
+        const stem = path.posix.basename(src).replace(/\.fs$/, '');
+        out.push(`open ${stem.charAt(0).toUpperCase()}${stem.slice(1)}Types`);
+      }
+      break;
+    }
+    case 'ocaml': {
+      // ocaml：每个 .ml 是独立编译单元（module <Capitalized stem>），跨文件类型需 open
+      // （ocamlc 报 Unbound type constructor —— 实测）
+      for (const [src] of srcEntries) {
+        const stem = path.posix.basename(src).replace(/\.ml$/, '');
+        out.push(`open ${stem.charAt(0).toUpperCase()}${stem.slice(1)}`);
       }
       break;
     }
@@ -1597,12 +1623,15 @@ export async function emitProgram(
         warnTopLevelTypeRefs(agg, relPath, typeLoc, allTypes, warnings);
       }
     }
-    fs.writeFileSync(abs, text, 'utf-8');
+    // PowerShell 5.1 读取无 BOM 的 UTF-8 文件会按 ANSI 解码（中文注释变乱码，
+    // PSScriptAnalyzer 的 PSUseBOMForUnicodeEncodedFile 同样要求 BOM）
+    const writeText = agg.lang === 'powershell' ? `\uFEFF${text}` : text;
+    fs.writeFileSync(abs, writeText, 'utf-8');
     const langTier = codegenTier(getLang(agg.lang)!);
     files.push({
       path: relPath,
       lang: agg.lang,
-      bytes: Buffer.byteLength(text, 'utf-8'),
+      bytes: Buffer.byteLength(writeText, 'utf-8'),
       items: agg.items.map((i) => (i.kind === 'impl' ? `${i.name} (impl)` : i.name)),
       tier: langTier,
       // 诚实边界：full/logic 文件内逐块回退检测（标记形如 "dhv: <name> 未翻译"）

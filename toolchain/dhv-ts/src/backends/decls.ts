@@ -247,8 +247,12 @@ function typedParam(p: P, name: string, ty: A.HType): string {
       return `${name}: ${p.ty(ty)}`;
     case 'php':
       return `${p.ty(ty)} $${name}`;
-    case 'powershell':
-      return `${p.ty(ty)}$${name}`;
+    case 'powershell': {
+      // PowerShell 的类型约束必须加方括号（[long]$x）：typrint 对内建标量已带括号，
+      // 用户类型（Action）不带 —— 此前直接拼成 `Action$action`，Parser 直接报语法错
+      const t = p.ty(ty);
+      return `${t.startsWith('[') ? t : `[${t}]`}$${name}`;
+    }
     case 'vb':
       return `ByVal ${name} As ${p.ty(ty)}`;
     case 'haskell':
@@ -534,16 +538,26 @@ export function emitFile(
   } else {
     out.push(...bodyLines);
   }
-  // F#：库文件的第一个语句必须是 namespace / module 声明（dotnet build 实测 FS0222）
+  // F#：库文件的第一个语句必须是 namespace / module 声明（dotnet build 实测 FS0222）。
+  // 模块名带 Types 后缀：模块与其中的同名类型（`module Action` + `type Action`）会让
+  // 引用方在 `open Action` 后把 `Action` 解析成模块、报「未定义类型」（dotnet build 实测）
   if (L === 'fsharp') {
     const stem = (fileStem ?? items[0]?.name ?? 'Hsl').replace(/\W/g, '');
-    out.unshift(`module ${stem.charAt(0).toUpperCase() + stem.slice(1)}`, '');
+    out.unshift(`module ${stem.charAt(0).toUpperCase() + stem.slice(1)}Types`, '');
+  }
+  // VB：命名空间级不允许独立语句（只允许 Module/Class 等声明）—— 整个文件包进 Module
+  // （dotnet build 实测 BC30001「语句在命名空间中无效」）
+  if (L === 'vb') {
+    const stem = (fileStem ?? items[0]?.name ?? 'Hsl').replace(/\W/g, '');
+    out.unshift(`Module Dhv${stem.charAt(0).toUpperCase() + stem.slice(1)}`, '');
+    out.push('', 'End Module');
   }
 
   // 语言收尾
   if (L === 'php') {
     const text = out.join('\n');
-    if (!text.startsWith('<?php')) return `<?php\n${text}\n`;
+    // `<?php` 之后必须空一行（php-cs-fixer 的 blank_line_after_opening_tag 实测）
+    if (!text.startsWith('<?php')) return `<?php\n\n${text}\n`;
   }
   if (L === 'perl') out.push('1;');
   if (L === 'erlang') out.push('');
@@ -1055,7 +1069,11 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
       // v1.4.10（真机 rustc 实测）：HashMap 非 prelude 类型，统一头部导入
       // （未使用由 #![allow(unused_imports)] 豁免；Vec/Option/Result 在 prelude）
       head.push(
-        '#![allow(dead_code, unused_variables, unused_imports)]',
+        // needless_return：HSL 的 if/else 链在源里就是各分支尾值，直译为显式 return
+        // （保持与 @dhv:hsl-mirror 逐行对应）；改成表达式形态属后续优化
+        // async_fn_in_trait：HSL 的 async trait 方法直译为 async fn（生成物内的 trait
+        // 只在本 crate 使用）；其余见上一条
+        '#![allow(dead_code, unused_variables, unused_imports, clippy::needless_return, clippy::redundant_field_names, non_shorthand_field_patterns, async_fn_in_trait)]',
         'use std::collections::HashMap;',
       );
       break;
@@ -1371,7 +1389,8 @@ function structDecl(
       break;
     }
     case 'php': {
-      out.push(`final class ${name} {`);
+      // PSR-12：类声明的开花括号独占一行（php-cs-fixer braces_position 实测）
+      out.push(`final class ${name}`, '{');
       out.push('    public function __construct(');
       for (const f of fields) out.push(`        public readonly ${p.ty(f.ty)} $${f.name},`);
       out.push('    ) {}');
@@ -1852,12 +1871,12 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, _pi: ProjectedItem): strin
     case 'php': {
       // 基类不声明构造器：`final private function __construct() {}` 既非法（final+private）
       // 又会让子类的构造器覆盖失败（php -l 实测 Fatal error: Cannot override final method）
-      out.push(`abstract class ${name} {`);
+      out.push(`abstract class ${name}`, '{');
       out.push(`    protected function __construct() {}`);
       out.push('}');
       for (const v of vs) {
         const vfields = variantFields(v);
-        out.push(`final class ${v.name} extends ${name} {`);
+        out.push(`final class ${v.name} extends ${name}`, '{');
         out.push('    public function __construct(');
         for (const f of vfields) out.push(`        public readonly ${p.ty(f.ty)} $${f.name},`);
         out.push('    ) {}');
@@ -2202,8 +2221,10 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       break;
     }
     case 'php':
+      // PSR-12：接口的开花括号独占一行（php-cs-fixer braces_position 实测）
       out.push(
-        `interface ${name} {`,
+        `interface ${name}`,
+        '{',
         ...methods.map(
           (m) =>
             `    public function ${m.fn.name}(${m.fn.params
@@ -2376,7 +2397,7 @@ function implDecl(
           .filter((x) => !x.self)
           .map((x) => `${x.ty ? p.ty(x.ty) : 'mixed'} $${patternName(x.pat) ?? 'arg'}`)
           .join(', ');
-        out.push(`function ${typeName}_${m.name}(${params}) {`);
+        out.push(`function ${typeName}_${m.name}(${params})`, '{');
         out.push(...tryBody(p, m, pi, typeName));
         out.push('}');
       }
@@ -2665,7 +2686,8 @@ export function fnDecl(
       break;
     }
     case 'php': {
-      out.push(`${head}${ret} {`);
+      // PSR-12：函数的开花括号独占一行（php-cs-fixer braces_position 实测）
+      out.push(`${head}${ret}`, '{');
       out.push(...p.fence(pi.item, fenceName, null, p.ind));
       out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
       out.push('}');
@@ -2704,11 +2726,17 @@ export function fnDecl(
     }
     case 'powershell': {
       out.push(head);
-      // p.ty 对 PowerShell 已返回 `[long]` 形式 —— 外面再套一层就是 `[[long]]`（Parser 实测报错）
+      // p.ty 对内建标量返回 `[long]`；用户类型（Action）不带方括号 —— 这里统一补，
+      // 否则生成 `Action$action`（Parser 实测语法错）
+      const psType = (ty: A.HType | undefined): string => {
+        if (!ty) return '[object]';
+        const t = p.ty(ty);
+        return t.startsWith('[') ? t : `[${t}]`;
+      };
       out.push(
         `    param(${fn.params
           .filter((x) => !x.self)
-          .map((x) => `${x.ty ? p.ty(x.ty) : '[object]'}$${patternName(x.pat) ?? 'arg'}`)
+          .map((x) => `${psType(x.ty)}$${patternName(x.pat) ?? 'arg'}`)
           .join(', ')})`,
       );
       out.push(...p.fence(pi.item, fenceName, null, '    '));
@@ -3146,9 +3174,13 @@ function microkernelScaffold(p: P, name: string, nodes: A.NodeDecl[]): string[] 
     out.push(`    pub on_event: fn(evt: &str, payload: &str) -> String,`);
     out.push(`}`);
     out.push(`pub fn ${snakeLower(name)}_run() {`);
+    // 骨架占位：图体在源镜像围栏内由用户填充，空图时 bus 未用、循环立即 break ——
+    // 这两条 lint 针对的是占位形态本身（clippy unused_mut / never_loop 实测）
+    out.push(`    #[allow(unused_mut, unused_variables)]`);
     out.push(`    let mut bus: Vec<${name}Plugin> = Vec::new();`);
     for (const n of nodes)
       out.push(`    bus.push(${name}Plugin { name: "${n.name}".into(), on_event: todo!() });`);
+    out.push(`    #[allow(clippy::never_loop)]`);
     out.push(`    loop {`);
     out.push(`        // 事件总线驱动 AgentLoop`);
     out.push(`        break;`);

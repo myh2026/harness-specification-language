@@ -234,6 +234,35 @@ def test_scaffolds(tmp_path: Path) -> None:
     runner.scaffold("unknown", py)  # 未登记的脚手架名：只建目录
 
 
+def test_scaffolds_tool_configs(tmp_path: Path) -> None:
+    # 生成物专用工具配置（每条都只豁免「投射形态」冲突的规则，其余全开）
+    runner = Runner()
+    runner.scaffold("detekt", group(tmp_path, "kotlin", ("a.kt",)))
+    detekt = (tmp_path / "out" / "kotlin" / "detekt.yml").read_text(encoding="utf-8")
+    assert "maxLineLength: 140" in detekt and "active: false" in detekt
+    runner.scaffold("psanalyzer", group(tmp_path, "powershell", ("a.ps1",)))
+    ps = (tmp_path / "out" / "powershell" / "PSScriptAnalyzerSettings.psd1").read_text(
+        encoding="utf-8"
+    )
+    assert "PSReviewUnusedParameter" in ps
+    runner.scaffold("lintr", group(tmp_path, "r", ("a.R",)))
+    assert "line_length_linter(140)" in (tmp_path / "out" / "r" / ".lintr").read_text(
+        encoding="utf-8"
+    )
+    runner.scaffold("hlint", group(tmp_path, "haskell", ("A.hs",)))
+    assert "Use camelCase" in (tmp_path / "out" / "haskell" / ".hlint.yaml").read_text(
+        encoding="utf-8"
+    )
+    runner.scaffold("groovylint", group(tmp_path, "groovy", ("a.groovy",)))
+    assert "UnusedMethodParameter" in (
+        tmp_path / "out" / "groovy" / ".groovylintrc.json"
+    ).read_text(encoding="utf-8")
+    runner.scaffold("composer", group(tmp_path, "php", ("a.php",)))
+    assert '"name": "hq/artifacts"' in (tmp_path / "out" / "php" / "composer.json").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_build_argv(tmp_path: Path, fake: Fake) -> None:
     fake.installed = {"second", "prog"}
     runner = Runner(spawn=fake, which=fake.which, env={"HSL_HQ_TOOLS": "/t"})

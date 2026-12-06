@@ -227,6 +227,11 @@ def build_runner(args: argparse.Namespace) -> Runner:
     # dotnet 工具（csharpier / fantomas 的 apphost）按 DOTNET_ROOT 找运行时，不查 PATH
     if dotnet := shutil.which("dotnet", path=env.get("PATH")):  # pragma: no branch
         env.setdefault("DOTNET_ROOT", str(Path(dotnet).parent))
+    # PowerShell 模块（PSScriptAnalyzer）按 PSModulePath 发现，不查 PATH
+    if args.tools_root and (psmods := args.tools_root / "psmodules").is_dir():
+        env["PSModulePath"] = os.pathsep.join(
+            [str(psmods), env["PSModulePath"]] if "PSModulePath" in env else [str(psmods)]
+        )
     return Runner(env=env)
 
 

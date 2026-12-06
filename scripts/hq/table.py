@@ -332,12 +332,14 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             # -Werror：警告即错误（K2 编译器支持）
             _c("kotlinc", "compile", "kotlinc -Werror -d {out} {files}"),
             _c("ktlint", "lint", "java -jar {tools}/lib/ktlint.jar {files}", scaffold="ktlint"),
-            # --all-rules：全部可用规则（最严）
+            # --all-rules：全部可用规则（最严）；生成物专用配置只用 detekt.yml 覆盖两条
+            # 与投射形态冲突的规则（镜像行宽 140 / 占位函数参数），其余全开
             _c(
                 "detekt",
                 "lint",
-                "java -jar {tools}/lib/detekt-cli.jar --input {dir} --build-upon-default-config "
-                "--all-rules",
+                "java -jar {tools}/lib/detekt-cli.jar --input {dir} --config {dir}/detekt.yml "
+                "--build-upon-default-config --all-rules",
+                scaffold="detekt",
             ),
         ),
         "swift": (
@@ -352,10 +354,15 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         ),
         "php": (
             _c("php-l", "parse", "php -l {file}", per_file=True),
+            # php-cs-fixer 在「多路径」时必须给 config；逐文件执行（per_file）不需要，
+            # 且生成物目录不是 composer 工程 —— composer.json 由脚手架提供 PHP 版本约束
             _c(
                 "php-cs-fixer",
                 "format",
-                "php {tools}/lib/php-cs-fixer.phar fix --dry-run --diff {files}",
+                "php {tools}/lib/php-cs-fixer.phar fix --dry-run --diff "
+                "--allow-unsupported-php-version=yes {file}",
+                scaffold="composer",
+                per_file=True,
             ),
         ),
         "lua": (
@@ -376,12 +383,17 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         ),
         "powershell": (
             _c("parser", "parse", f"{_PWSH} '{_PWSH_PARSE}'", per_file=True),
-            # 三档严重度全报（默认只有 Error / Warning）；-EnableExit 有发现即非零退出
+            # 三档严重度全报（默认只有 Error / Warning）；-EnableExit 有发现即非零退出。
+            # 生成物专用设置：contract 桩函数的参数按签名保留、函数体是未实现标记 ——
+            # PSReviewUnusedParameter 对占位形态没有意义（其余规则全开）
             _c(
                 "invoke-scriptanalyzer",
                 "lint",
                 f"{_PWSH} 'Import-Module PSScriptAnalyzer; Invoke-ScriptAnalyzer -Path' "
-                "{dir} -EnableExit -Severity Error,Warning,Information",
+                "{dir} -Settings {dir}/PSScriptAnalyzerSettings.psd1 "
+                "-ExcludeRule PSReviewUnusedParameter -EnableExit "
+                "-Severity Error,Warning,Information",
+                scaffold="psanalyzer",
             ),
         ),
         "r": (
@@ -392,7 +404,8 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "lintr",
                 "lint",
                 "Rscript -e 'library(lintr); l <- lint_dir(commandArgs(TRUE)[1]); print(l); "
-                'quit(save = "none", status = length(l) > 0)\' {dir}',
+                'quit(save = "no", status = length(l) > 0)\' {dir}',
+                scaffold="lintr",
             ),
         ),
         "julia": (
@@ -433,7 +446,12 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             ),
         ),
         "groovy": (
-            _c("npm-groovy-lint", "lint", "npm-groovy-lint --no-insight {files}"),
+            _c(
+                "npm-groovy-lint",
+                "lint",
+                "npm-groovy-lint --no-insight {files}",
+                scaffold="groovylint",
+            ),
             # 编译级（校验包用 groovy 实际加载运行；静态矩阵取编译这一层）
             _c("groovyc", "compile", "groovyc -d {out} {files}"),
         ),
@@ -455,7 +473,7 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         ),
         "haskell": (
             _c("fourmolu", "format", "fourmolu --mode check {files}"),
-            _c("hlint", "lint", "hlint {files}"),
+            _c("hlint", "lint", "hlint {files}", scaffold="hlint"),
             # -Wall + 警告即错误（校验包的 runghc / 表的原 -fno-code 都没开）
             _c("ghc", "compile", "ghc -fno-code -Wall -Werror {files}"),
         ),
@@ -501,7 +519,7 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         ),
         "d": (
             _c("dfmt", "format", "dfmt --check {files}"),
-            _c("dmd", "compile", "dmd -o- -w -I {dir} {file}", per_file=True),
+            _c("dmd", "compile", "dmd -o- -w -I{dir} {file}", per_file=True),
         ),
         "vb": (
             _c(

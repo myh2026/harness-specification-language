@@ -235,6 +235,11 @@ export async function formatFile(
         return { status: 'error', tool: spec.tool, detail: excerpt(r.stderr || r.stdout) };
       afterText = r.stdout.replace(/\r\n/g, '\n');
       if (!afterText.trim()) return { status: 'error', tool: spec.tool, detail: '格式化器无输出' };
+      // BOM 保留：stdin 模式的格式化器（Invoke-Formatter / R styler …）输出不带 BOM，
+      // 而 PowerShell 5.1 靠 BOM 判定 UTF-8（中文注释变乱码 / PSUseBOMForUnicodeEncodedFile）
+      if (beforeText.charCodeAt(0) === 0xfeff && afterText.charCodeAt(0) !== 0xfeff) {
+        afterText = `\uFEFF${afterText}`;
+      }
       if (afterText !== beforeText) fs.writeFileSync(absPath, afterText, 'utf-8');
     }
     if (spec.post.length > 0) {

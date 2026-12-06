@@ -194,8 +194,25 @@ export function balanceCheck(code: string, langId = ''): { ok: boolean; detail?:
       i++;
       continue;
     }
-    // 行注释（# -- 等，仅行首位置；% 仅 erlang）
-    if (c === '#' || (c === '%' && langId === 'erlang')) {
+    // 行注释（# -- 等，仅行首位置；% 仅 erlang）。`#` 只在真正用 # 作注释的语言里成立：
+    // rust 的 `#![allow(...)]` / C 的 `#include` 是属性 / 预处理指令，按注释吞掉整行会让
+    // 多行属性的 `)]` 变成「多余闭合括号」（rustfmt 把单行属性折行后实测）
+    const hashComment = new Set([
+      'python',
+      'bash',
+      'r',
+      'perl',
+      'julia',
+      'elixir',
+      'crystal',
+      'nim',
+      'powershell',
+      'ruby',
+      'yaml',
+      'toml',
+      'ini',
+    ]);
+    if ((c === '#' && hashComment.has(langId)) || (c === '%' && langId === 'erlang')) {
       const lineStart = i === 0 || code[i - 1] === '\n' || /\s/.test(code[i - 1] ?? '');
       if (lineStart) {
         while (i < code.length && code[i] !== '\n') i++;
