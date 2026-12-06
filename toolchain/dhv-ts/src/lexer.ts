@@ -84,9 +84,6 @@ function isIdentCont(c: string): boolean {
 function isDigit(c: string): boolean {
   return c >= '0' && c <= '9';
 }
-function isHex(c: string): boolean {
-  return /[0-9a-fA-F]/.test(c);
-}
 
 // v0.2.68 L-12（issue #18）：\u{...} 词法域违例带专用码 —— 与 dhv parser 词法层
 // 扫描同码同层（其余 LexError 仍报通用 E-0，与 rust 通用 E0001 对应）。
@@ -101,7 +98,6 @@ export class Lexer {
   private line = 1;
   private col = 1;
   private depthMode: 'none' | 'afterNative' | 'afterResource' = 'none';
-  private pendingLang = '';
 
   constructor(private src: string, public file = '<memory>') {
     // BOM 宽容（UPSTREAM-FEEDBACK A12）：PowerShell `Set-Content -Encoding UTF8`

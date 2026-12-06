@@ -35,13 +35,21 @@ impl Span {
     }
     pub fn merge(a: Span, b: Span) -> Self {
         debug_assert_eq!(a.file, b.file);
-        Span { file: a.file, start: a.start.min(b.start), end: a.end.max(b.end) }
+        Span {
+            file: a.file,
+            start: a.start.min(b.start),
+            end: a.end.max(b.end),
+        }
     }
 }
 
 impl Default for Span {
     fn default() -> Self {
-        Span { file: 0, start: 0, end: 0 }
+        Span {
+            file: 0,
+            start: 0,
+            end: 0,
+        }
     }
 }
 
@@ -57,7 +65,10 @@ pub struct Ident {
 
 impl Ident {
     pub fn new(name: impl Into<String>, span: Span) -> Self {
-        Ident { name: name.into(), span }
+        Ident {
+            name: name.into(),
+            span,
+        }
     }
 }
 
@@ -77,9 +88,7 @@ pub struct Path {
 
 impl Path {
     pub fn is_ident(&self, name: &str) -> bool {
-        !self.leading_colon
-            && self.segments.len() == 1
-            && self.segments[0].name == name
+        !self.leading_colon && self.segments.len() == 1 && self.segments[0].name == name
     }
     pub fn last(&self) -> &Ident {
         self.segments.last().expect("path has at least one segment")
@@ -186,7 +195,10 @@ pub enum Item {
     Export(Box<ExportItem>),
     MacroRules(MacroRulesDefinition),
     /// 语句级宏调用项：`impl_tool!(...)`（BNF §2.2 MacroInvocationSemi）
-    MacroCall { path: Path, args: MacroArgs },
+    MacroCall {
+        path: Path,
+        args: MacroArgs,
+    },
 }
 
 impl Item {
@@ -511,7 +523,10 @@ pub enum TypeKind {
     /// `(T)` 的去糖结果由 Parser 归一；此变体保留原始括号信息供 lint
     Paren(Box<Type>),
     /// `fn(A, B) -> C`
-    FnPtr { params: Vec<Type>, ret: Option<Box<Type>> },
+    FnPtr {
+        params: Vec<Type>,
+        ret: Option<Box<Type>>,
+    },
     /// `dyn Trait + Send`
     DynTrait(Vec<TypeBound>),
     /// `impl Trait`（参数/返回位置）
@@ -561,19 +576,38 @@ pub enum PatternKind {
     /// `1`、`"x"`、`true`、`-3.14`
     Literal(Literal),
     /// `x` / `mut x` / `x @ pat`
-    Ident { mutable: bool, name: Ident, sub: Option<Box<Pattern>> },
+    Ident {
+        mutable: bool,
+        name: Ident,
+        sub: Option<Box<Pattern>>,
+    },
     /// `_`
     Wildcard,
     /// `..`（解构剩余）
     Rest,
     /// `a..b` / `a..=b`
-    Range { lo: Box<Pattern>, hi: Box<Pattern>, inclusive: bool },
+    Range {
+        lo: Box<Pattern>,
+        hi: Box<Pattern>,
+        inclusive: bool,
+    },
     /// `Some(x)`、`Action::CallTool { name, args }`
-    Struct { path: Path, fields: Vec<StructPatternField>, rest: bool },
+    Struct {
+        path: Path,
+        fields: Vec<StructPatternField>,
+        rest: bool,
+    },
     /// `Some(x)` / `Action::Respond(text)`（元组结构/枚举变体模式）
-    TupleStruct { path: Path, elems: Vec<Pattern>, rest_at: Option<usize> },
+    TupleStruct {
+        path: Path,
+        elems: Vec<Pattern>,
+        rest_at: Option<usize>,
+    },
     /// `(a, b)` / `(a, .., c)`
-    Tuple { elems: Vec<Pattern>, rest_at: Option<usize> },
+    Tuple {
+        elems: Vec<Pattern>,
+        rest_at: Option<usize>,
+    },
     /// 单元 `()` 按空元组处理
     /// `(pat)` 的去糖结果由 Parser 归一
     Path(Path),
@@ -605,23 +639,44 @@ pub enum LiteralKind {
     /// value：i128 域内的值；overflow=true 表示源字面量超出 i128 容量
     /// （v0.2.54 L-10：此前 parse 失败静默归零 —— 值损坏比溢出更糟，
     /// dhv-ts BigInt 精确而 dhv 归零的双端漂移实录。S-16 静态拒绝）
-    Int { value: i128, suffix: Option<IntSuffix>, overflow: bool },
-    Float { value: f64, suffix: Option<FloatSuffix> },
+    Int {
+        value: i128,
+        suffix: Option<IntSuffix>,
+        overflow: bool,
+    },
+    Float {
+        value: f64,
+        suffix: Option<FloatSuffix>,
+    },
     /// 已去除引号与转义的字符串值
-    Str { value: String, raw_string: bool },
+    Str {
+        value: String,
+        raw_string: bool,
+    },
     Char(char),
     Bool(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntSuffix {
-    I8, I16, I32, I64, I128, Isize,
-    U8, U16, U32, U64, U128, Usize,
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    Usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatSuffix {
-    F32, F64,
+    F32,
+    F64,
 }
 
 // ============================================================================
@@ -640,19 +695,43 @@ pub enum ExprKind {
     /// 路径表达式（含枚举变体构造 `Action::Stop`）
     Path(Path),
     /// 二元运算：`a + b`（含 `&&`/`||`）
-    Binary { op: BinaryOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    Binary {
+        op: BinaryOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
     /// 一元运算：`-x`、`!x`、`*x`、`&x`、`&mut x`
-    Unary { op: UnaryOp, operand: Box<Expr> },
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+    },
     /// `f(a, b)`
-    Call { callee: Box<Expr>, args: Vec<Expr> },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
     /// `x.method::<T>(a, b)`
-    MethodCall { receiver: Box<Expr>, method: Ident, generic_args: Vec<GenericArg>, args: Vec<Expr> },
+    MethodCall {
+        receiver: Box<Expr>,
+        method: Ident,
+        generic_args: Vec<GenericArg>,
+        args: Vec<Expr>,
+    },
     /// `x.field` / `tup.0`
-    Field { base: Box<Expr>, field: FieldIndex },
+    Field {
+        base: Box<Expr>,
+        field: FieldIndex,
+    },
     /// `a[i]`
-    Index { base: Box<Expr>, index: Box<Expr> },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
     /// `a[1..3]` 切片
-    Slice { base: Box<Expr>, range: RangeExpr },
+    Slice {
+        base: Box<Expr>,
+        range: RangeExpr,
+    },
     /// `0..5` / `a..=b` / `n..` / `..n` 范围表达式（值语境；for-in 迭代与 let 绑定）
     Range(Box<RangeExpr>),
     /// `expr?` — 错误传播（后缀，BNF §2.11.3）
@@ -660,35 +739,88 @@ pub enum ExprKind {
     /// `expr.await` — 异步等待（后缀）
     Await(Box<Expr>),
     /// `expr as T` — 显式转换（唯一转换通道，D7）
-    Cast { expr: Box<Expr>, ty: Type },
+    Cast {
+        expr: Box<Expr>,
+        ty: Type,
+    },
     /// `x = y`
-    Assign { lhs: Box<Expr>, rhs: Box<Expr> },
+    Assign {
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
     /// `x += y` 等
-    CompoundAssign { op: BinaryOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    CompoundAssign {
+        op: BinaryOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
     /// 闭包：`|x| x + 1` / `move |x: u8| { .. }` / `async || ..`
-    Closure { is_move: bool, is_async: bool, params: Vec<Param>, ret: Option<Type>, body: Box<Expr> },
+    Closure {
+        is_move: bool,
+        is_async: bool,
+        params: Vec<Param>,
+        ret: Option<Type>,
+        body: Box<Expr>,
+    },
     /// `if cond { a } else { b }`（else-if 链由 Parser 嵌套展开）
-    If { cond: Box<Expr>, then: BlockExpr, else_: Option<Box<Expr>> },
+    If {
+        cond: Box<Expr>,
+        then: BlockExpr,
+        else_: Option<Box<Expr>>,
+    },
     /// `if let pat = expr { .. } else { .. }`
-    IfLet { pattern: Pattern, expr: Box<Expr>, then: BlockExpr, else_: Option<Box<Expr>> },
+    IfLet {
+        pattern: Pattern,
+        expr: Box<Expr>,
+        then: BlockExpr,
+        else_: Option<Box<Expr>>,
+    },
     /// `match expr { arms }`
-    Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
     /// `loop { .. }`（graph 体内即为 AgentLoop，AST 同形，D6）
-    Loop { label: Option<Ident>, body: BlockExpr },
+    Loop {
+        label: Option<Ident>,
+        body: BlockExpr,
+    },
     /// `while cond { .. }`
-    While { label: Option<Ident>, cond: Box<Expr>, body: BlockExpr },
+    While {
+        label: Option<Ident>,
+        cond: Box<Expr>,
+        body: BlockExpr,
+    },
     /// `while let pat = expr { .. }`
-    WhileLet { label: Option<Ident>, pattern: Pattern, expr: Box<Expr>, body: BlockExpr },
+    WhileLet {
+        label: Option<Ident>,
+        pattern: Pattern,
+        expr: Box<Expr>,
+        body: BlockExpr,
+    },
     /// `for pat in iter { .. }`
-    For { label: Option<Ident>, pattern: Pattern, iter: Box<Expr>, body: BlockExpr },
+    For {
+        label: Option<Ident>,
+        pattern: Pattern,
+        iter: Box<Expr>,
+        body: BlockExpr,
+    },
     /// `{ stmts; tail }`
     Block(BlockExpr),
     /// `async { .. }` / `async move { .. }`
-    AsyncBlock { is_move: bool, body: BlockExpr },
+    AsyncBlock {
+        is_move: bool,
+        body: BlockExpr,
+    },
     /// `break [label] [value]`
-    Break { label: Option<Ident>, value: Option<Box<Expr>> },
+    Break {
+        label: Option<Ident>,
+        value: Option<Box<Expr>>,
+    },
     /// `continue [label]`
-    Continue { label: Option<Ident> },
+    Continue {
+        label: Option<Ident>,
+    },
     /// `return [value]`
     Return(Option<Box<Expr>>),
     /// `(a, b)` / `()`
@@ -696,11 +828,21 @@ pub enum ExprKind {
     /// `[a, b, c]`
     Array(Vec<Expr>),
     /// `[elem; count]`
-    ArrayRepeat { elem: Box<Expr>, count: Box<Expr> },
+    ArrayRepeat {
+        elem: Box<Expr>,
+        count: Box<Expr>,
+    },
     /// `Struct { field: value, ..base }`
-    Struct { path: Path, fields: Vec<StructExprField>, spread: Option<Box<Expr>> },
+    Struct {
+        path: Path,
+        fields: Vec<StructExprField>,
+        spread: Option<Box<Expr>>,
+    },
     /// 宏调用：`path!(...)`
-    Macro { path: Path, args: MacroArgs },
+    Macro {
+        path: Path,
+        args: MacroArgs,
+    },
     /// HSL 专属：`native <lang> { ... }` 逃生舱（BNF §3.3）
     Native(NativeBlock),
 }
@@ -930,14 +1072,28 @@ pub enum MacroMatch {
     /// `$name:frag`
     Fragment { name: Ident, frag: MacroFragSpec },
     /// `$( ... )SEP* / + / ?`
-    Repetition { pattern: Vec<MacroMatch>, separator: Option<String>, op: RepetitionOp },
+    Repetition {
+        pattern: Vec<MacroMatch>,
+        separator: Option<String>,
+        op: RepetitionOp,
+    },
     /// 任意 token / 定界树（字面匹配）
     Token(TokenTree),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacroFragSpec {
-    Ident, Path, Expr, Ty, Pat, Stmt, Block, Item, Literal, Tt, Meta,
+    Ident,
+    Path,
+    Expr,
+    Ty,
+    Pat,
+    Stmt,
+    Block,
+    Item,
+    Literal,
+    Tt,
+    Meta,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -952,7 +1108,11 @@ pub enum MacroTranscribe {
     /// `$name`
     Var(Ident),
     /// `$( ... )SEP*`
-    Repetition { pattern: Vec<MacroTranscribe>, separator: Option<String>, op: RepetitionOp },
+    Repetition {
+        pattern: Vec<MacroTranscribe>,
+        separator: Option<String>,
+        op: RepetitionOp,
+    },
     Token(TokenTree),
 }
 
@@ -974,7 +1134,11 @@ pub enum Delimiter {
 #[derive(Debug, Clone)]
 pub enum TokenTree {
     Token(Token, Span),
-    Delimited { delim: Delimiter, tokens: Vec<TokenTree>, span: Span },
+    Delimited {
+        delim: Delimiter,
+        tokens: Vec<TokenTree>,
+        span: Span,
+    },
 }
 
 /// 单 token（保留原始文本）
@@ -993,28 +1157,63 @@ pub enum Token {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
-    Add, Sub, Mul, Div, Rem,
-    BitAnd, BitOr, BitXor, Shl, Shr,
-    Eq, Ne, Lt, Gt, Le, Ge,
-    And, Or,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    And,
+    Or,
 }
 
 impl BinaryOp {
     pub fn precedence(self) -> u8 {
         use BinaryOp::*;
         match self {
-            Or => 3, And => 4, BitOr => 5, BitXor => 6, BitAnd => 7,
-            Eq | Ne => 8, Lt | Gt | Le | Ge => 9,
-            Shl | Shr => 10, Add | Sub => 11, Mul | Div | Rem => 12,
+            Or => 3,
+            And => 4,
+            BitOr => 5,
+            BitXor => 6,
+            BitAnd => 7,
+            Eq | Ne => 8,
+            Lt | Gt | Le | Ge => 9,
+            Shl | Shr => 10,
+            Add | Sub => 11,
+            Mul | Div | Rem => 12,
         }
     }
     pub fn as_str(self) -> &'static str {
         use BinaryOp::*;
         match self {
-            Add => "+", Sub => "-", Mul => "*", Div => "/", Rem => "%",
-            BitAnd => "&", BitOr => "|", BitXor => "^", Shl => "<<", Shr => ">>",
-            Eq => "==", Ne => "!=", Lt => "<", Gt => ">", Le => "<=", Ge => ">=",
-            And => "&&", Or => "||",
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            Div => "/",
+            Rem => "%",
+            BitAnd => "&",
+            BitOr => "|",
+            BitXor => "^",
+            Shl => "<<",
+            Shr => ">>",
+            Eq => "==",
+            Ne => "!=",
+            Lt => "<",
+            Gt => ">",
+            Le => "<=",
+            Ge => ">=",
+            And => "&&",
+            Or => "||",
         }
     }
 }

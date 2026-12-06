@@ -3,17 +3,22 @@
 //! ```text
 //! dhv parse <file.hsl>          解析并 dump AST 摘要
 //! dhv check <file.hsl>          解析 + 类型/拓扑/投射校验
-//! dhv emit <file.hsl> -o out/   生成工程仓库（Physical Writer）
+//! dhv emit <file.hsl> -o out/   生成工程仓库（Physical Writer）+ 官方格式化（--format）
 //! dhv watch <dir>               File Watcher + 实时反编译（P6 骨架）
 //! ```
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser as ClapParser, Subcommand};
 
 #[derive(ClapParser)]
-#[command(name = "dhv", version, about = "DHV — HSL (Harness Specification Language) 编译器")]
+#[command(
+    name = "dhv",
+    version,
+    about = "DHV — HSL (Harness Specification Language) 编译器"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -36,6 +41,10 @@ enum Commands {
         /// 输出目录（默认 ./generated）
         #[arg(short, long, default_value = "generated")]
         out: PathBuf,
+        /// v0.2.73 生成后调用各语言的官方格式化器（表见 dhv-ts/src/backends/formatters.tsv）
+        /// auto = PATH 上有则格式化、缺席如实记 missing；required = 缺席即失败；off = 关闭
+        #[arg(long, value_parser = ["auto", "off", "required"], default_value = "auto")]
+        format: String,
     },
     /// 监视工程目录（双向工程：P6 骨架）
     Watch { dir: PathBuf },
@@ -50,12 +59,14 @@ fn main() {
         .spawn(move || match &cli.command {
             Commands::Parse { file, dump_values } => cmd_parse(file, *dump_values),
             Commands::Check { file } => cmd_check(file),
-            Commands::Emit { file, out } => cmd_emit(file, out),
+            Commands::Emit { file, out, format } => cmd_emit(file, out, format),
             Commands::Watch { dir } => cmd_watch(dir),
         });
     let result = match worker {
         Ok(handle) => handle.join().unwrap_or_else(|p| {
-            let msg = p.downcast_ref::<String>().cloned()
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
                 .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_else(|| "未知 panic".into());
             Err(format!("内部错误：{msg}"))
@@ -123,8 +134,12 @@ fn cmd_check(path: &Path) -> Result<(), String> {
         }
         let mut out = String::new();
         for d in &result.diags.items {
-            let hint = if d.file_hint.is_empty() { &name } else { &d.file_hint };
-            let render_src = sources.get(hint).map(|s| *s).unwrap_or("");
+            let hint = if d.file_hint.is_empty() {
+                &name
+            } else {
+                &d.file_hint
+            };
+            let render_src = sources.get(hint).copied().unwrap_or("");
             out.push_str(&dhv::diagnostics::render(d, render_src, hint));
         }
         out.push_str(&format!(
@@ -142,7 +157,35 @@ fn cmd_check(path: &Path) -> Result<(), String> {
     }
 }
 
-fn cmd_emit(path: &Path, out: &Path) -> Result<(), String> {
+/// v0.2.73 单文件的官方格式化结果 + 格式化后的落盘字节数（manifest 的 bytes 取最终内容）
+struct Emitted {
+    bytes: u64,
+    outcome: dhv::codegen::format::FormatOutcome,
+}
+
+/// 格式化结果标签（与 dhv-ts 的 formatLabel 同文案：工具真跑过 / 如实标注，不冒充）
+fn format_label(o: &dhv::codegen::format::FormatOutcome) -> String {
+    use dhv::codegen::format::FormatStatus as S;
+    match o.status {
+        S::Formatted => format!(" · 格式✓ {}（已改写）", o.tool),
+        S::Unchanged => format!(" · 格式✓ {}", o.tool),
+        S::Missing => format!(" · 未格式化（缺 {}）", o.tool),
+        S::Error => format!(
+            " · 格式✗ {}{}",
+            o.tool,
+            o.detail
+                .as_deref()
+                .map(|d| format!("：{}", d.chars().take(100).collect::<String>()))
+                .unwrap_or_default()
+        ),
+        S::None => String::new(),
+    }
+}
+
+fn cmd_emit(path: &Path, out: &Path, format_mode: &str) -> Result<(), String> {
+    use dhv::codegen::format::{self, FormatMode, FormatStatus};
+    let mode = FormatMode::parse(format_mode)
+        .ok_or_else(|| format!("--format 只接受 auto | off | required，收到 \"{format_mode}\""))?;
     let src = read_source(path)?;
     let name = path.display().to_string();
     let result = dhv::compile(&name, &src);
@@ -154,17 +197,60 @@ fn cmd_emit(path: &Path, out: &Path) -> Result<(), String> {
         println!("（无 project 投射声明，未生成文件）");
         return Ok(());
     }
+    // 官方格式化（Lint 第 1 层）：写盘之后立即执行，manifest 记录的是最终落盘内容
+    let table = if mode == FormatMode::Off {
+        format::FormatTable::new()
+    } else {
+        format::load_table()?
+    };
     fs::create_dir_all(out).map_err(|e| format!("创建输出目录失败: {e}"))?;
+    let mut emitted: HashMap<&str, Emitted> = HashMap::new();
+    let mut tally = [0usize; 4]; // 已格式化 / 缺席 / 出错 / 无单文件格式化器
     for f in &result.files {
         let target = out.join(&f.path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
         }
-        fs::write(&target, &f.content).map_err(|e| format!("写入 {} 失败: {e}", target.display()))?;
-        println!("✓ {} -> {}", f.lang, target.display());
+        fs::write(&target, &f.content)
+            .map_err(|e| format!("写入 {} 失败: {e}", target.display()))?;
+        let outcome = match table.get(&f.lang) {
+            Some(spec) => format::format_file(spec, &target, std::time::Duration::from_secs(120)),
+            None => format::FormatOutcome {
+                status: FormatStatus::None,
+                tool: "—".into(),
+                detail: None,
+            },
+        };
+        match outcome.status {
+            FormatStatus::Formatted | FormatStatus::Unchanged => tally[0] += 1,
+            FormatStatus::Missing => tally[1] += 1,
+            FormatStatus::Error => tally[2] += 1,
+            FormatStatus::None => tally[3] += 1,
+        }
+        println!(
+            "✓ {} -> {}{}",
+            f.lang,
+            target.display(),
+            format_label(&outcome)
+        );
+        let bytes = fs::metadata(&target)
+            .map(|m| m.len())
+            .unwrap_or(f.content.len() as u64);
+        emitted.insert(f.path.as_str(), Emitted { bytes, outcome });
     }
-    println!("\n完成: {} 个文件（已注入 @dhv:source-map 围栏，逻辑层可自由修改并实时回写）", result.files.len());
-    write_manifest(out, &name, &result.files)?;
+    println!(
+        "\n完成: {} 个文件（已注入 @dhv:source-map 围栏，逻辑层可自由修改并实时回写）· 官方格式化（--format {}）：{} 个已格式化 · {} 个格式化器缺席 · {} 个出错 · {} 个无单文件格式化器",
+        result.files.len(), format_mode, tally[0], tally[1], tally[2], tally[3]
+    );
+    write_manifest(out, &name, &result.files, &emitted)?;
+    if mode == FormatMode::Required && tally[1] + tally[2] > 0 {
+        return Err(format!(
+            "--format required：{} 个文件未通过官方格式化（{} 个格式化器缺席 · {} 个出错）",
+            tally[1] + tally[2],
+            tally[1],
+            tally[2]
+        ));
+    }
     Ok(())
 }
 
@@ -189,19 +275,44 @@ fn json_str(s: &str) -> String {
 
 /// 写 manifest.json：与 dhv-ts 的 emit 产物同形（path / lang / items + 围栏协议）。
 /// Rust 版此前不产出 manifest —— CI 与下游脚本无法机读本工具链投射了什么。
-fn write_manifest(out: &Path, entry: &str, files: &[dhv::codegen::GeneratedFile]) -> Result<(), String> {
+fn write_manifest(
+    out: &Path,
+    entry: &str,
+    files: &[dhv::codegen::GeneratedFile],
+    emitted: &HashMap<&str, Emitted>,
+) -> Result<(), String> {
+    use dhv::codegen::format::FormatOutcome;
     let mut sorted: Vec<&dhv::codegen::GeneratedFile> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     let mut rows = Vec::with_capacity(sorted.len());
     for f in &sorted {
         let items: Vec<String> = f.items.iter().map(|i| json_str(i)).collect();
+        let (bytes, outcome) = match emitted.get(f.path.as_str()) {
+            Some(e) => (e.bytes, &e.outcome),
+            None => (
+                f.content.len() as u64,
+                &FormatOutcome {
+                    status: dhv::codegen::format::FormatStatus::None,
+                    tool: String::new(),
+                    detail: None,
+                },
+            ),
+        };
+        let detail = outcome
+            .detail
+            .as_deref()
+            .map(|d| format!(", \"format_detail\": {}", json_str(d)))
+            .unwrap_or_default();
         rows.push(format!(
-            "    {{ \"path\": {}, \"lang\": {}, \"bytes\": {}, \"items\": [{}], \"generated_kernel\": {} }}",
+            "    {{ \"path\": {}, \"lang\": {}, \"bytes\": {}, \"items\": [{}], \"generated_kernel\": {}, \"format_status\": \"{}\", \"format_tool\": {}{} }}",
             json_str(&f.path),
             json_str(&f.lang),
-            f.content.len(),
+            bytes,
             items.join(", "),
-            f.is_generated_kernel
+            f.is_generated_kernel,
+            outcome.status.as_str(),
+            json_str(&outcome.tool),
+            detail
         ));
     }
     let generated_at = std::time::SystemTime::now()
@@ -234,8 +345,13 @@ fn write_manifest(out: &Path, entry: &str, files: &[dhv::codegen::GeneratedFile]
 
 fn cmd_watch(dir: &Path) -> Result<(), String> {
     // P6 骨架：notify 文件监听 + SourceMap 反编译回写
-    println!("dhv watch: 监视 {}（P6 双向工程骨架 — File Watcher 将在 P6 完整版落地）", dir.display());
-    println!("流程: 物理文件变化 → 提取 @dhv:source-map 围栏 → 逆向解析 → 回写 HSL → 重新编译+Lint");
+    println!(
+        "dhv watch: 监视 {}（P6 双向工程骨架 — File Watcher 将在 P6 完整版落地）",
+        dir.display()
+    );
+    println!(
+        "流程: 物理文件变化 → 提取 @dhv:source-map 围栏 → 逆向解析 → 回写 HSL → 重新编译+Lint"
+    );
     Ok(())
 }
 
@@ -243,9 +359,20 @@ fn cmd_watch(dir: &Path) -> Result<(), String> {
 /// source map 保序依赖 walk 顺序与 pest 解析顺序一致（语句序列）。
 /// v0.2.56 三族扩展：int / float（IEEE754 位模式）/ string（统一转义 repr）。
 enum LitDump {
-    Int { raw: String, value: String, suffix: String },
-    Float { raw: String, bits: String, suffix: String },
-    Str { raw: String, value: String },
+    Int {
+        raw: String,
+        value: String,
+        suffix: String,
+    },
+    Float {
+        raw: String,
+        bits: String,
+        suffix: String,
+    },
+    Str {
+        raw: String,
+        value: String,
+    },
 }
 
 fn collect_literals(file: &dhv::ast::SourceFile) -> Vec<LitDump> {
@@ -253,19 +380,37 @@ fn collect_literals(file: &dhv::ast::SourceFile) -> Vec<LitDump> {
     let mut out = Vec::new();
     let push = |l: &Literal, out: &mut Vec<LitDump>| {
         match &l.kind {
-            LiteralKind::Int { value, suffix, overflow } => {
-                let suffix_str = suffix.map(|s| match s {
-                    IntSuffix::I8 => "u i8", IntSuffix::I16 => "u i16", IntSuffix::I32 => "u i32",
-                    IntSuffix::I64 => "u i64", IntSuffix::I128 => "u i128", IntSuffix::Isize => "u isize",
-                    IntSuffix::U8 => "u u8", IntSuffix::U16 => "u u16", IntSuffix::U32 => "u u32",
-                    IntSuffix::U64 => "u u64", IntSuffix::U128 => "u u128", IntSuffix::Usize => "u usize",
-                }).unwrap_or("");
+            LiteralKind::Int {
+                value,
+                suffix,
+                overflow,
+            } => {
+                let suffix_str = suffix
+                    .map(|s| match s {
+                        IntSuffix::I8 => "u i8",
+                        IntSuffix::I16 => "u i16",
+                        IntSuffix::I32 => "u i32",
+                        IntSuffix::I64 => "u i64",
+                        IntSuffix::I128 => "u i128",
+                        IntSuffix::Isize => "u isize",
+                        IntSuffix::U8 => "u u8",
+                        IntSuffix::U16 => "u u16",
+                        IntSuffix::U32 => "u u32",
+                        IntSuffix::U64 => "u u64",
+                        IntSuffix::U128 => "u u128",
+                        IntSuffix::Usize => "u usize",
+                    })
+                    .unwrap_or("");
                 let value_str = if *overflow {
                     format!("OVERFLOW({})", l.raw)
                 } else {
                     value.to_string()
                 };
-                out.push(LitDump::Int { raw: l.raw.clone(), value: value_str, suffix: suffix_str.to_string() });
+                out.push(LitDump::Int {
+                    raw: l.raw.clone(),
+                    value: value_str,
+                    suffix: suffix_str.to_string(),
+                });
             }
             LiteralKind::Float { value, suffix } => {
                 // IEEE754 位模式：双端唯一可靠的浮点值等价判据（字符串格式化
@@ -276,10 +421,20 @@ fn collect_literals(file: &dhv::ast::SourceFile) -> Vec<LitDump> {
                     Some(FloatSuffix::F64) => "f64",
                     None => "",
                 };
-                out.push(LitDump::Float { raw: l.raw.clone(), bits, suffix: suffix_str.to_string() });
+                out.push(LitDump::Float {
+                    raw: l.raw.clone(),
+                    bits,
+                    suffix: suffix_str.to_string(),
+                });
             }
-            LiteralKind::Str { value, raw_string: _ } => {
-                out.push(LitDump::Str { raw: l.raw.clone(), value: escape_for_dump(value) });
+            LiteralKind::Str {
+                value,
+                raw_string: _,
+            } => {
+                out.push(LitDump::Str {
+                    raw: l.raw.clone(),
+                    value: escape_for_dump(value),
+                });
             }
             _ => {}
         }
@@ -319,8 +474,39 @@ fn walk_item_lits(
     use dhv::ast::*;
     match item {
         Item::Fn(f) => {
+            walk_params_lits(&f.params, push, out);
             if let Some(body) = &f.body {
                 walk_block_lits(body, push, out);
+            }
+        }
+        // v0.2.73：impl / trait 方法体此前落在 `_ => {}` —— `impl` 块、trait 默认方法里的
+        // 字面量从不进 --dump-values（dhv-ts 侧同样漏走，两侧「一致地看不见」）
+        Item::Impl(im) => {
+            for it in &im.items {
+                match it {
+                    ImplItem::Fn(f) => {
+                        walk_params_lits(&f.params, push, out);
+                        if let Some(body) = &f.body {
+                            walk_block_lits(body, push, out);
+                        }
+                    }
+                    ImplItem::Const(c) => walk_expr_lits(&c.value, push, out),
+                    ImplItem::TypeAlias(_) => {}
+                }
+            }
+        }
+        Item::Trait(t) => {
+            for it in &t.items {
+                match it {
+                    TraitItem::Fn(f) => {
+                        walk_params_lits(&f.params, push, out);
+                        if let Some(body) = &f.body {
+                            walk_block_lits(body, push, out);
+                        }
+                    }
+                    TraitItem::Const(c) => walk_expr_lits(&c.value, push, out),
+                    TraitItem::FnSig(_) | TraitItem::TypeAlias(_) => {}
+                }
             }
         }
         Item::Const(c) => walk_expr_lits(&c.value, push, out),
@@ -332,6 +518,7 @@ fn walk_item_lits(
             }
         }
         Item::Graph(g) => {
+            walk_params_lits(&g.params, push, out);
             for gs in &g.body {
                 match gs {
                     GraphStmt::Node(n) => {
@@ -360,6 +547,19 @@ fn walk_item_lits(
         }
         Item::Export(inner) => walk_item_lits(&inner.item, push, out),
         _ => {}
+    }
+}
+
+/// 函数 / graph 形参位模式里的字面量（`fn f((a, 1): ..)`、闭包 `|3|` 等）。
+fn walk_params_lits(
+    params: &[dhv::ast::Param],
+    push: &dyn Fn(&dhv::ast::Literal, &mut Vec<LitDump>),
+    out: &mut Vec<LitDump>,
+) {
+    for p in params {
+        if let dhv::ast::ParamKind::Pattern(pt) = &p.kind {
+            walk_pattern_lits(pt, push, out);
+        }
     }
 }
 
@@ -463,35 +663,64 @@ fn walk_expr_lits(
         }
         Slice { base, range, .. } => {
             walk_expr_lits(base, push, out);
-            if let Some(lo) = &range.lo { walk_expr_lits(lo, push, out); }
-            if let Some(hi) = &range.hi { walk_expr_lits(hi, push, out); }
+            if let Some(lo) = &range.lo {
+                walk_expr_lits(lo, push, out);
+            }
+            if let Some(hi) = &range.hi {
+                walk_expr_lits(hi, push, out);
+            }
         }
         Range(r) => {
-            if let Some(lo) = &r.lo { walk_expr_lits(lo, push, out); }
-            if let Some(hi) = &r.hi { walk_expr_lits(hi, push, out); }
+            if let Some(lo) = &r.lo {
+                walk_expr_lits(lo, push, out);
+            }
+            if let Some(hi) = &r.hi {
+                walk_expr_lits(hi, push, out);
+            }
         }
         Cast { expr, .. } => walk_expr_lits(expr, push, out),
         Assign { lhs, rhs } | CompoundAssign { lhs, rhs, .. } => {
             walk_expr_lits(lhs, push, out);
             walk_expr_lits(rhs, push, out);
         }
-        Closure { body, .. } => walk_expr_lits(body, push, out),
-        If { cond, then, else_, .. } => {
+        // v0.2.73：闭包形参模式进入 dump（此前只走 body；dhv-ts 侧一直在收集，`|x| 1`
+        // 之外带字面量模式的闭包会让两侧序列错位）
+        Closure { params, body, .. } => {
+            walk_params_lits(params, push, out);
+            walk_expr_lits(body, push, out);
+        }
+        If {
+            cond, then, else_, ..
+        } => {
             walk_expr_lits(cond, push, out);
             walk_block_lits(then, push, out);
-            if let Some(el) = else_ { walk_expr_lits(el, push, out); }
+            if let Some(el) = else_ {
+                walk_expr_lits(el, push, out);
+            }
         }
-        IfLet { pattern, expr, then, else_, .. } => {
+        IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+            ..
+        } => {
             walk_pattern_lits(pattern, push, out);
             walk_expr_lits(expr, push, out);
             walk_block_lits(then, push, out);
-            if let Some(el) = else_ { walk_expr_lits(el, push, out); }
+            if let Some(el) = else_ {
+                walk_expr_lits(el, push, out);
+            }
         }
-        Match { scrutinee, arms, .. } => {
+        Match {
+            scrutinee, arms, ..
+        } => {
             walk_expr_lits(scrutinee, push, out);
             for arm in arms {
                 walk_pattern_lits(&arm.pattern, push, out);
-                if let Some(g) = &arm.guard { walk_expr_lits(g, push, out); }
+                if let Some(g) = &arm.guard {
+                    walk_expr_lits(g, push, out);
+                }
                 walk_expr_lits(&arm.body, push, out);
             }
         }
@@ -499,15 +728,31 @@ fn walk_expr_lits(
         // v0.2.73：`For` 从本臂移出 —— 此前这里已匹配 `For { body, .. }`，下方带
         // pattern/iter 的 For 臂永不可达：for 循环 iter / 模式里的字面量从不进
         // --dump-values（dhv-ts run_value_conformance.ts 的 'for' 分支一直在走）
-        Loop { body, .. } | While { body, .. } => {
+        // v0.2.73：`Loop { body, .. } | While { body, .. }` 曾把 while 的条件一并丢弃
+        // （`while i < 3` 的 3 不进 dump）；dhv-ts 侧一直在收集 cond
+        Loop { body, .. } => {
             walk_block_lits(body, push, out);
         }
-        WhileLet { pattern, expr, body, .. } => {
+        While { cond, body, .. } => {
+            walk_expr_lits(cond, push, out);
+            walk_block_lits(body, push, out);
+        }
+        WhileLet {
+            pattern,
+            expr,
+            body,
+            ..
+        } => {
             walk_pattern_lits(pattern, push, out);
             walk_expr_lits(expr, push, out);
             walk_block_lits(body, push, out);
         }
-        For { pattern, iter, body, .. } => {
+        For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
             walk_pattern_lits(pattern, push, out);
             walk_expr_lits(iter, push, out);
             walk_block_lits(body, push, out);
@@ -518,13 +763,20 @@ fn walk_expr_lits(
                 walk_expr_lits(i, push, out);
             }
         }
-        Struct { fields, .. } => {
+        // v0.2.73：`[0; 256]` 重复数组的两操作数此前落在 `_ => {}`
+        ArrayRepeat { elem, count } => {
+            walk_expr_lits(elem, push, out);
+            walk_expr_lits(count, push, out);
+        }
+        // v0.2.73：`..base` 功能更新基表达式进入 dump（此前只走具名field 的值）
+        Struct { fields, spread, .. } => {
             for f in fields {
                 if let Some(v) = &f.value {
                     walk_expr_lits(v, push, out);
-                } else if let dhv::ast::FieldIndex::Named(n) = &f.name {
-                    let _ = n; // 简写字段无字面量
                 }
+            }
+            if let Some(base) = spread {
+                walk_expr_lits(base, push, out);
             }
         }
         Macro { args, .. } => {

@@ -11,11 +11,16 @@ use crate::codegen::{CodegenBackend, CodegenContext};
 pub struct RustBackend;
 
 impl CodegenBackend for RustBackend {
-    fn lang(&self) -> &'static str { "rust" }
+    fn lang(&self) -> &'static str {
+        "rust"
+    }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
-        out.push_str(&format!("// {}\n", crate::sourcemap::generated_header("rust")));
+        out.push_str(&format!(
+            "// {}\n",
+            crate::sourcemap::generated_header("rust")
+        ));
         match item {
             Item::Struct(s) => {
                 out.push_str("#[derive(Debug, Clone)]\n");
@@ -31,7 +36,13 @@ impl CodegenBackend for RustBackend {
                     }
                     StructKind::Tuple(fields) => {
                         out.push('(');
-                        out.push_str(&fields.iter().map(|f| rs_type(&f.ty)).collect::<Vec<_>>().join(", "));
+                        out.push_str(
+                            &fields
+                                .iter()
+                                .map(|f| rs_type(&f.ty))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        );
                         out.push_str(");\n");
                     }
                     StructKind::Unit => out.push_str(";\n"),
@@ -51,7 +62,11 @@ impl CodegenBackend for RustBackend {
                             out.push_str("    },\n");
                         }
                         StructKind::Tuple(fields) => {
-                            let inner = fields.iter().map(|f| rs_type(&f.ty)).collect::<Vec<_>>().join(", ");
+                            let inner = fields
+                                .iter()
+                                .map(|f| rs_type(&f.ty))
+                                .collect::<Vec<_>>()
+                                .join(", ");
                             out.push_str(&format!("    {}({}),\n", v.name.name, inner));
                         }
                         StructKind::Unit => out.push_str(&format!("    {},\n", v.name.name)),
@@ -63,12 +78,20 @@ impl CodegenBackend for RustBackend {
                 out.push_str(&format!("pub trait {} {{\n", t.name.name));
                 for ti in &t.items {
                     if let TraitItem::FnSig(sig) = ti {
-                        let ret = sig.ret.as_ref().map(|t| format!(" -> {}", rs_type(t))).unwrap_or_default();
+                        let ret = sig
+                            .ret
+                            .as_ref()
+                            .map(|t| format!(" -> {}", rs_type(t)))
+                            .unwrap_or_default();
                         out.push_str(&format!(
                             "    {}fn {}({}){};\n",
                             if sig.is_async { "async " } else { "" },
                             sig.name.name,
-                            sig.params.iter().map(rs_param).collect::<Vec<_>>().join(", "),
+                            sig.params
+                                .iter()
+                                .map(rs_param)
+                                .collect::<Vec<_>>()
+                                .join(", "),
                             ret
                         ));
                     }
@@ -76,7 +99,11 @@ impl CodegenBackend for RustBackend {
                 out.push_str("}\n");
             }
             Item::Fn(f) => {
-                let ret = f.ret.as_ref().map(|t| format!(" -> {}", rs_type(t))).unwrap_or_default();
+                let ret = f
+                    .ret
+                    .as_ref()
+                    .map(|t| format!(" -> {}", rs_type(t)))
+                    .unwrap_or_default();
                 out.push_str(&format!(
                     "pub {}fn {}({}){} {{\n",
                     if f.is_async { "async " } else { "" },
@@ -92,13 +119,21 @@ impl CodegenBackend for RustBackend {
             }
             Item::Impl(imp) => {
                 if let Some(trait_ty) = &imp.trait_ty {
-                    out.push_str(&format!("impl {} for {} {{\n", rs_type(trait_ty), rs_type(&imp.self_ty)));
+                    out.push_str(&format!(
+                        "impl {} for {} {{\n",
+                        rs_type(trait_ty),
+                        rs_type(&imp.self_ty)
+                    ));
                 } else {
                     out.push_str(&format!("impl {} {{\n", rs_type(&imp.self_ty)));
                 }
                 for ii in &imp.items {
                     if let ImplItem::Fn(f) = ii {
-                        let ret = f.ret.as_ref().map(|t| format!(" -> {}", rs_type(t))).unwrap_or_default();
+                        let ret = f
+                            .ret
+                            .as_ref()
+                            .map(|t| format!(" -> {}", rs_type(t)))
+                            .unwrap_or_default();
                         out.push_str(&format!(
                             "    {}fn {}({}){} {{\n",
                             if f.is_async { "async " } else { "" },
@@ -116,7 +151,12 @@ impl CodegenBackend for RustBackend {
                 out.push_str("}\n");
             }
             Item::Const(c) => {
-                out.push_str(&format!("pub const {}: {} = {};\n", c.name.name, rs_type(&c.ty), emit_expr_rs(&c.value)));
+                out.push_str(&format!(
+                    "pub const {}: {} = {};\n",
+                    c.name.name,
+                    rs_type(&c.ty),
+                    emit_expr_rs(&c.value)
+                ));
             }
             Item::TypeAlias(t) => {
                 out.push_str(&format!("pub type {} = {};\n", t.name.name, rs_type(&t.ty)));
@@ -131,7 +171,10 @@ impl CodegenBackend for RustBackend {
                 out.push_str("    unimplemented!()\n}\n");
             }
             _ => {
-                return Err(format!("rust 后端暂不支持 {}", crate::ast::item_kind_name(item)));
+                return Err(format!(
+                    "rust 后端暂不支持 {}",
+                    crate::ast::item_kind_name(item)
+                ));
             }
         }
         Ok(out)
@@ -145,13 +188,22 @@ impl CodegenBackend for RustBackend {
 pub fn rs_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Path(p) => {
-            let name = p.path.segments.last().map(|s| s.name.clone()).unwrap_or_default();
+            let name = p
+                .path
+                .segments
+                .last()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             let generic_part = if p.generic_args.is_empty() {
                 String::new()
             } else {
                 format!(
                     "<{}>",
-                    p.generic_args.iter().map(map_generic).collect::<Vec<_>>().join(", ")
+                    p.generic_args
+                        .iter()
+                        .map(map_generic)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )
             };
             format!("{name}{generic_part}")
@@ -159,7 +211,10 @@ pub fn rs_type(ty: &Type) -> String {
         TypeKind::Ref { mutable, inner } => {
             format!("&{}{}", if *mutable { "mut " } else { "" }, rs_type(inner))
         }
-        TypeKind::Tuple(elems) => format!("({})", elems.iter().map(rs_type).collect::<Vec<_>>().join(", ")),
+        TypeKind::Tuple(elems) => format!(
+            "({})",
+            elems.iter().map(rs_type).collect::<Vec<_>>().join(", ")
+        ),
         TypeKind::Array { elem, len } => match &len.kind {
             ConstArgKind::Literal(lit) => format!("[{}; {}]", rs_type(elem), lit.raw),
             ConstArgKind::Block(_) => format!("[{}; N]", rs_type(elem)),
@@ -167,15 +222,30 @@ pub fn rs_type(ty: &Type) -> String {
         TypeKind::Slice(elem) => format!("[{}]", rs_type(elem)),
         TypeKind::Never => "!".into(),
         TypeKind::FnPtr { params, ret } => {
-            let ret_s = ret.as_ref().map(|t| format!(" -> {}", rs_type(t))).unwrap_or_default();
-            format!("fn({}){}", params.iter().map(rs_type).collect::<Vec<_>>().join(", "), ret_s)
+            let ret_s = ret
+                .as_ref()
+                .map(|t| format!(" -> {}", rs_type(t)))
+                .unwrap_or_default();
+            format!(
+                "fn({}){}",
+                params.iter().map(rs_type).collect::<Vec<_>>().join(", "),
+                ret_s
+            )
         }
         TypeKind::DynTrait(bounds) => {
-            let traits = bounds.iter().map(|b| rs_type(&b.ty)).collect::<Vec<_>>().join(" + ");
+            let traits = bounds
+                .iter()
+                .map(|b| rs_type(&b.ty))
+                .collect::<Vec<_>>()
+                .join(" + ");
             format!("dyn {traits}")
         }
         TypeKind::ImplTrait(bounds) => {
-            let traits = bounds.iter().map(|b| rs_type(&b.ty)).collect::<Vec<_>>().join(" + ");
+            let traits = bounds
+                .iter()
+                .map(|b| rs_type(&b.ty))
+                .collect::<Vec<_>>()
+                .join(" + ");
             format!("impl {traits}")
         }
         TypeKind::Infer => "_".into(),
@@ -205,7 +275,11 @@ fn rs_param(p: &Param) -> String {
     let pat = match &p.kind {
         ParamKind::Pattern(pat) => match &pat.kind {
             PatternKind::Ident { mutable, name, .. } => {
-                if *mutable { format!("mut {}", name.name) } else { name.name.clone() }
+                if *mutable {
+                    format!("mut {}", name.name)
+                } else {
+                    name.name.clone()
+                }
             }
             _ => "arg".to_string(),
         },
@@ -227,16 +301,26 @@ fn emit_block_rs(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
             Stmt::Let(l) => {
                 let mut_prefix = if l.mutable { "mut " } else { "" };
                 let pat = rs_pattern(&l.pattern);
-                let ty_part = l.ty.as_ref().map(|t| format!(": {}", rs_type(t))).unwrap_or_default();
+                let ty_part =
+                    l.ty.as_ref()
+                        .map(|t| format!(": {}", rs_type(t)))
+                        .unwrap_or_default();
                 match &l.init {
-                    Some(init) => out.push_str(&format!("{pad}let {}{pat}{ty_part} = {};\n", mut_prefix, emit_expr_rs(init))),
+                    Some(init) => out.push_str(&format!(
+                        "{pad}let {}{pat}{ty_part} = {};\n",
+                        mut_prefix,
+                        emit_expr_rs(init)
+                    )),
                     None => out.push_str(&format!("{pad}let {}{pat}{ty_part};\n", mut_prefix)),
                 }
                 if let Some(els) = &l.else_block {
-                    out.push_str(&format!("{} else ", emit_expr_rs(&Expr {
-                        kind: ExprKind::Block(els.clone()),
-                        span: els.span,
-                    })));
+                    out.push_str(&format!(
+                        "{} else ",
+                        emit_expr_rs(&Expr {
+                            kind: ExprKind::Block(els.clone()),
+                            span: els.span,
+                        })
+                    ));
                 }
             }
             Stmt::Expr { expr, .. } => {
@@ -283,7 +367,11 @@ fn emit_stmt_expr_rs(expr: &Expr, pad: &str) -> String {
                     if let ExprKind::Block(b) = &els.kind {
                         out.push_str(&emit_block_rs(b, pad.len() / 4 + 1, false));
                     } else {
-                        out.push_str(&format!("{}{}\n", "    ".repeat(pad.len() / 4 + 1), emit_expr_rs(els)));
+                        out.push_str(&format!(
+                            "{}{}\n",
+                            "    ".repeat(pad.len() / 4 + 1),
+                            emit_expr_rs(els)
+                        ));
                     }
                     out.push_str(&format!("{}}}\n", pad));
                 }
@@ -296,10 +384,17 @@ fn emit_stmt_expr_rs(expr: &Expr, pad: &str) -> String {
             let mut out = String::new();
             out.push_str(&format!("{}match {} {{\n", pad, emit_expr_rs(scrutinee)));
             for arm in arms {
-                let guard = arm.guard.as_ref()
+                let guard = arm
+                    .guard
+                    .as_ref()
                     .map(|g| format!(" if {}", emit_expr_rs(g)))
                     .unwrap_or_default();
-                out.push_str(&format!("{}    {}{} => ", pad, rs_pattern(&arm.pattern), guard));
+                out.push_str(&format!(
+                    "{}    {}{} => ",
+                    pad,
+                    rs_pattern(&arm.pattern),
+                    guard
+                ));
                 if let ExprKind::Block(b) = &arm.body.kind {
                     out.push_str("{\n");
                     out.push_str(&emit_block_rs(b, pad.len() / 4 + 2, false));
@@ -318,16 +413,36 @@ fn emit_stmt_expr_rs(expr: &Expr, pad: &str) -> String {
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::WhileLet { pattern, expr, body, .. } => {
+        ExprKind::WhileLet {
+            pattern,
+            expr,
+            body,
+            ..
+        } => {
             let mut out = String::new();
-            out.push_str(&format!("{}while let {} = {} {{\n", pad, rs_pattern(pattern), emit_expr_rs(expr)));
+            out.push_str(&format!(
+                "{}while let {} = {} {{\n",
+                pad,
+                rs_pattern(pattern),
+                emit_expr_rs(expr)
+            ));
             out.push_str(&emit_block_rs(body, pad.len() / 4 + 1, true));
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::For { pattern, iter, body, .. } => {
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
             let mut out = String::new();
-            out.push_str(&format!("{}for {} in {} {{\n", pad, rs_pattern(pattern), emit_expr_rs(iter)));
+            out.push_str(&format!(
+                "{}for {} in {} {{\n",
+                pad,
+                rs_pattern(pattern),
+                emit_expr_rs(iter)
+            ));
             out.push_str(&emit_block_rs(body, pad.len() / 4 + 1, true));
             out.push_str(&format!("{}}}\n", pad));
             out
@@ -339,9 +454,19 @@ fn emit_stmt_expr_rs(expr: &Expr, pad: &str) -> String {
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             let mut out = String::new();
-            out.push_str(&format!("{}if let {} = {} {{\n", pad, rs_pattern(pattern), emit_expr_rs(expr)));
+            out.push_str(&format!(
+                "{}if let {} = {} {{\n",
+                pad,
+                rs_pattern(pattern),
+                emit_expr_rs(expr)
+            ));
             out.push_str(&emit_block_rs(then, pad.len() / 4 + 1, false));
             if let Some(els) = else_ {
                 if let ExprKind::If { .. } = &els.kind {
@@ -352,7 +477,11 @@ fn emit_stmt_expr_rs(expr: &Expr, pad: &str) -> String {
                     if let ExprKind::Block(b) = &els.kind {
                         out.push_str(&emit_block_rs(b, pad.len() / 4 + 1, false));
                     } else {
-                        out.push_str(&format!("{}{}\n", "    ".repeat(pad.len() / 4 + 1), emit_expr_rs(els)));
+                        out.push_str(&format!(
+                            "{}{}\n",
+                            "    ".repeat(pad.len() / 4 + 1),
+                            emit_expr_rs(els)
+                        ));
                     }
                     out.push_str(&format!("{}}}\n", pad));
                 }
@@ -393,7 +522,11 @@ fn rs_pattern(pat: &Pattern) -> String {
             let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
             segs.join("::")
         }
-        PatternKind::TupleStruct { path, elems, rest_at } => {
+        PatternKind::TupleStruct {
+            path,
+            elems,
+            rest_at,
+        } => {
             let name: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
             let inner: Vec<String> = elems.iter().map(rs_pattern).collect();
             let rest = if let Some(pos) = rest_at {
@@ -408,10 +541,18 @@ fn rs_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Struct { path, fields, rest } => {
             let name: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
-            let fields_str = fields.iter().map(|f| {
-                let pat = f.pattern.as_ref().map(|p| rs_pattern(p)).unwrap_or_else(|| f.name.name.clone());
-                format!("{}: {}", f.name.name, pat)
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let pat = f
+                        .pattern
+                        .as_ref()
+                        .map(|p| rs_pattern(p))
+                        .unwrap_or_else(|| f.name.name.clone());
+                    format!("{}: {}", f.name.name, pat)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let rest_str = if *rest { ", .." } else { "" };
             format!("{} {{ {}{} }}", name.join("::"), fields_str, rest_str)
         }
@@ -426,9 +567,7 @@ fn rs_pattern(pat: &Pattern) -> String {
             };
             format!("({})", rest.join(", "))
         }
-        PatternKind::Or(pats) => {
-            pats.iter().map(rs_pattern).collect::<Vec<_>>().join(" | ")
-        }
+        PatternKind::Or(pats) => pats.iter().map(rs_pattern).collect::<Vec<_>>().join(" | "),
         PatternKind::Range { lo, hi, inclusive } => {
             let op = if *inclusive { "..=" } else { ".." };
             format!("{} {} {}", rs_pattern(lo), op, rs_pattern(hi))
@@ -449,7 +588,12 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
             segs.join("::")
         }
         ExprKind::Binary { op, lhs, rhs } => {
-            format!("({} {} {})", emit_expr_rs(lhs), op.as_str(), emit_expr_rs(rhs))
+            format!(
+                "({} {} {})",
+                emit_expr_rs(lhs),
+                op.as_str(),
+                emit_expr_rs(rhs)
+            )
         }
         ExprKind::Unary { op, operand } => format!("{}{}", op.as_str(), emit_expr_rs(operand)),
         ExprKind::Call { callee, args } => {
@@ -459,11 +603,23 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
                 args.iter().map(emit_expr_rs).collect::<Vec<_>>().join(", ")
             )
         }
-        ExprKind::MethodCall { receiver, method, generic_args, args } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            generic_args,
+            args,
+        } => {
             let turbo = if generic_args.is_empty() {
                 String::new()
             } else {
-                format!("::<{}>", generic_args.iter().map(map_generic).collect::<Vec<_>>().join(", "))
+                format!(
+                    "::<{}>",
+                    generic_args
+                        .iter()
+                        .map(map_generic)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             };
             format!(
                 "{}.{}{}({})",
@@ -485,8 +641,16 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
         }
         ExprKind::Slice { base, range } => {
             let base_str = emit_expr_rs(base);
-            let lo = range.lo.as_ref().map(|e| emit_expr_rs(e)).unwrap_or_default();
-            let hi = range.hi.as_ref().map(|e| emit_expr_rs(e)).unwrap_or_default();
+            let lo = range
+                .lo
+                .as_ref()
+                .map(|e| emit_expr_rs(e))
+                .unwrap_or_default();
+            let hi = range
+                .hi
+                .as_ref()
+                .map(|e| emit_expr_rs(e))
+                .unwrap_or_default();
             if range.inclusive {
                 format!("{}[{}..={} ]", base_str, lo, hi)
             } else {
@@ -503,7 +667,12 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
             format!("{} = {}", emit_expr_rs(lhs), emit_expr_rs(rhs))
         }
         ExprKind::CompoundAssign { op, lhs, rhs } => {
-            format!("{} {}= {}", emit_expr_rs(lhs), op.as_str(), emit_expr_rs(rhs))
+            format!(
+                "{} {}= {}",
+                emit_expr_rs(lhs),
+                op.as_str(),
+                emit_expr_rs(rhs)
+            )
         }
         ExprKind::If { cond, then, else_ } => {
             let mut out = String::new();
@@ -527,9 +696,18 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
             }
             out
         }
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             let mut out = String::new();
-            out.push_str(&format!("if let {} = {} {{ ", rs_pattern(pattern), emit_expr_rs(expr)));
+            out.push_str(&format!(
+                "if let {} = {} {{ ",
+                rs_pattern(pattern),
+                emit_expr_rs(expr)
+            ));
             out.push_str(&emit_block_rs(then, 0, false));
             if let Some(els) = else_ {
                 if let ExprKind::If { .. } = &els.kind {
@@ -553,7 +731,9 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
             let mut out = String::new();
             out.push_str(&format!("match {} {{ ", emit_expr_rs(scrutinee)));
             for arm in arms {
-                let guard = arm.guard.as_ref()
+                let guard = arm
+                    .guard
+                    .as_ref()
                     .map(|g| format!(" if {}", emit_expr_rs(g)))
                     .unwrap_or_default();
                 out.push_str(&format!("{}{} => ", rs_pattern(&arm.pattern), guard));
@@ -569,48 +749,108 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
             out
         }
         ExprKind::Loop { body, label } => {
-            let label_str = label.as_ref().map(|l| format!("'{}: ", l.name)).unwrap_or_default();
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("'{}: ", l.name))
+                .unwrap_or_default();
             format!("{}loop {{ {} }}", label_str, emit_block_rs(body, 0, true))
         }
         ExprKind::While { cond, body, label } => {
-            let label_str = label.as_ref().map(|l| format!("'{}: ", l.name)).unwrap_or_default();
-            format!("{}while {} {{ {} }}", label_str, emit_expr_rs(cond), emit_block_rs(body, 0, true))
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("'{}: ", l.name))
+                .unwrap_or_default();
+            format!(
+                "{}while {} {{ {} }}",
+                label_str,
+                emit_expr_rs(cond),
+                emit_block_rs(body, 0, true)
+            )
         }
-        ExprKind::WhileLet { pattern, expr, body, label } => {
-            let label_str = label.as_ref().map(|l| format!("'{}: ", l.name)).unwrap_or_default();
-            format!("{}while let {} = {} {{ {} }}", label_str, rs_pattern(pattern), emit_expr_rs(expr), emit_block_rs(body, 0, true))
+        ExprKind::WhileLet {
+            pattern,
+            expr,
+            body,
+            label,
+        } => {
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("'{}: ", l.name))
+                .unwrap_or_default();
+            format!(
+                "{}while let {} = {} {{ {} }}",
+                label_str,
+                rs_pattern(pattern),
+                emit_expr_rs(expr),
+                emit_block_rs(body, 0, true)
+            )
         }
-        ExprKind::For { pattern, iter, body, label } => {
-            let label_str = label.as_ref().map(|l| format!("'{}: ", l.name)).unwrap_or_default();
-            format!("{}for {} in {} {{ {} }}", label_str, rs_pattern(pattern), emit_expr_rs(iter), emit_block_rs(body, 0, true))
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            label,
+        } => {
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("'{}: ", l.name))
+                .unwrap_or_default();
+            format!(
+                "{}for {} in {} {{ {} }}",
+                label_str,
+                rs_pattern(pattern),
+                emit_expr_rs(iter),
+                emit_block_rs(body, 0, true)
+            )
         }
-        ExprKind::Closure { is_move, is_async, params, ret, body } => {
+        ExprKind::Closure {
+            is_move,
+            is_async,
+            params,
+            ret,
+            body,
+        } => {
             let move_str = if *is_move { "move " } else { "" };
             let async_str = if *is_async { "async " } else { "" };
-            let ret_str = ret.as_ref().map(|t| format!(" -> {}", rs_type(t))).unwrap_or_default();
-            let params_str: Vec<String> = params.iter().map(|p| {
-                match &p.kind {
+            let ret_str = ret
+                .as_ref()
+                .map(|t| format!(" -> {}", rs_type(t)))
+                .unwrap_or_default();
+            let params_str: Vec<String> = params
+                .iter()
+                .map(|p| match &p.kind {
                     ParamKind::Pattern(pat) => rs_pattern(pat),
                     ParamKind::Self_(_) => "self".to_string(),
-                }
-            }).collect();
-            format!("{}{}|{}|{} {}", move_str, async_str, params_str.join(", "), ret_str, emit_expr_rs(body))
+                })
+                .collect();
+            format!(
+                "{}{}|{}|{} {}",
+                move_str,
+                async_str,
+                params_str.join(", "),
+                ret_str,
+                emit_expr_rs(body)
+            )
         }
-        ExprKind::Return(val) => {
-            match val {
-                Some(v) => format!("return {}", emit_expr_rs(v)),
-                None => "return".into(),
-            }
-        }
+        ExprKind::Return(val) => match val {
+            Some(v) => format!("return {}", emit_expr_rs(v)),
+            None => "return".into(),
+        },
         ExprKind::Break { label, value } => {
-            let label_str = label.as_ref().map(|l| format!("'{} ", l.name)).unwrap_or_default();
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("'{} ", l.name))
+                .unwrap_or_default();
             match value {
                 Some(v) => format!("break {}{}", label_str, emit_expr_rs(v)),
                 None => format!("break {}", label_str),
             }
         }
         ExprKind::Continue { label } => {
-            let label_str = label.as_ref().map(|l| format!("'{}", l.name)).unwrap_or_default();
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("'{}", l.name))
+                .unwrap_or_default();
             format!("continue {}", label_str)
         }
         ExprKind::Block(b) => {
@@ -625,21 +865,40 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
             format!("{}async {{ {} }}", move_str, emit_block_rs(body, 0, false))
         }
         ExprKind::Array(elems) => {
-            format!("[{}]", elems.iter().map(emit_expr_rs).collect::<Vec<_>>().join(", "))
+            format!(
+                "[{}]",
+                elems
+                    .iter()
+                    .map(emit_expr_rs)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         ExprKind::ArrayRepeat { elem, count } => {
             format!("[{}; {}]", emit_expr_rs(elem), emit_expr_rs(count))
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let name: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
-            let fields_str = fields.iter().map(|f| {
-                let fname = match &f.name {
-                    FieldIndex::Named(id) => id.name.clone(),
-                    FieldIndex::Index(i, _) => format!("{}", i),
-                };
-                let val = f.value.as_ref().map(|v| emit_expr_rs(v)).unwrap_or_else(|| fname.clone());
-                format!("{}: {}", fname, val)
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let fname = match &f.name {
+                        FieldIndex::Named(id) => id.name.clone(),
+                        FieldIndex::Index(i, _) => format!("{}", i),
+                    };
+                    let val = f
+                        .value
+                        .as_ref()
+                        .map(|v| emit_expr_rs(v))
+                        .unwrap_or_else(|| fname.clone());
+                    format!("{}: {}", fname, val)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let spread_str = if let Some(spread) = spread {
                 format!(", ..{}", emit_expr_rs(spread))
             } else {
@@ -648,44 +907,72 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
             format!("{} {{ {}{} }}", name.join("::"), fields_str, spread_str)
         }
         ExprKind::Tuple(elems) => {
-            format!("({})", elems.iter().map(emit_expr_rs).collect::<Vec<_>>().join(", "))
+            format!(
+                "({})",
+                elems
+                    .iter()
+                    .map(emit_expr_rs)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         ExprKind::Await(inner) => format!("{}.await", emit_expr_rs(inner)),
         ExprKind::Try(inner) => format!("{}?", emit_expr_rs(inner)),
         ExprKind::Cast { expr, ty } => format!("{} as {}", emit_expr_rs(expr), rs_type(ty)),
-        ExprKind::Native(nb) => {
-            nb.code.trim().to_string()
-        }
+        ExprKind::Native(nb) => nb.code.trim().to_string(),
         ExprKind::Macro { path, args } => {
             let delim = match args.delim {
                 Delimiter::Paren => "(",
                 Delimiter::Bracket => "[",
                 Delimiter::Brace => "{",
             };
-            let inner = args.tokens.iter().map(|tt| match tt {
-                TokenTree::Token(tok, _) => match tok {
-                    Token::Ident(s) | Token::RawIdent(s) => s.clone(),
-                    Token::Literal(lit) => lit.raw.clone(),
-                    Token::Punct(s) => s.clone(),
-                    Token::Label(s) => s.clone(),
-                },
-                TokenTree::Delimited { delim: d, tokens, .. } => {
-                    let d_ch = match d { Delimiter::Paren => "(", Delimiter::Bracket => "[", Delimiter::Brace => "{" };
-                    let inner = tokens.iter().map(|t| match t {
-                        TokenTree::Token(tok, _) => match tok {
-                            Token::Ident(s) | Token::RawIdent(s) => s.clone(),
-                            Token::Literal(lit) => lit.raw.clone(),
-                            Token::Punct(s) => s.clone(),
-                            Token::Label(s) => s.clone(),
-                        },
-                        _ => "...".into(),
-                    }).collect::<Vec<_>>().join(" ");
-                    let close = match d { Delimiter::Paren => ")", Delimiter::Bracket => "]", Delimiter::Brace => "}" };
-                    format!("{}{}{}", d_ch, inner, close)
-                }
-            }).collect::<Vec<_>>().join(" ");
+            let inner = args
+                .tokens
+                .iter()
+                .map(|tt| match tt {
+                    TokenTree::Token(tok, _) => match tok {
+                        Token::Ident(s) | Token::RawIdent(s) => s.clone(),
+                        Token::Literal(lit) => lit.raw.clone(),
+                        Token::Punct(s) => s.clone(),
+                        Token::Label(s) => s.clone(),
+                    },
+                    TokenTree::Delimited {
+                        delim: d, tokens, ..
+                    } => {
+                        let d_ch = match d {
+                            Delimiter::Paren => "(",
+                            Delimiter::Bracket => "[",
+                            Delimiter::Brace => "{",
+                        };
+                        let inner = tokens
+                            .iter()
+                            .map(|t| match t {
+                                TokenTree::Token(tok, _) => match tok {
+                                    Token::Ident(s) | Token::RawIdent(s) => s.clone(),
+                                    Token::Literal(lit) => lit.raw.clone(),
+                                    Token::Punct(s) => s.clone(),
+                                    Token::Label(s) => s.clone(),
+                                },
+                                _ => "...".into(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let close = match d {
+                            Delimiter::Paren => ")",
+                            Delimiter::Bracket => "]",
+                            Delimiter::Brace => "}",
+                        };
+                        format!("{}{}{}", d_ch, inner, close)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
             let name: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
-            let close = match args.delim { Delimiter::Paren => ")", Delimiter::Bracket => "]", Delimiter::Brace => "}" };
+            let close = match args.delim {
+                Delimiter::Paren => ")",
+                Delimiter::Bracket => "]",
+                Delimiter::Brace => "}",
+            };
             format!("{}!{}{}{}", name.join("::"), delim, inner, close)
         }
     }

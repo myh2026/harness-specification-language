@@ -1,0 +1,15 @@
+// v0.2.73：async 块 / async 闭包的解析完整性（双引擎 check 必须通过）
+// · dhv：async 块体曾被整体静默丢弃（parser 漏跳 async_kw 层，body 恒为空）；
+// · dhv-ts：`async || { .. }` 曾被误当 async 块（期望 "{"）—— 单侧拒收；
+// · `async move ||`（Rust 2024 习惯序）此前双端都拒收，BNF §2.11.5 已补。
+async fn work() -> i64 {
+    let a = async { 11; 12 };
+    let b = async move { 13; 14 };
+    let f = async move |x: i64| -> i64 { x + 1 };
+    let g = async || { 15 };
+    let h = move || 16;
+    let i = move async || 17;
+    a.await + b.await + f(1).await + g().await + h() + i()
+}
+
+fn main() {}

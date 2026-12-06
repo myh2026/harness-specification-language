@@ -34,11 +34,6 @@ const N = (v: unknown): number => {
   if (typeof v === 'number') return v;
   throw new Error(`std: 期望数值，得到 ${debug(v)}`);
 };
-const I = (v: unknown): bigint => {
-  if (typeof v === 'bigint') return v;
-  if (typeof v === 'number' && Number.isInteger(v)) return BigInt(v);
-  throw new Error(`std: 期望整数，得到 ${debug(v)}`);
-};
 const V = (v: unknown): unknown[] => {
   if (Array.isArray(v)) return v;
   throw new Error(`std: 期望 Vec，得到 ${debug(v)}`);

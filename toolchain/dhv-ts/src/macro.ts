@@ -116,7 +116,6 @@ interface Captures {
 /** 尝试用 matcher 匹配 call tokens；成功返回捕获，失败返回 null */
 function matchTokens(matcher: Token[], call: Token[]): Captures | null {
   const caps: Captures = { vars: new Map(), reps: new Map() };
-  let mi = 0, ci = 0;
   const matchesTok = (m: Token, c: Token): boolean => m.text === c.text && m.kind === c.kind;
 
   const trySeq = (mSeq: Token[], cStart: number): { caps: Captures; next: number } | null => {

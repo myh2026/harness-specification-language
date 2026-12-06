@@ -32,7 +32,7 @@ export interface Attribute {
 // ---- 模式 ----
 export type Pattern =
   | { kind: 'wildcard'; span: Span }
-  | { kind: 'literal'; value: number | bigint | string | boolean; span: Span }
+  | { kind: 'literal'; value: number | bigint | string | boolean; tok?: import('./lexer.ts').Token; neg?: boolean; span: Span }
   | { kind: 'binding'; name: string; mut: boolean; sub?: Pattern; span: Span }
   | { kind: 'path'; segs: string[]; sub?: TuplePat | StructPat; span: Span } // 枚举变体/常量路径
   | { kind: 'tuple'; items: Pattern[]; rest: boolean; span: Span }
@@ -146,6 +146,7 @@ export interface VariantDef {
   name: string;
   fields?: { named: FieldDef[] } | { tuple: HType[] };
   discr?: number | bigint;
+  discrTok?: import('./lexer.ts').Token; // 判别式原始 token（后缀 / 原文）—— 值级对拍用，与 dhv discriminant: Literal 同信息量
   attrs: Attribute[];
 }
 
@@ -157,11 +158,20 @@ export interface TraitItem {
   value?: Expr;
 }
 
+/// impl 块内的关联常量（`impl X { const N: i32 = 3; }`）
+export interface ImplConst {
+  name: string;
+  ty?: HType;
+  value: Expr;
+  attrs: Attribute[];
+  span: Span; // 与 methods 按 (line, col) 归并即得源码顺序（值级对拍按源码序遍历）
+}
+
 export type Item =
   | { kind: 'struct'; name: string; fields: FieldDef[]; tupleFields?: HType[]; attrs: Attribute[]; exported: boolean; span: Span }
   | { kind: 'enum'; name: string; variants: VariantDef[]; attrs: Attribute[]; exported: boolean; span: Span }
   | { kind: 'trait'; name: string; supers: string[]; items: TraitItem[]; attrs: Attribute[]; exported: boolean; span: Span }
-  | { kind: 'impl'; traitSegs?: string[]; traitArgs?: HType[]; typeName: string; methods: FnDef[]; attrs: Attribute[]; exported: boolean; span: Span }
+  | { kind: 'impl'; traitSegs?: string[]; traitArgs?: HType[]; typeName: string; methods: FnDef[]; consts: ImplConst[]; attrs: Attribute[]; exported: boolean; span: Span }
   | { kind: 'fn'; fn: FnDef; attrs: Attribute[]; exported: boolean; span: Span }
   | { kind: 'const'; name: string; ty?: HType; value: Expr; attrs: Attribute[]; exported: boolean; span: Span }
   | { kind: 'typealias'; name: string; value: HType; exported: boolean; span: Span }
@@ -200,7 +210,7 @@ export interface EdgeDecl {
   endpoints: string[]; // 每个 endpoint 是 path 的 segs 用 :: 连接
   guardExpr?: Expr;
   guardPattern?: Pattern;
-  attrs: { name: string; value?: string | number | boolean }[];
+  attrs: { name: string; value?: string | number | boolean; tok?: import('./lexer.ts').Token }[];
   span: Span;
 }
 

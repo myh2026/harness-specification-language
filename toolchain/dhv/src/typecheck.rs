@@ -56,7 +56,9 @@ fn int_suffix_domain(s: IntSuffix) -> Option<&'static str> {
 
 /// v0.2.54 S-15：单段整型注解 → 域名（非整型/多段/泛型 → None）
 fn annotation_domain(ty: &Type) -> Option<String> {
-    let TypeKind::Path(pt) = &ty.kind else { return None };
+    let TypeKind::Path(pt) = &ty.kind else {
+        return None;
+    };
     if pt.path.leading_colon || pt.path.segments.len() != 1 || !pt.generic_args.is_empty() {
         return None;
     }
@@ -83,7 +85,7 @@ fn wrap_to_domain(v: i128, dom: &str) -> Option<i128> {
         return if v >= 0 { Some(v) } else { None };
     }
     let span: i128 = hi.wrapping_sub(lo).wrapping_add(1); // 2^N（≤ 2^127，i128 内安全）
-    // [0, 2^N) 环绕
+                                                          // [0, 2^N) 环绕
     let m = v.rem_euclid(span);
     // 有符号域：[0, 2^(N-1)) 直通；[2^(N-1), 2^N) 平移到负半轴
     let signed = dom.starts_with('i') || dom == "isize";
@@ -193,7 +195,9 @@ impl FnSigRec {
 fn param_display(kind: &ParamKind) -> String {
     match kind {
         ParamKind::Pattern(p) => match &p.kind {
-            PatternKind::Ident { name, sub: None, .. } => name.name.clone(),
+            PatternKind::Ident {
+                name, sub: None, ..
+            } => name.name.clone(),
             _ => "pattern".to_string(),
         },
         ParamKind::Self_(_) => "self".to_string(),
@@ -204,7 +208,13 @@ fn param_display(kind: &ParamKind) -> String {
 /// Rest 模式元素或记在 rest_at —— 与 dhv-ts 的 `rest: boolean` 对齐）
 fn tuple_pattern_arity(elems: &[Pattern], rest_at: bool) -> (usize, bool) {
     let has_rest = rest_at || elems.iter().any(|p| matches!(p.kind, PatternKind::Rest));
-    (elems.iter().filter(|p| !matches!(p.kind, PatternKind::Rest)).count(), has_rest)
+    (
+        elems
+            .iter()
+            .filter(|p| !matches!(p.kind, PatternKind::Rest))
+            .count(),
+        has_rest,
+    )
 }
 
 /// S-14 字面量类型域（与 dhv-ts LitTy 同构）
@@ -258,11 +268,42 @@ impl StdTy {
 
 /// String 方法面（builtins.ts STRING_METHODS 的 36 键）
 const STRING_METHOD_NAMES: &[&str] = &[
-    "len", "is_empty", "push_str", "push", "as_str", "clone", "to_string", "trim",
-    "trim_start", "trim_end", "contains", "starts_with", "ends_with", "replace", "split",
-    "split_whitespace", "lines", "to_lowercase", "to_uppercase", "chars", "repeat",
-    "strip_prefix", "strip_suffix", "find", "parse", "char_at", "char_count", "take",
-    "join", "split_once", "rsplit_once", "clear", "truncate", "retain", "insert", "remove",
+    "len",
+    "is_empty",
+    "push_str",
+    "push",
+    "as_str",
+    "clone",
+    "to_string",
+    "trim",
+    "trim_start",
+    "trim_end",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "replace",
+    "split",
+    "split_whitespace",
+    "lines",
+    "to_lowercase",
+    "to_uppercase",
+    "chars",
+    "repeat",
+    "strip_prefix",
+    "strip_suffix",
+    "find",
+    "parse",
+    "char_at",
+    "char_count",
+    "take",
+    "join",
+    "split_once",
+    "rsplit_once",
+    "clear",
+    "truncate",
+    "retain",
+    "insert",
+    "remove",
 ];
 
 /// char 方法面（单字符 String 接收者的运行期回退面，CHAR_METHODS 4 键）
@@ -270,30 +311,109 @@ const CHAR_METHOD_NAMES: &[&str] = &["to_string", "is_alphabetic", "is_numeric",
 
 /// Vec 方法面（VEC_METHODS 53 键，含 v0.2.67 补齐的 into_iter/to_vec/next）
 const VEC_METHOD_NAMES: &[&str] = &[
-    "len", "is_empty", "push", "pop", "clone", "first", "last", "get", "contains", "join",
-    "iter", "iter_mut", "into_iter", "to_vec", "next", "map", "filter", "for_each", "any",
-    "all", "fold", "enumerate", "take", "skip", "rev", "sort", "sort_by", "append", "extend",
-    "sum", "collect", "clear", "is_sorted", "sort_desc", "position", "insert", "remove",
-    "find", "filter_map", "flat_map", "flatten", "count", "min", "max", "zip", "chain",
-    "step_by", "reverse", "dedup", "retain", "truncate", "chunks",
+    "len",
+    "is_empty",
+    "push",
+    "pop",
+    "clone",
+    "first",
+    "last",
+    "get",
+    "contains",
+    "join",
+    "iter",
+    "iter_mut",
+    "into_iter",
+    "to_vec",
+    "next",
+    "map",
+    "filter",
+    "for_each",
+    "any",
+    "all",
+    "fold",
+    "enumerate",
+    "take",
+    "skip",
+    "rev",
+    "sort",
+    "sort_by",
+    "append",
+    "extend",
+    "sum",
+    "collect",
+    "clear",
+    "is_sorted",
+    "sort_desc",
+    "position",
+    "insert",
+    "remove",
+    "find",
+    "filter_map",
+    "flat_map",
+    "flatten",
+    "count",
+    "min",
+    "max",
+    "zip",
+    "chain",
+    "step_by",
+    "reverse",
+    "dedup",
+    "retain",
+    "truncate",
+    "chunks",
 ];
 
 /// HashMap 方法面（MAP_METHODS 13 键）
 const MAP_METHOD_NAMES: &[&str] = &[
-    "insert", "get", "contains_key", "len", "is_empty", "remove", "clear", "keys",
-    "values", "clone", "iter",
+    "insert",
+    "get",
+    "contains_key",
+    "len",
+    "is_empty",
+    "remove",
+    "clear",
+    "keys",
+    "values",
+    "clone",
+    "iter",
 ];
 
 /// Option 方法面（OPTION_METHODS 14 键）
 const OPTION_METHOD_NAMES: &[&str] = &[
-    "unwrap", "expect", "unwrap_or", "unwrap_or_else", "is_some", "is_none", "map",
-    "and_then", "ok_or", "or", "and", "cloned", "clone", "filter",
+    "unwrap",
+    "expect",
+    "unwrap_or",
+    "unwrap_or_else",
+    "is_some",
+    "is_none",
+    "map",
+    "and_then",
+    "ok_or",
+    "or",
+    "and",
+    "cloned",
+    "clone",
+    "filter",
 ];
 
 /// Result 方法面（RESULT_METHODS 14 键）
 const RESULT_METHOD_NAMES: &[&str] = &[
-    "unwrap", "expect", "is_ok", "is_err", "ok", "err", "map", "map_err", "unwrap_or",
-    "clone", "and_then", "or_else", "unwrap_or_else", "unwrap_err",
+    "unwrap",
+    "expect",
+    "is_ok",
+    "is_err",
+    "ok",
+    "err",
+    "map",
+    "map_err",
+    "unwrap_or",
+    "clone",
+    "and_then",
+    "or_else",
+    "unwrap_or_else",
+    "unwrap_err",
 ];
 
 /// S-19 判定：内建值类型上的方法是否在运行期方法面。literal_len = 字面量接收者
@@ -323,26 +443,43 @@ fn std_method_on_surface(ty: StdTy, name: &str, literal_utf16_len: Option<usize>
 fn std_method_ret(ty: StdTy, name: &str, turbofish: Option<&str>) -> Option<StdTy> {
     match (ty, name) {
         // String 方法面
-        (StdTy::String, "as_str" | "clone" | "to_string" | "trim" | "trim_start" | "trim_end"
-            | "to_lowercase" | "to_uppercase" | "repeat" | "replace" | "char_at" | "take"
-            | "remove" | "join") => Some(StdTy::String),
+        (
+            StdTy::String,
+            "as_str" | "clone" | "to_string" | "trim" | "trim_start" | "trim_end" | "to_lowercase"
+            | "to_uppercase" | "repeat" | "replace" | "char_at" | "take" | "remove" | "join",
+        ) => Some(StdTy::String),
         (StdTy::String, "split" | "split_whitespace" | "lines" | "chars") => Some(StdTy::Vec),
-        (StdTy::String, "strip_prefix" | "strip_suffix" | "find" | "split_once" | "rsplit_once") => Some(StdTy::Option),
+        (
+            StdTy::String,
+            "strip_prefix" | "strip_suffix" | "find" | "split_once" | "rsplit_once",
+        ) => Some(StdTy::Option),
         (StdTy::String, "parse") => Some(StdTy::Result),
         // Vec 方法面
-        (StdTy::Vec, "clone" | "iter" | "iter_mut" | "into_iter" | "to_vec" | "map" | "filter"
-            | "enumerate" | "take" | "skip" | "rev" | "chain" | "zip" | "flat_map" | "flatten"
-            | "filter_map" | "step_by" | "chunks") => Some(StdTy::Vec),
+        (
+            StdTy::Vec,
+            "clone" | "iter" | "iter_mut" | "into_iter" | "to_vec" | "map" | "filter" | "enumerate"
+            | "take" | "skip" | "rev" | "chain" | "zip" | "flat_map" | "flatten" | "filter_map"
+            | "step_by" | "chunks",
+        ) => Some(StdTy::Vec),
         (StdTy::Vec, "collect") => {
-            if turbofish == Some("String") { Some(StdTy::String) } else { Some(StdTy::Vec) }
+            if turbofish == Some("String") {
+                Some(StdTy::String)
+            } else {
+                Some(StdTy::Vec)
+            }
         }
-        (StdTy::Vec, "pop" | "first" | "last" | "get" | "min" | "max" | "find" | "position" | "next") => Some(StdTy::Option),
+        (
+            StdTy::Vec,
+            "pop" | "first" | "last" | "get" | "min" | "max" | "find" | "position" | "next",
+        ) => Some(StdTy::Option),
         (StdTy::Vec, "join") => Some(StdTy::String),
         // HashMap 方法面
         (StdTy::HashMap, "clone" | "iter" | "keys" | "values") => Some(StdTy::Vec),
         (StdTy::HashMap, "get" | "remove") => Some(StdTy::Option),
         // Option / Result 方法面
-        (StdTy::Option, "map" | "filter" | "and" | "or" | "cloned" | "clone") => Some(StdTy::Option),
+        (StdTy::Option, "map" | "filter" | "and" | "or" | "cloned" | "clone") => {
+            Some(StdTy::Option)
+        }
         (StdTy::Option, "ok_or") => Some(StdTy::Result),
         (StdTy::Result, "ok" | "err") => Some(StdTy::Option),
         (StdTy::Result, "map" | "map_err" | "or_else" | "clone") => Some(StdTy::Result),
@@ -468,7 +605,11 @@ impl SymbolTable {
     }
     /// v0.2.53 S-14：只查 lit_ty 不标记 used（类型检查非使用语义）
     pub fn peek_lit_ty(&self, name: &str) -> Option<SymbolLitTy> {
-        self.scopes.iter().rev().find_map(|s| s.get(name)).and_then(|sym| sym.lit_ty)
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .and_then(|sym| sym.lit_ty)
     }
     /// v0.2.53 S-14：更新当前作用域符号的 lit_ty（let 声明处调用）
     pub fn set_lit_ty(&mut self, name: &str, lit_ty: SymbolLitTy) {
@@ -498,10 +639,18 @@ impl SymbolTable {
     }
     /// v0.2.54 S-15：只查折叠值/域（不标记 used）
     pub fn peek_lit_val(&self, name: &str) -> Option<i128> {
-        self.scopes.iter().rev().find_map(|s| s.get(name)).and_then(|sym| sym.lit_val)
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .and_then(|sym| sym.lit_val)
     }
     pub fn peek_dom(&self, name: &str) -> Option<String> {
-        self.scopes.iter().rev().find_map(|s| s.get(name)).and_then(|sym| sym.dom.clone())
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .and_then(|sym| sym.dom.clone())
     }
     pub fn set_lit_val(&mut self, name: &str, v: i128) {
         for scope in self.scopes.iter_mut().rev() {
@@ -521,7 +670,11 @@ impl SymbolTable {
     }
     /// v0.2.67 S-19（#13）：只查 std_ty 不标记 used（类型检查非使用语义）
     pub fn peek_std_ty(&self, name: &str) -> Option<StdTy> {
-        self.scopes.iter().rev().find_map(|s| s.get(name)).and_then(|sym| sym.std_ty)
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .and_then(|sym| sym.std_ty)
     }
     /// v0.2.67 S-19（#13）：写入 std_ty 事实（annot = 注解来源，重赋值不清洗）
     pub fn set_std_ty(&mut self, name: &str, std_ty: Option<StdTy>, annot: bool) {
@@ -545,7 +698,10 @@ impl SymbolTable {
         }
     }
     pub fn current_scope_has(&self, name: &str) -> bool {
-        self.scopes.last().map(|s| s.contains_key(name)).unwrap_or(false)
+        self.scopes
+            .last()
+            .map(|s| s.contains_key(name))
+            .unwrap_or(false)
     }
     pub fn outer_scope_has(&self, name: &str) -> bool {
         if self.scopes.len() < 2 {
@@ -642,7 +798,10 @@ impl TypeChecker {
     /// v0.2.73：登记文件源码（根文件 FileId = 0，依赖模块 1..，与 linker 分配同序）。
     /// BOM 与 parser::parse 同口径剥除（span 偏移相对剥除后的文本）。
     pub fn set_source(&mut self, file_id: FileId, src: &str) {
-        self.sources.insert(file_id, src.strip_prefix('\u{feff}').unwrap_or(src).to_string());
+        self.sources.insert(
+            file_id,
+            src.strip_prefix('\u{feff}').unwrap_or(src).to_string(),
+        );
     }
 
     /// v0.2.73：每文件状态重置（fn 签名 / 常量形 / 返回注解 / 循环深度）
@@ -673,7 +832,10 @@ impl TypeChecker {
 
     /// v0.2.73：类型名是否是 impl 提供的关联函数（非变体的两段路径成员）
     fn impl_assoc_exists(&self, ty: &str, name: &str) -> bool {
-        self.impl_methods.get(ty).map(|s| s.contains(name)).unwrap_or(false)
+        self.impl_methods
+            .get(ty)
+            .map(|s| s.contains(name))
+            .unwrap_or(false)
     }
 
     /// v0.2.73：登记结构体字段表（名 → (字段名, 类型)；元组/单元结构体无具名字段）
@@ -683,7 +845,9 @@ impl TypeChecker {
                 .iter()
                 .filter_map(|f| f.name.as_ref().map(|n| (n.name.clone(), f.ty.clone())))
                 .collect();
-            self.struct_fields.entry(st.name.name.clone()).or_insert(list);
+            self.struct_fields
+                .entry(st.name.name.clone())
+                .or_insert(list);
         }
     }
 
@@ -708,7 +872,9 @@ impl TypeChecker {
                 (v.name.name.clone(), shape)
             })
             .collect();
-        self.variant_shapes.entry(e.name.name.clone()).or_insert(shapes);
+        self.variant_shapes
+            .entry(e.name.name.clone())
+            .or_insert(shapes);
     }
 
     /// v0.2.73 E-4 / S-21：收集本文件可见的函数签名与常量形（顶层 fn + 嵌套 fn
@@ -718,14 +884,19 @@ impl TypeChecker {
             if let TopLevel::Item(item) = top {
                 self.collect_fn_sig_item(item);
                 if let Item::Const(c) = item {
-                    if let Some(s) = self.shape_of_type(&c.ty).or_else(|| self.shape_of_expr(&c.value)) {
+                    if let Some(s) = self
+                        .shape_of_type(&c.ty)
+                        .or_else(|| self.shape_of_expr(&c.value))
+                    {
                         self.const_shapes.insert(c.name.name.clone(), s);
                     }
                 }
             }
         }
         for top in &file.items {
-            let TopLevel::Item(Item::Import(imp)) = top else { continue };
+            let TopLevel::Item(Item::Import(imp)) = top else {
+                continue;
+            };
             let items: Vec<&ImportItem> = match &imp.spec {
                 ImportSpec::Named(items) => items.iter().collect(),
                 ImportSpec::Single(it) => vec![it],
@@ -747,7 +918,9 @@ impl TypeChecker {
     fn collect_fn_sig_item(&mut self, item: &Item) {
         match item {
             Item::Fn(f) => {
-                self.fn_sigs.entry(f.name.name.clone()).or_insert_with(|| FnSigRec::of(f));
+                self.fn_sigs
+                    .entry(f.name.name.clone())
+                    .or_insert_with(|| FnSigRec::of(f));
                 if let Some(body) = &f.body {
                     self.collect_nested_fns(body);
                 }
@@ -865,9 +1038,11 @@ impl TypeChecker {
     /// 注册表派发；与 dhv-ts implProvides 同构）
     fn impl_provides(&self, ty: StdTy, name: &str) -> bool {
         match ty {
-            StdTy::Option | StdTy::Result => {
-                self.impl_methods.get(ty.name()).map(|s| s.contains(name)).unwrap_or(false)
-            }
+            StdTy::Option | StdTy::Result => self
+                .impl_methods
+                .get(ty.name())
+                .map(|s| s.contains(name))
+                .unwrap_or(false),
             _ => false,
         }
     }
@@ -1003,7 +1178,8 @@ impl TypeChecker {
                 }
             }
         }
-        self.module_exports.insert(module_path.to_string(), exported);
+        self.module_exports
+            .insert(module_path.to_string(), exported);
 
         for top in &file.items {
             if let TopLevel::Item(item) = top {
@@ -1021,14 +1197,17 @@ impl TypeChecker {
                 self.enums.entry(e.name.name.clone()).or_insert(variants);
                 // v0.2.73：变体载荷形状（别名解析 / E-3 / E-4 / S-20 / S-21 的事实源）
                 self.register_enum_variants(e);
-                self.module_items.push((e.name.name.clone(), "enum".to_string()));
+                self.module_items
+                    .push((e.name.name.clone(), "enum".to_string()));
             }
             Item::StaticResource(r) => {
                 self.static_resources.insert(r.name.name.clone());
-                self.module_items.push((r.name.name.clone(), "block".to_string()));
+                self.module_items
+                    .push((r.name.name.clone(), "block".to_string()));
             }
             Item::Fn(fn_) => {
-                self.module_items.push((fn_.name.name.clone(), "fn".to_string()));
+                self.module_items
+                    .push((fn_.name.name.clone(), "fn".to_string()));
                 // v0.2.73：依赖模块的 fn 签名池（import 引入时按原名取用）
                 self.module_fns
                     .entry(fn_.name.name.clone())
@@ -1036,20 +1215,28 @@ impl TypeChecker {
             }
             Item::Struct(st) => {
                 self.structs.insert(st.name.name.clone());
-                self.module_items.push((st.name.name.clone(), "struct".to_string()));
+                self.module_items
+                    .push((st.name.name.clone(), "struct".to_string()));
                 // v0.2.73：字段表（依赖模块的结构体同样参与字段存在性 / 字段类型检查）
                 self.register_struct_fields(st);
             }
-            Item::Trait(t) => self.module_items.push((t.name.name.clone(), "trait".to_string())),
+            Item::Trait(t) => self
+                .module_items
+                .push((t.name.name.clone(), "trait".to_string())),
             Item::Const(c) => {
-                self.module_items.push((c.name.name.clone(), "const".to_string()));
+                self.module_items
+                    .push((c.name.name.clone(), "const".to_string()));
                 // v0.2.73：常量静态形池
                 if let Some(s) = self.shape_of_type(&c.ty) {
                     self.module_consts.entry(c.name.name.clone()).or_insert(s);
                 }
             }
-            Item::TypeAlias(a) => self.module_items.push((a.name.name.clone(), "type".to_string())),
-            Item::Graph(g) => self.module_items.push((g.name.name.clone(), "graph".to_string())),
+            Item::TypeAlias(a) => self
+                .module_items
+                .push((a.name.name.clone(), "type".to_string())),
+            Item::Graph(g) => self
+                .module_items
+                .push((g.name.name.clone(), "graph".to_string())),
             _ => {}
         }
     }
@@ -1149,7 +1336,8 @@ impl TypeChecker {
                     // 参与 S-6 穷尽性、S-20 字面量字段、E-3 变体存在性 —— 与
                     // dhv-ts enumAlias 同构；别名即使与原名相同也无害）
                     if self.enums.contains_key(&it.name.name) {
-                        self.enum_aliases.insert(bound.name.clone(), it.name.name.clone());
+                        self.enum_aliases
+                            .insert(bound.name.clone(), it.name.name.clone());
                     }
                 }
                 if let ImportSpec::Namespace { alias } = &imp.spec {
@@ -1201,7 +1389,10 @@ impl TypeChecker {
                                 self.diags.push(
                                     Diagnostic::error(
                                         DiagCode::Duplicate("1"),
-                                        format!("结构体 {} 的字段 \"{}\" 重复", s.name.name, n.name),
+                                        format!(
+                                            "结构体 {} 的字段 \"{}\" 重复",
+                                            s.name.name, n.name
+                                        ),
                                         f.span,
                                     )
                                     .note(format!("重命名其中一个 `{}` 字段以消除冲突", n.name)),
@@ -1233,16 +1424,14 @@ impl TypeChecker {
                         for f in fields {
                             if let Some(n) = &f.name {
                                 if !fseen.insert(n.name.as_str()) {
-                                    self.diags.push(
-                                        Diagnostic::error(
-                                            DiagCode::Duplicate("1"),
-                                            format!(
-                                                "变体 {}::{} 的字段 \"{}\" 重复",
-                                                e.name.name, v.name.name, n.name
-                                            ),
-                                            f.span,
+                                    self.diags.push(Diagnostic::error(
+                                        DiagCode::Duplicate("1"),
+                                        format!(
+                                            "变体 {}::{} 的字段 \"{}\" 重复",
+                                            e.name.name, v.name.name, n.name
                                         ),
-                                    );
+                                        f.span,
+                                    ));
                                 }
                             }
                         }
@@ -1335,7 +1524,9 @@ impl TypeChecker {
             .get(&args.span.file)
             .and_then(|src| (s <= e && e <= src.len()).then(|| src[s..e].to_string()));
         let Some(text) = args_text else { return };
-        let Some(exprs) = crate::parser::parse_macro_arg_exprs(args.span.file, &text, s) else { return };
+        let Some(exprs) = crate::parser::parse_macro_arg_exprs(args.span.file, &text, s) else {
+            return;
+        };
         for x in &exprs {
             self.walk_expr(x);
         }
@@ -1359,7 +1550,11 @@ impl TypeChecker {
 
     /// v0.2.73 S-21 / E-5：函数体边界的上下文保存（返回注解 / 循环深度 / 标签）
     fn save_body_ctx(&self) -> (Option<Type>, usize, Vec<String>) {
-        (self.cur_ret.clone(), self.loop_depth, self.loop_labels.clone())
+        (
+            self.cur_ret.clone(),
+            self.loop_depth,
+            self.loop_labels.clone(),
+        )
     }
 
     fn restore_body_ctx(&mut self, saved: (Option<Type>, usize, Vec<String>)) {
@@ -1371,7 +1566,10 @@ impl TypeChecker {
     /// v0.2.73 S-21：函数体尾表达式（块的值）与返回注解的符合性
     fn check_body_tail(&mut self, body: &BlockExpr) {
         let Some(tail) = &body.tail else { return };
-        if matches!(tail.kind, ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. }) {
+        if matches!(
+            tail.kind,
+            ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. }
+        ) {
             return;
         }
         if let Some(ret) = self.cur_ret.clone() {
@@ -1467,7 +1665,8 @@ impl TypeChecker {
                         let from_ty = self.shape_of_type(&n.ty);
                         let init_shape = n.init.as_ref().and_then(|i| self.shape_of_expr(i));
                         let ann = Some(n.ty.clone());
-                        self.symbols.set_shape(&n.name.name, from_ty.or(init_shape), ann);
+                        self.symbols
+                            .set_shape(&n.name.name, from_ty.or(init_shape), ann);
                     }
                     self.walk_type(&n.ty);
                 }
@@ -1484,11 +1683,12 @@ impl TypeChecker {
         // Pass B: 边与语句
         let mut edge_nodes: HashSet<String> = HashSet::new();
         let mut edge_list: Vec<(String, String, bool)> = Vec::new(); // (from, to, guarded) — G-3 用
-        // G-8（v0.2.53）：重复边声明判重 —— 同 (from, to, 守卫指纹) 二次声明报错。
-        // 实证：同一条 edge 复制两遍静默通过，拓扑统计（边数/覆盖率分母/变异基线）
-        // 直接翻倍污染。守卫指纹：pattern 用 Debug 序列化；expr 守卫用源码位置
-        // （同位置 + 同端点 ≡ 复制粘贴）—— 保守口径，不误报合法的同向多守卫并行边。
-        let mut edge_seen: std::collections::HashMap<String, Span> = std::collections::HashMap::new();
+                                                                     // G-8（v0.2.53）：重复边声明判重 —— 同 (from, to, 守卫指纹) 二次声明报错。
+                                                                     // 实证：同一条 edge 复制两遍静默通过，拓扑统计（边数/覆盖率分母/变异基线）
+                                                                     // 直接翻倍污染。守卫指纹：pattern 用 Debug 序列化；expr 守卫用源码位置
+                                                                     // （同位置 + 同端点 ≡ 复制粘贴）—— 保守口径，不误报合法的同向多守卫并行边。
+        let mut edge_seen: std::collections::HashMap<String, Span> =
+            std::collections::HashMap::new();
         for stmt in &graph.body {
             match stmt {
                 GraphStmt::Edge(edge) => {
@@ -1497,8 +1697,12 @@ impl TypeChecker {
                         let from = edge.endpoints[i].last().name.clone();
                         let to = edge.endpoints[i + 1].last().name.clone();
                         let guard_fp = match &edge.on {
-                            Some(EdgeGuard::Pattern(p)) => format!("pat:{}", pattern_fingerprint(&p.kind)),
-                            Some(EdgeGuard::Expr(e)) => format!("expr@{}:{}", e.span.start, e.span.end),
+                            Some(EdgeGuard::Pattern(p)) => {
+                                format!("pat:{}", pattern_fingerprint(&p.kind))
+                            }
+                            Some(EdgeGuard::Expr(e)) => {
+                                format!("expr@{}:{}", e.span.start, e.span.end)
+                            }
                             None => "unguarded".to_string(),
                         };
                         let key = format!("{from}->{to}|{guard_fp}");
@@ -1568,8 +1772,15 @@ impl TypeChecker {
 
         // v0.2.73 S-21：graph 尾表达式（最后一条 graph 语句为无分号表达式 →
         // interp 以其为 graph 返回值，见 interp callGraph 的 lastIsTail）
-        if let Some(GraphStmt::Stmt(Stmt::Expr { expr, has_semi: false })) = graph.body.last() {
-            if !matches!(expr.kind, ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. }) {
+        if let Some(GraphStmt::Stmt(Stmt::Expr {
+            expr,
+            has_semi: false,
+        })) = graph.body.last()
+        {
+            if !matches!(
+                expr.kind,
+                ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. }
+            ) {
                 if let Some(ret) = self.cur_ret.clone() {
                     let what = "返回值";
                     self.check_conform(expr, &ret, what);
@@ -1581,7 +1792,9 @@ impl TypeChecker {
         // G-3: 无条件环检测（编译期可判定死锁）
         let mut adj: HashMap<String, Vec<(String, bool)>> = HashMap::new();
         for (from, to, guarded) in &edge_list {
-            adj.entry(from.clone()).or_default().push((to.clone(), *guarded));
+            adj.entry(from.clone())
+                .or_default()
+                .push((to.clone(), *guarded));
         }
         for start in adj.keys() {
             // DFS 寻找回连 start 的路径，且路径上无 guard
@@ -1641,7 +1854,10 @@ impl TypeChecker {
             self.diags.push(
                 Diagnostic::error(
                     DiagCode::Topology("G1"),
-                    format!("graph `{}` 必须包含至少一个 `loop`（Agent 核心循环）", graph.name),
+                    format!(
+                        "graph `{}` 必须包含至少一个 `loop`（Agent 核心循环）",
+                        graph.name
+                    ),
                     span,
                 )
                 .note("Agent 循环是 graph 的语义核心：loop + match Action 强制处理所有分支"),
@@ -1679,7 +1895,10 @@ impl TypeChecker {
                         ),
                         p.span,
                     )
-                    .note(format!("为 `{}` 选择不同的目标路径以避免冲突", p.target.last().name)),
+                    .note(format!(
+                        "为 `{}` 选择不同的目标路径以避免冲突",
+                        p.target.last().name
+                    )),
                 );
             } else {
                 seen_paths.insert(p.path.clone(), p.target.last().name.clone());
@@ -1693,7 +1912,9 @@ impl TypeChecker {
                         format!("投射目标 `{target_name}` 在本文件中未定义（或未 import）"),
                         p.span,
                     )
-                    .note(format!("确认 `{target_name}` 已在本文件定义，或通过 `import` 引入")),
+                    .note(format!(
+                        "确认 `{target_name}` 已在本文件定义，或通过 `import` 引入"
+                    )),
                 );
             } else {
                 self.mark_import_used(&target_name);
@@ -1757,7 +1978,9 @@ impl TypeChecker {
         seen_paths: &mut HashMap<String, String>,
     ) {
         use std::collections::BTreeMap;
-        const KNOWN: [&str; 9] = ["graph", "fn", "struct", "enum", "trait", "const", "type", "block", "static"];
+        const KNOWN: [&str; 9] = [
+            "graph", "fn", "struct", "enum", "trait", "const", "type", "block", "static",
+        ];
         // 声明校验
         let mut kind_rules: BTreeMap<String, &ProjectionRule> = BTreeMap::new();
         for rule in &proj.rules {
@@ -1779,10 +2002,16 @@ impl TypeChecker {
                 self.diags.push(
                     Diagnostic::error(
                         DiagCode::Projection("P5"),
-                        format!("投射规则类型 `{}` 重复声明（R3：同一类型只允许一条规则）", rule.kind),
+                        format!(
+                            "投射规则类型 `{}` 重复声明（R3：同一类型只允许一条规则）",
+                            rule.kind
+                        ),
                         rule.span,
                     )
-                    .note(format!("R3：每种类型只能有一条规则；删除重复的 `{}` 规则或合并路径", rule.kind)),
+                    .note(format!(
+                        "R3：每种类型只能有一条规则；删除重复的 `{}` 规则或合并路径",
+                        rule.kind
+                    )),
                 );
                 continue;
             }
@@ -1795,7 +2024,9 @@ impl TypeChecker {
                         self.diags.push(
                             Diagnostic::error(
                                 DiagCode::Projection("P5"),
-                                format!("投射规则路径占位符 `{{{ph}}}` 未注册（v1 仅支持 {{name}}）"),
+                                format!(
+                                    "投射规则路径占位符 `{{{ph}}}` 未注册（v1 仅支持 {{name}}）"
+                                ),
                                 rule.span,
                             )
                             .note("R2：路径模板 v1 仅支持 {name} 占位符，其他占位符暂未注册"),
@@ -1854,30 +2085,36 @@ impl TypeChecker {
             let path = rule.path.replace("{name}", &name);
             // P2 路径唯一
             if let Some(existing) = seen_paths.get(&path) {
-                self.diags.push(Diagnostic::error(
-                    DiagCode::Projection("P2"),
-                    format!(
+                self.diags.push(
+                    Diagnostic::error(
+                        DiagCode::Projection("P2"),
+                        format!(
                         "物理路径 `{}` 被两个投射项占据：`{existing}` 与 `{name}`（rules 展开）",
                         path
                     ),
-                    rule.span,
-                ).note(format!("为 {name} 或 rules 路径模板选择不同的目标以避免冲突")));
-
+                        rule.span,
+                    )
+                    .note(format!(
+                        "为 {name} 或 rules 路径模板选择不同的目标以避免冲突"
+                    )),
+                );
             } else {
                 seen_paths.insert(path.clone(), name.clone());
             }
             // P4 层级
             match crate::langs::resolve(rule.lang.name.as_str()) {
                 None => {
-                    self.diags.push(Diagnostic::error(
-                        DiagCode::Projection("P4"),
-                        format!(
-                            "未注册的后端语言 `{}`（rules 展开，项 {name}）",
-                            rule.lang.name
-                        ),
-                        rule.span,
-                    ).note("运行 dhv targets 查看全部合法后端 id"));
-
+                    self.diags.push(
+                        Diagnostic::error(
+                            DiagCode::Projection("P4"),
+                            format!(
+                                "未注册的后端语言 `{}`（rules 展开，项 {name}）",
+                                rule.lang.name
+                            ),
+                            rule.span,
+                        )
+                        .note("运行 dhv targets 查看全部合法后端 id"),
+                    );
                 }
                 Some(spec) => {
                     let is_block = rule_kind == "block";
@@ -1890,7 +2127,6 @@ impl TypeChecker {
                             ),
                             rule.span,
                         ).note("将 rules 的 lang 改为 yaml / json / toml / markdown / ini / xml 之一"));
-
                     }
                     if !is_block && spec.tier == 0 {
                         self.diags.push(Diagnostic::error(
@@ -1901,7 +2137,6 @@ impl TypeChecker {
                             ),
                             rule.span,
                         ).note("将 rules 的 lang 改为编程语言，如 rust / python / typescript 等"));
-
                     }
                 }
             }
@@ -1923,17 +2158,35 @@ impl TypeChecker {
             return;
         }
         let name = &pt.path.segments[0].name;
-        let Some((lo, hi)) = int_domain_limits(name) else { return };
+        let Some((lo, hi)) = int_domain_limits(name) else {
+            return;
+        };
         // 展开一元负号（u* 域外负值同样在此拦截）
         let (neg, inner): (bool, &Expr) = match &init.kind {
-            ExprKind::Unary { op: UnaryOp::Neg, operand } => (true, &**operand),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => (true, &**operand),
             _ => (false, init),
         };
-        let ExprKind::Literal(lit) = &inner.kind else { return };
-        let LiteralKind::Int { value, overflow, .. } = &lit.kind else { return };
+        let ExprKind::Literal(lit) = &inner.kind else {
+            return;
+        };
+        let LiteralKind::Int {
+            value, overflow, ..
+        } = &lit.kind
+        else {
+            return;
+        };
         // v0.2.54 L-10：超 i128 容量字面量（S-16 另拒）此处不再误判域内
-        if *overflow { return; }
-        let v: i128 = if neg { -(*value as i128) } else { *value as i128 };
+        if *overflow {
+            return;
+        }
+        let v: i128 = if neg {
+            -(*value as i128)
+        } else {
+            *value as i128
+        };
         if v < lo || v > hi {
             self.diags.push(
                 Diagnostic::error(
@@ -1961,11 +2214,18 @@ impl TypeChecker {
             ExprKind::Path(p) if p.segments.len() == 1 && !p.leading_colon => {
                 self.symbols.peek_std_ty(&p.segments[0].name)
             }
-            ExprKind::MethodCall { receiver, method, generic_args, .. } => {
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                generic_args,
+                ..
+            } => {
                 let recv_ty = self.std_ty_of_expr(receiver)?;
                 let turbofish = generic_args.iter().find_map(|g| match g {
                     GenericArg::Type(t) => {
-                        let TypeKind::Path(pt) = &t.kind else { return None };
+                        let TypeKind::Path(pt) = &t.kind else {
+                            return None;
+                        };
                         if pt.path.segments.len() == 1 && !pt.path.leading_colon {
                             Some(pt.path.segments[0].name.clone())
                         } else {
@@ -1977,7 +2237,9 @@ impl TypeChecker {
                 std_method_ret(recv_ty, &method.name, turbofish.as_deref())
             }
             ExprKind::Call { callee, .. } => {
-                let ExprKind::Path(p) = &callee.kind else { return None };
+                let ExprKind::Path(p) = &callee.kind else {
+                    return None;
+                };
                 if p.leading_colon {
                     return None;
                 }
@@ -2014,7 +2276,12 @@ impl TypeChecker {
                 }
             }
             ExprKind::Cast { ty, .. } => std_ty_of_type(ty),
-            ExprKind::Binary { op: BinaryOp::Add, lhs, rhs, .. } => {
+            ExprKind::Binary {
+                op: BinaryOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => {
                 // str + str 拼接 → String（其余二元结果不可判）
                 match (self.std_ty_of_expr(lhs), self.std_ty_of_expr(rhs)) {
                     (Some(StdTy::String), Some(StdTy::String)) => Some(StdTy::String),
@@ -2062,13 +2329,19 @@ impl TypeChecker {
                 if items.is_empty() {
                     Some(Shape::Unit)
                 } else {
-                    Some(Shape::Tuple(items.iter().map(|t| self.shape_of_type(t)).collect()))
+                    Some(Shape::Tuple(
+                        items.iter().map(|t| self.shape_of_type(t)).collect(),
+                    ))
                 }
             }
             TypeKind::Array { len, .. } => {
                 let n = match &len.kind {
                     ConstArgKind::Literal(l) => match &l.kind {
-                        LiteralKind::Int { value, overflow: false, .. } => Some(*value as usize),
+                        LiteralKind::Int {
+                            value,
+                            overflow: false,
+                            ..
+                        } => Some(*value as usize),
                         _ => None,
                     },
                     _ => None,
@@ -2150,7 +2423,9 @@ impl TypeChecker {
                 }
             }
             ExprKind::Call { callee, .. } => {
-                let ExprKind::Path(p) = &callee.kind else { return None };
+                let ExprKind::Path(p) = &callee.kind else {
+                    return None;
+                };
                 if p.leading_colon {
                     return None;
                 }
@@ -2178,9 +2453,9 @@ impl TypeChecker {
                     _ => None,
                 }
             }
-            ExprKind::MethodCall { receiver, method, .. } => {
-                method_shape(&method.name, se(receiver).as_ref())
-            }
+            ExprKind::MethodCall {
+                receiver, method, ..
+            } => method_shape(&method.name, se(receiver).as_ref()),
             ExprKind::Cast { ty, .. } => self.shape_of_type(ty),
             ExprKind::Binary { op, lhs, rhs } => {
                 use BinaryOp::*;
@@ -2203,7 +2478,11 @@ impl TypeChecker {
                 }
                 if matches!(op, Add | Sub | Mul | Div | Rem) {
                     // 两侧 int → int；任一侧 float → float
-                    return Some(if l == Some(Shape::Int) && r == Some(Shape::Int) { Shape::Int } else { Shape::Float });
+                    return Some(if l == Some(Shape::Int) && r == Some(Shape::Int) {
+                        Shape::Int
+                    } else {
+                        Shape::Float
+                    });
                 }
                 // 位运算 / 移位：仅两侧 int 可判
                 Some(Shape::Int).filter(|_| l == r && l == Some(Shape::Int))
@@ -2239,18 +2518,33 @@ impl TypeChecker {
     }
 
     /// 块的形 = 尾表达式的形（块内 let 绑定的形在临时表里登记；不模拟赋值）
-    fn shape_of_block(&self, b: &BlockExpr, outer: &HashMap<String, Option<Shape>>) -> Option<Shape> {
+    fn shape_of_block(
+        &self,
+        b: &BlockExpr,
+        outer: &HashMap<String, Option<Shape>>,
+    ) -> Option<Shape> {
         let tail = b.tail.as_deref()?;
-        if matches!(tail.kind, ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. }) {
+        if matches!(
+            tail.kind,
+            ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. }
+        ) {
             return None;
         }
         let mut local: HashMap<String, Option<Shape>> = outer.clone();
         for st in &b.stmts {
             let Stmt::Let(l) = st else { continue };
-            let PatternKind::Ident { name, sub: None, .. } = &l.pattern.kind else { continue };
+            let PatternKind::Ident {
+                name, sub: None, ..
+            } = &l.pattern.kind
+            else {
+                continue;
+            };
             let shape = match &l.ty {
                 Some(t) => self.shape_of_type(t),
-                None => l.init.as_ref().and_then(|i| self.shape_of_expr_sc(i, &local)),
+                None => l
+                    .init
+                    .as_ref()
+                    .and_then(|i| self.shape_of_expr_sc(i, &local)),
             };
             local.insert(name.name.clone(), shape);
         }
@@ -2260,8 +2554,12 @@ impl TypeChecker {
     /// v0.2.73 S-21：值表达式与类型注解的符合性 —— 两侧的形都可判且不相容 →
     /// error；相容时下沉一层载荷（元组元素 / 数组元素 / Ok·Err·Some 的载荷）。
     fn check_conform(&mut self, e: &Expr, ty: &Type, what: &str) {
-        let Some(ann) = self.shape_of_type(ty) else { return };
-        let Some(v) = self.shape_of_expr(e) else { return };
+        let Some(ann) = self.shape_of_type(ty) else {
+            return;
+        };
+        let Some(v) = self.shape_of_expr(e) else {
+            return;
+        };
         if matches!(v, Shape::Unit) {
             return;
         }
@@ -2293,13 +2591,17 @@ impl TypeChecker {
             }
             (ExprKind::Array(items), _) => {
                 let elem_ty: Option<&Type> = match &ty.kind {
-                    TypeKind::Path(pt) if pt.path.segments.first().map(|s| s.name.as_str()) == Some("Vec") => {
+                    TypeKind::Path(pt)
+                        if pt.path.segments.first().map(|s| s.name.as_str()) == Some("Vec") =>
+                    {
                         pt.generic_args.iter().find_map(|g| match g {
                             GenericArg::Type(t) => Some(t),
                             _ => None,
                         })
                     }
-                    TypeKind::Slice(inner) | TypeKind::Array { elem: inner, .. } => Some(inner.as_ref()),
+                    TypeKind::Slice(inner) | TypeKind::Array { elem: inner, .. } => {
+                        Some(inner.as_ref())
+                    }
                     _ => None,
                 };
                 if let Some(et) = elem_ty {
@@ -2310,7 +2612,9 @@ impl TypeChecker {
                 }
             }
             (ExprKind::Call { callee, args }, _) if args.len() == 1 => {
-                let ExprKind::Path(p) = &callee.kind else { return };
+                let ExprKind::Path(p) = &callee.kind else {
+                    return;
+                };
                 if p.leading_colon {
                     return;
                 }
@@ -2355,15 +2659,22 @@ impl TypeChecker {
                 LiteralKind::Str { .. } => Some(SymbolLitTy::Str),
                 LiteralKind::Char(_) => Some(SymbolLitTy::Char),
             },
-            ExprKind::Unary { op: UnaryOp::Neg | UnaryOp::Not, operand, .. } => self.expr_lit_ty(operand),
+            ExprKind::Unary {
+                op: UnaryOp::Neg | UnaryOp::Not,
+                operand,
+                ..
+            } => self.expr_lit_ty(operand),
             ExprKind::Cast { ty, .. } => {
                 // 显式 cast 目标类型可作为静态事实
-                let TypeKind::Path(pt) = &ty.kind else { return None };
+                let TypeKind::Path(pt) = &ty.kind else {
+                    return None;
+                };
                 if pt.path.leading_colon || pt.path.segments.len() != 1 {
                     return None;
                 }
                 match pt.path.segments[0].name.as_str() {
-                    "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => Some(SymbolLitTy::Int),
+                    "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32"
+                    | "u64" | "u128" | "usize" => Some(SymbolLitTy::Int),
                     "f32" | "f64" => Some(SymbolLitTy::Float),
                     "bool" => Some(SymbolLitTy::Bool),
                     "String" | "str" => Some(SymbolLitTy::Str),
@@ -2382,7 +2693,9 @@ impl TypeChecker {
     fn int_domain_of(&self, e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::Cast { ty, .. } => {
-                let TypeKind::Path(pt) = &ty.kind else { return None };
+                let TypeKind::Path(pt) = &ty.kind else {
+                    return None;
+                };
                 if pt.path.leading_colon || pt.path.segments.len() != 1 {
                     return None;
                 }
@@ -2394,9 +2707,11 @@ impl TypeChecker {
             }
             ExprKind::Literal(l) => match &l.kind {
                 // 后缀字面量（250u8）；overflow 字面量无域（S-16 另拒）
-                LiteralKind::Int { suffix: Some(s), overflow: false, .. } => {
-                    int_suffix_domain(*s).map(|d| d.to_string())
-                }
+                LiteralKind::Int {
+                    suffix: Some(s),
+                    overflow: false,
+                    ..
+                } => int_suffix_domain(*s).map(|d| d.to_string()),
                 _ => None,
             },
             ExprKind::Path(p) if p.segments.len() == 1 && !p.leading_colon => {
@@ -2412,10 +2727,21 @@ impl TypeChecker {
     fn expr_int_val(&self, e: &Expr) -> Option<i128> {
         match &e.kind {
             ExprKind::Literal(l) => match &l.kind {
-                LiteralKind::Int { value, overflow: false, .. } => Some(*value),
+                LiteralKind::Int {
+                    value,
+                    overflow: false,
+                    ..
+                } => Some(*value),
                 _ => None,
             },
-            ExprKind::Unary { op: UnaryOp::Neg, operand, .. } => self.expr_int_val(operand).map(|v| v.checked_neg()).flatten(),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+                ..
+            } => self
+                .expr_int_val(operand)
+                .map(|v| v.checked_neg())
+                .flatten(),
             ExprKind::Path(p) if p.segments.len() == 1 && !p.leading_colon => {
                 self.symbols.peek_lit_val(&p.segments[0].name)
             }
@@ -2438,11 +2764,15 @@ impl TypeChecker {
                     Sub => l.checked_sub(r),
                     Mul => l.checked_mul(r),
                     Div => {
-                        if r == 0 { return None; } // 除零不折叠（静态另有专项诊断）
+                        if r == 0 {
+                            return None;
+                        } // 除零不折叠（静态另有专项诊断）
                         l.checked_div(r)
                     }
                     Rem => {
-                        if r == 0 { return None; }
+                        if r == 0 {
+                            return None;
+                        }
                         l.checked_rem(r)
                     }
                     _ => return None,
@@ -2456,7 +2786,9 @@ impl TypeChecker {
     /// v0.2.54 S-15：静态折叠 + 域已知 → 溢出/除零检查（与 dhv-ts checkDomainArith 同口径）
     fn check_domain_arith(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr, span: Span) {
         use BinaryOp::*;
-        let (Some(lv), Some(rv)) = (self.expr_int_val(lhs), self.expr_int_val(rhs)) else { return };
+        let (Some(lv), Some(rv)) = (self.expr_int_val(lhs), self.expr_int_val(rhs)) else {
+            return;
+        };
         if matches!(op, Div | Rem) && rv == 0 {
             self.diags.push(
                 Diagnostic::error(
@@ -2472,7 +2804,9 @@ impl TypeChecker {
         }
         let dom = self.int_domain_of(lhs).or_else(|| self.int_domain_of(rhs));
         let Some(dom) = dom else { return };
-        let Some((lo, hi)) = int_domain_limits(&dom) else { return };
+        let Some((lo, hi)) = int_domain_limits(&dom) else {
+            return;
+        };
         let res: Option<i128> = match op {
             Add => lv.checked_add(rv),
             Sub => lv.checked_sub(rv),
@@ -2498,7 +2832,13 @@ impl TypeChecker {
     }
 
     /// v0.2.53 S-14：二元运算类型检查（与 dhv-ts checkBinaryOpTypes 同口径）
-    fn check_binary_op_types(&mut self, op: BinaryOp, lt: SymbolLitTy, rt: SymbolLitTy, span: Span) {
+    fn check_binary_op_types(
+        &mut self,
+        op: BinaryOp,
+        lt: SymbolLitTy,
+        rt: SymbolLitTy,
+        span: Span,
+    ) {
         use BinaryOp::*;
         use SymbolLitTy::*;
         let fail = |diags: &mut Diagnostics, note: &str| {
@@ -2517,24 +2857,65 @@ impl TypeChecker {
         match op {
             Add => {
                 // str+str 拼接合法；其余要求同域数值
-                if lt == Str && rt == Str { return; }
-                if (lt == Str) != (rt == Str) { fail(&mut self.diags, "str 与数值相加：仅 str+str 拼接与数值加法合法"); return; }
-                if !numeric(lt) || !numeric(rt) { fail(&mut self.diags, "加法仅数值加法或 str+str 拼接"); return; }
-                if (lt == Float) != (rt == Float) { fail(&mut self.diags, "int 与 float 混算需显式 as 转换（S1 零隐式转换）"); return; }
+                if lt == Str && rt == Str {
+                    return;
+                }
+                if (lt == Str) != (rt == Str) {
+                    fail(
+                        &mut self.diags,
+                        "str 与数值相加：仅 str+str 拼接与数值加法合法",
+                    );
+                    return;
+                }
+                if !numeric(lt) || !numeric(rt) {
+                    fail(&mut self.diags, "加法仅数值加法或 str+str 拼接");
+                    return;
+                }
+                if (lt == Float) != (rt == Float) {
+                    fail(
+                        &mut self.diags,
+                        "int 与 float 混算需显式 as 转换（S1 零隐式转换）",
+                    );
+                    return;
+                }
             }
             Sub | Mul | Div | Rem => {
-                if !numeric(lt) || !numeric(rt) { fail(&mut self.diags, "算术运算符要求两侧数值（str 重复/拼接请用显式转换或 str 方法）"); return; }
-                if (lt == Float) != (rt == Float) { fail(&mut self.diags, "int 与 float 混算需显式 as 转换（S1 零隐式转换）"); return; }
+                if !numeric(lt) || !numeric(rt) {
+                    fail(
+                        &mut self.diags,
+                        "算术运算符要求两侧数值（str 重复/拼接请用显式转换或 str 方法）",
+                    );
+                    return;
+                }
+                if (lt == Float) != (rt == Float) {
+                    fail(
+                        &mut self.diags,
+                        "int 与 float 混算需显式 as 转换（S1 零隐式转换）",
+                    );
+                    return;
+                }
             }
             Eq | Ne | Lt | Gt | Le | Ge => {
-                if lt != rt { fail(&mut self.diags, "比较运算两侧类型不同（数值×字符串等跨类比较在 rustc 拒绝，python/typescript 静默给出错误结果）"); return; }
+                if lt != rt {
+                    fail(&mut self.diags, "比较运算两侧类型不同（数值×字符串等跨类比较在 rustc 拒绝，python/typescript 静默给出错误结果）");
+                    return;
+                }
             }
             And | Or => {
-                if lt != Bool || rt != Bool { fail(&mut self.diags, "逻辑运算符要求两侧 bool（js 后端静默真值化是语义漂移源）"); return; }
+                if lt != Bool || rt != Bool {
+                    fail(
+                        &mut self.diags,
+                        "逻辑运算符要求两侧 bool（js 后端静默真值化是语义漂移源）",
+                    );
+                    return;
+                }
             }
             BitAnd | BitOr | BitXor | Shl | Shr => {
                 // 位运算：仅整型域（与 rustc 一致；python 宽松但静态拦截漂移）
-                if lt != Int || rt != Int { fail(&mut self.diags, "位运算符要求两侧整型"); return; }
+                if lt != Int || rt != Int {
+                    fail(&mut self.diags, "位运算符要求两侧整型");
+                    return;
+                }
             }
         }
     }
@@ -2579,7 +2960,8 @@ impl TypeChecker {
                 let from_ty = l.ty.as_ref().and_then(|t| self.shape_of_type(t));
                 let init_shape = l.init.as_ref().and_then(|i| self.shape_of_expr(i));
                 let ann_ty = l.ty.clone();
-                self.symbols.set_shape(&name.name, from_ty.or(init_shape), ann_ty);
+                self.symbols
+                    .set_shape(&name.name, from_ty.or(init_shape), ann_ty);
             }
             // v0.2.53 S-14（v2）：let 声明的静态字面量类型记入符号表 ——
             // 后续 path 引用可判（变量中转场景）。
@@ -2591,8 +2973,10 @@ impl TypeChecker {
                     if let Some(v) = l.init.as_ref().and_then(|init| self.expr_int_val(init)) {
                         self.symbols.set_lit_val(&name.name, v);
                     }
-                    let d = l.ty.as_ref().and_then(annotation_domain)
-                        .or_else(|| l.init.as_ref().and_then(|init| self.int_domain_of(init)));
+                    let d =
+                        l.ty.as_ref()
+                            .and_then(annotation_domain)
+                            .or_else(|| l.init.as_ref().and_then(|init| self.int_domain_of(init)));
                     if let Some(d) = d {
                         self.symbols.set_dom(&name.name, d);
                     }
@@ -2625,7 +3009,10 @@ impl TypeChecker {
         // 操作数无域时 binary 层查不到，注解域在 let 处才可见。
         if let (Some(ty), Some(init)) = (&l.ty, &l.init) {
             if let ExprKind::Binary { op, .. } = &init.kind {
-                if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem) {
+                if matches!(
+                    op,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+                ) {
                     if let Some(name) = annotation_domain(ty) {
                         if let Some((lo, hi)) = int_domain_limits(&name) {
                             if let Some(v) = self.expr_int_val(init) {
@@ -2686,10 +3073,12 @@ impl TypeChecker {
                 }
                 None
             }
-            TypeKind::Ref { inner, .. }
-            | TypeKind::Slice(inner)
-            | TypeKind::Paren(inner) => self.type_mentions_struct_or_enum(inner),
-            TypeKind::Tuple(elems) => elems.iter().find_map(|t| self.type_mentions_struct_or_enum(t)),
+            TypeKind::Ref { inner, .. } | TypeKind::Slice(inner) | TypeKind::Paren(inner) => {
+                self.type_mentions_struct_or_enum(inner)
+            }
+            TypeKind::Tuple(elems) => elems
+                .iter()
+                .find_map(|t| self.type_mentions_struct_or_enum(t)),
             TypeKind::Array { elem, .. } => self.type_mentions_struct_or_enum(elem),
             TypeKind::FnPtr { params, ret } => {
                 for p in params {
@@ -2697,7 +3086,8 @@ impl TypeChecker {
                         return Some(hit);
                     }
                 }
-                ret.as_ref().and_then(|r| self.type_mentions_struct_or_enum(r))
+                ret.as_ref()
+                    .and_then(|r| self.type_mentions_struct_or_enum(r))
             }
             _ => None,
         }
@@ -2731,7 +3121,12 @@ impl TypeChecker {
             // 双端分歧实录。表达式位置的字面量一律拒绝（与 dhv-ts 同口径）。
             // S-13（v2）：后缀字面量域检查（300u8 —— 注解路径已有，后缀漏拦）。
             ExprKind::Literal(l) => {
-                if let LiteralKind::Int { value, suffix, overflow } = &l.kind {
+                if let LiteralKind::Int {
+                    value,
+                    suffix,
+                    overflow,
+                } = &l.kind
+                {
                     if *overflow {
                         self.diags.push(
                             Diagnostic::error(
@@ -2775,7 +3170,10 @@ impl TypeChecker {
                     self.diags.push(
                         Diagnostic::error(
                             DiagCode::NativeSafety("1"),
-                            format!("native 语言 `{}` 未注册（已注册语言见 dhv targets）", nb.lang.name),
+                            format!(
+                                "native 语言 `{}` 未注册（已注册语言见 dhv targets）",
+                                nb.lang.name
+                            ),
                             nb.span,
                         )
                         .note("native 块语言标识必须是已注册后端 id 或 host（harness 宿主语言）"),
@@ -2829,7 +3227,14 @@ impl TypeChecker {
                 }
                 // v0.2.54 S-15：两侧 int 且静态可折叠 → 注解域溢出/除零检查
                 if matches!((lt, rt), (Some(SymbolLitTy::Int), Some(SymbolLitTy::Int)))
-                    && matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem)
+                    && matches!(
+                        op,
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Rem
+                    )
                 {
                     self.check_domain_arith(*op, lhs, rhs, e.span);
                 }
@@ -2860,8 +3265,13 @@ impl TypeChecker {
                                         .note(format!("查看 `{name}` 的参数列表；多出的实参在解释器里会被静默丢弃")),
                                     );
                                 } else {
-                                    for (i, (a, (pt, pname))) in args.iter().zip(sig.params.iter()).enumerate() {
-                                        let what = format!("\"{name}\" 的实参 {}（形参 \"{pname}\"）", i + 1);
+                                    for (i, (a, (pt, pname))) in
+                                        args.iter().zip(sig.params.iter()).enumerate()
+                                    {
+                                        let what = format!(
+                                            "\"{name}\" 的实参 {}（形参 \"{pname}\"）",
+                                            i + 1
+                                        );
                                         self.check_conform(a, pt, &what);
                                     }
                                 }
@@ -2886,7 +3296,8 @@ impl TypeChecker {
                                             ),
                                         );
                                     } else {
-                                        for (i, (arg, tt)) in args.iter().zip(ts.iter()).enumerate() {
+                                        for (i, (arg, tt)) in args.iter().zip(ts.iter()).enumerate()
+                                        {
                                             let what = format!("\"{a}::{b}\" 的实参 {}", i + 1);
                                             self.check_conform(arg, tt, &what);
                                         }
@@ -2894,13 +3305,11 @@ impl TypeChecker {
                                 }
                                 Some(_) => {
                                     if !args.is_empty() {
-                                        self.diags.push(
-                                            Diagnostic::error(
-                                                DiagCode::Reference("4"),
-                                                format!("\"{a}::{b}\" 不是元组变体，不接受位置实参"),
-                                                e.span,
-                                            ),
-                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            DiagCode::Reference("4"),
+                                            format!("\"{a}::{b}\" 不是元组变体，不接受位置实参"),
+                                            e.span,
+                                        ));
                                     }
                                 }
                                 None => {}
@@ -2909,7 +3318,12 @@ impl TypeChecker {
                     }
                 }
             }
-            ExprKind::MethodCall { receiver, method, args, .. } => {
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
                 // S2: 裸 .unwrap() —— 非空默认铁律下的逃生口滥用
                 if method.name == "unwrap" {
                     self.diags.push(
@@ -2968,18 +3382,17 @@ impl TypeChecker {
                     if let Some(Shape::Struct(sname)) = self.shape_of_expr(base) {
                         if let Some(def) = self.struct_fields.get(&sname) {
                             if !def.iter().any(|(n, _)| n == &id.name) {
-                                let known: Vec<String> = def.iter().map(|(n, _)| n.clone()).collect();
-                                self.diags.push(
-                                    Diagnostic::error(
-                                        DiagCode::Reference("3"),
-                                        format!(
-                                            "结构体 {sname} 没有字段 \"{}\"（已知字段：{}）",
-                                            id.name,
-                                            join_plain(&known)
-                                        ),
-                                        id.span,
+                                let known: Vec<String> =
+                                    def.iter().map(|(n, _)| n.clone()).collect();
+                                self.diags.push(Diagnostic::error(
+                                    DiagCode::Reference("3"),
+                                    format!(
+                                        "结构体 {sname} 没有字段 \"{}\"（已知字段：{}）",
+                                        id.name,
+                                        join_plain(&known)
                                     ),
-                                );
+                                    id.span,
+                                ));
                             }
                         }
                     }
@@ -2990,8 +3403,12 @@ impl TypeChecker {
                 self.walk_expr(index);
             }
             ExprKind::Range(range) => {
-                if let Some(lo) = &range.lo { self.walk_expr(lo); }
-                if let Some(hi) = &range.hi { self.walk_expr(hi); }
+                if let Some(lo) = &range.lo {
+                    self.walk_expr(lo);
+                }
+                if let Some(hi) = &range.hi {
+                    self.walk_expr(hi);
+                }
             }
             ExprKind::Slice { base, range } => {
                 self.walk_expr(base);
@@ -3054,7 +3471,8 @@ impl TypeChecker {
                             let t = self.expr_lit_ty(rhs);
                             let v = self.expr_int_val(rhs);
                             let dom = if t == Some(SymbolLitTy::Int) {
-                                self.int_domain_of(rhs).or_else(|| self.symbols.peek_dom(name))
+                                self.int_domain_of(rhs)
+                                    .or_else(|| self.symbols.peek_dom(name))
                             } else {
                                 None
                             };
@@ -3149,7 +3567,9 @@ impl TypeChecker {
                     }
                 }
             }
-            ExprKind::Closure { params, ret, body, .. } => {
+            ExprKind::Closure {
+                params, ret, body, ..
+            } => {
                 self.symbols.push_scope();
                 for p in params {
                     self.walk_type(&p.ty); // S7: 类型注解中的导入使用标记
@@ -3183,7 +3603,12 @@ impl TypeChecker {
                     self.walk_expr(el);
                 }
             }
-            ExprKind::IfLet { pattern, expr, then, else_ } => {
+            ExprKind::IfLet {
+                pattern,
+                expr,
+                then,
+                else_,
+            } => {
                 self.walk_expr(expr);
                 self.symbols.push_scope();
                 // v0.2.73：模式位的结构解析
@@ -3229,7 +3654,9 @@ impl TypeChecker {
                 }
                 self.loop_depth -= 1;
             }
-            ExprKind::While { label, cond, body, .. } => {
+            ExprKind::While {
+                label, cond, body, ..
+            } => {
                 self.check_bool_cond(cond, "while"); // S1
                 self.walk_expr(cond);
                 self.loop_depth += 1;
@@ -3242,7 +3669,13 @@ impl TypeChecker {
                 }
                 self.loop_depth -= 1;
             }
-            ExprKind::WhileLet { label, pattern, expr, body, .. } => {
+            ExprKind::WhileLet {
+                label,
+                pattern,
+                expr,
+                body,
+                ..
+            } => {
                 self.walk_expr(expr);
                 self.symbols.push_scope();
                 self.check_pattern_shape(pattern);
@@ -3263,7 +3696,13 @@ impl TypeChecker {
                 }
                 self.pop_scope_report();
             }
-            ExprKind::For { label, pattern, iter, body, .. } => {
+            ExprKind::For {
+                label,
+                pattern,
+                iter,
+                body,
+                ..
+            } => {
                 self.walk_expr(iter);
                 self.symbols.push_scope();
                 self.check_pattern_shape(pattern);
@@ -3315,13 +3754,11 @@ impl TypeChecker {
                     if let Some(rs) = self.shape_of_type(&ret) {
                         if !matches!(rs, Shape::Unit) {
                             let shown = type_display(&ret);
-                            self.diags.push(
-                                Diagnostic::error(
-                                    DiagCode::Strictness("S21"),
-                                    format!("函数声明返回 {shown}，但这里的 return 不带值"),
-                                    e.span,
-                                ),
-                            );
+                            self.diags.push(Diagnostic::error(
+                                DiagCode::Strictness("S21"),
+                                format!("函数声明返回 {shown}，但这里的 return 不带值"),
+                                e.span,
+                            ));
                         }
                     }
                 }
@@ -3335,7 +3772,11 @@ impl TypeChecker {
                 self.walk_expr(elem);
                 self.walk_expr(count);
             }
-            ExprKind::Struct { path, fields, spread } => {
+            ExprKind::Struct {
+                path,
+                fields,
+                spread,
+            } => {
                 self.mark_path_used(path);
                 let mut given: Vec<(String, Span)> = Vec::new();
                 for f in fields {
@@ -3367,13 +3808,11 @@ impl TypeChecker {
                 for i in 1..given.len() {
                     let (n, sp) = &given[i];
                     if given[..i].iter().any(|(pn, _)| pn == n) {
-                        self.diags.push(
-                            Diagnostic::error(
-                                DiagCode::Strictness("S20"),
-                                format!("结构体字面量字段 \"{n}\" 重复"),
-                                *sp,
-                            ),
-                        );
+                        self.diags.push(Diagnostic::error(
+                            DiagCode::Strictness("S20"),
+                            format!("结构体字面量字段 \"{n}\" 重复"),
+                            *sp,
+                        ));
                     }
                 }
                 let has_base = spread.is_some();
@@ -3393,8 +3832,12 @@ impl TypeChecker {
                                 );
                                 // v0.2.73 S-21：字段值与字段声明的类型符合性
                                 for f in fields {
-                                    let (FieldIndex::Named(id), Some(v)) = (&f.name, &f.value) else { continue };
-                                    if let Some((_, ft)) = def.iter().find(|(dn, _)| dn == &id.name) {
+                                    let (FieldIndex::Named(id), Some(v)) = (&f.name, &f.value)
+                                    else {
+                                        continue;
+                                    };
+                                    if let Some((_, ft)) = def.iter().find(|(dn, _)| dn == &id.name)
+                                    {
                                         let what = format!("结构体 {sname} 的字段 \"{}\"", id.name);
                                         self.check_conform(v, ft, &what);
                                     }
@@ -3405,7 +3848,9 @@ impl TypeChecker {
                             let a = &path.segments[0].name;
                             let b = &path.segments[1].name;
                             if let Some(orig) = self.enum_orig(a) {
-                                if let Some(VariantShape::Named(vfields)) = self.variant_shape(&orig, b) {
+                                if let Some(VariantShape::Named(vfields)) =
+                                    self.variant_shape(&orig, b)
+                                {
                                     self.check_literal_fields(
                                         &format!("变体 {a}::{b}"),
                                         &format!("变体字面量 {a}::{b}"),
@@ -3415,9 +3860,15 @@ impl TypeChecker {
                                         e.span,
                                     );
                                     for f in fields {
-                                        let (FieldIndex::Named(id), Some(v)) = (&f.name, &f.value) else { continue };
-                                        if let Some((_, ft)) = vfields.iter().find(|(dn, _)| dn == &id.name) {
-                                            let what = format!("变体 {a}::{b} 的字段 \"{}\"", id.name);
+                                        let (FieldIndex::Named(id), Some(v)) = (&f.name, &f.value)
+                                        else {
+                                            continue;
+                                        };
+                                        if let Some((_, ft)) =
+                                            vfields.iter().find(|(dn, _)| dn == &id.name)
+                                        {
+                                            let what =
+                                                format!("变体 {a}::{b} 的字段 \"{}\"", id.name);
                                             self.check_conform(v, ft, &what);
                                         }
                                     }
@@ -3447,10 +3898,10 @@ impl TypeChecker {
                 Some(l) => format!("{kw} 标签 '{}{}' 不指向任何外层循环", '\'', l.name),
                 None => format!("{kw} 不在循环内（loop / while / for 之外，或隔了闭包边界）"),
             };
-            self.diags.push(
-                Diagnostic::error(DiagCode::Reference("5"), msg, span)
-                    .note("break / continue 只能出现在 loop / while / for 体内；闭包体内的写法需改用 return"),
-            );
+            self.diags
+                .push(Diagnostic::error(DiagCode::Reference("5"), msg, span).note(
+                "break / continue 只能出现在 loop / while / for 体内；闭包体内的写法需改用 return",
+            ));
         }
     }
 
@@ -3466,30 +3917,34 @@ impl TypeChecker {
                 let a = &p.segments[0].name;
                 if let Some(orig) = self.enum_orig(a) {
                     let v = &p.segments[1].name;
-                    let known = self.enums.get(&orig).map(|vs| vs.iter().any(|x| x == v)).unwrap_or(false);
+                    let known = self
+                        .enums
+                        .get(&orig)
+                        .map(|vs| vs.iter().any(|x| x == v))
+                        .unwrap_or(false);
                     if !known && !self.impl_assoc_exists(&orig, v) {
                         let all = self.enums.get(&orig).cloned().unwrap_or_default();
-                        self.diags.push(
-                            Diagnostic::error(
-                                DiagCode::Reference("3"),
-                                format!("枚举 {a} 没有变体 \"{v}\"（已有变体：{}）", join_plain(&all)),
-                                span,
+                        self.diags.push(Diagnostic::error(
+                            DiagCode::Reference("3"),
+                            format!(
+                                "枚举 {a} 没有变体 \"{v}\"（已有变体：{}）",
+                                join_plain(&all)
                             ),
-                        );
+                            span,
+                        ));
                     }
                 }
             }
             1 => {
                 let n = &p.segments[0].name;
-                let is_enum = self.enums.contains_key(n.as_str()) || self.enum_aliases.contains_key(n.as_str());
+                let is_enum = self.enums.contains_key(n.as_str())
+                    || self.enum_aliases.contains_key(n.as_str());
                 if is_enum && self.symbols.peek(n).is_none() {
-                    self.diags.push(
-                        Diagnostic::error(
-                            DiagCode::Reference("3"),
-                            format!("\"{n}\" 是枚举类型名，不能作为值使用（构造值请写 {n}::变体）"),
-                            span,
-                        ),
-                    );
+                    self.diags.push(Diagnostic::error(
+                        DiagCode::Reference("3"),
+                        format!("\"{n}\" 是枚举类型名，不能作为值使用（构造值请写 {n}::变体）"),
+                        span,
+                    ));
                 }
             }
             _ => {}
@@ -3511,25 +3966,28 @@ impl TypeChecker {
         let known: Vec<String> = def.iter().map(|(n, _)| n.clone()).collect();
         for n in given {
             if !known.contains(n) {
-                self.diags.push(
-                    Diagnostic::error(
-                        DiagCode::Strictness("S20"),
-                        format!("{owner} 没有字段 \"{n}\"（已知字段：{}）", join_plain(&known)),
-                        span,
+                self.diags.push(Diagnostic::error(
+                    DiagCode::Strictness("S20"),
+                    format!(
+                        "{owner} 没有字段 \"{n}\"（已知字段：{}）",
+                        join_plain(&known)
                     ),
-                );
+                    span,
+                ));
             }
         }
         if !has_base {
-            let missing: Vec<String> = known.iter().filter(|k| !given.contains(*k)).cloned().collect();
+            let missing: Vec<String> = known
+                .iter()
+                .filter(|k| !given.contains(*k))
+                .cloned()
+                .collect();
             if !missing.is_empty() {
-                self.diags.push(
-                    Diagnostic::error(
-                        DiagCode::Strictness("S20"),
-                        format!("{lit} 缺少字段 {}", join_quoted(&missing)),
-                        span,
-                    ),
-                );
+                self.diags.push(Diagnostic::error(
+                    DiagCode::Strictness("S20"),
+                    format!("{lit} 缺少字段 {}", join_quoted(&missing)),
+                    span,
+                ));
             }
         }
     }
@@ -3549,38 +4007,53 @@ impl TypeChecker {
                     .map(|def| def.iter().map(|(n, _)| n.clone()).collect())
                     .unwrap_or_default();
                 if !known.is_empty() || self.structs.contains(&path.segments[0].name) {
-                    self.check_pattern_fields(&format!("结构体模式 {}", path.segments[0].name), "结构体", &path.segments[0].name, &given, &known, span);
+                    self.check_pattern_fields(
+                        &format!("结构体模式 {}", path.segments[0].name),
+                        "结构体",
+                        &path.segments[0].name,
+                        &given,
+                        &known,
+                        span,
+                    );
                 }
             }
             2 => {
                 let a = &path.segments[0].name;
                 let b = &path.segments[1].name;
-                let Some(orig) = self.enum_orig(a) else { return };
+                let Some(orig) = self.enum_orig(a) else {
+                    return;
+                };
                 match self.variant_shape(&orig, b) {
                     None => {
                         if !self.impl_assoc_exists(&orig, b) {
                             let all = self.enums.get(&orig).cloned().unwrap_or_default();
-                            self.diags.push(
-                                Diagnostic::error(
-                                    DiagCode::Reference("3"),
-                                    format!("枚举 {a} 没有变体 \"{b}\"（已有变体：{}）", join_plain(&all)),
-                                    span,
+                            self.diags.push(Diagnostic::error(
+                                DiagCode::Reference("3"),
+                                format!(
+                                    "枚举 {a} 没有变体 \"{b}\"（已有变体：{}）",
+                                    join_plain(&all)
                                 ),
-                            );
+                                span,
+                            ));
                         }
                     }
                     Some(VariantShape::Tuple(_)) => {
-                        self.diags.push(
-                            Diagnostic::error(
-                                DiagCode::Reference("4"),
-                                format!("\"{a}::{b}\" 不是命名字段变体，不能用 {{ 字段 }} 模式解构"),
-                                span,
-                            ),
-                        );
+                        self.diags.push(Diagnostic::error(
+                            DiagCode::Reference("4"),
+                            format!("\"{a}::{b}\" 不是命名字段变体，不能用 {{ 字段 }} 模式解构"),
+                            span,
+                        ));
                     }
                     Some(VariantShape::Named(vfields)) => {
                         let known: Vec<String> = vfields.iter().map(|(n, _)| n.clone()).collect();
-                        self.check_pattern_fields(&format!("变体模式 {a}::{b}"), "变体", &format!("{a}::{b}"), &given, &known, span);
+                        self.check_pattern_fields(
+                            &format!("变体模式 {a}::{b}"),
+                            "变体",
+                            &format!("{a}::{b}"),
+                            &given,
+                            &known,
+                            span,
+                        );
                     }
                 }
             }
@@ -3602,66 +4075,73 @@ impl TypeChecker {
         let mut seen: HashSet<&str> = HashSet::new();
         for n in given {
             if !seen.insert(n.as_str()) {
-                self.diags.push(
-                    Diagnostic::error(
-                        DiagCode::Strictness("S20"),
-                        format!("{kind} {owner} 的字段 \"{n}\" 重复"),
-                        span,
-                    ),
-                );
+                self.diags.push(Diagnostic::error(
+                    DiagCode::Strictness("S20"),
+                    format!("{kind} {owner} 的字段 \"{n}\" 重复"),
+                    span,
+                ));
             }
             if !known.contains(n) {
-                self.diags.push(
-                    Diagnostic::error(
-                        DiagCode::Strictness("S20"),
-                        format!("{noun} {owner} 没有字段 \"{n}\"（已知字段：{}）", join_plain(known)),
-                        span,
+                self.diags.push(Diagnostic::error(
+                    DiagCode::Strictness("S20"),
+                    format!(
+                        "{noun} {owner} 没有字段 \"{n}\"（已知字段：{}）",
+                        join_plain(known)
                     ),
-                );
+                    span,
+                ));
             }
         }
     }
 
     /// E-4：元组结构 / 变体位置模式的元数 `Shape::Rect(a, b, c)`（rest 位 `..` 豁免）
-    fn check_tuple_struct_pattern(&mut self, path: &Path, arity: usize, has_rest: bool, span: Span) {
+    fn check_tuple_struct_pattern(
+        &mut self,
+        path: &Path,
+        arity: usize,
+        has_rest: bool,
+        span: Span,
+    ) {
         if path.leading_colon || path.segments.len() != 2 {
             return;
         }
         let a = &path.segments[0].name;
         let b = &path.segments[1].name;
-        let Some(orig) = self.enum_orig(a) else { return };
+        let Some(orig) = self.enum_orig(a) else {
+            return;
+        };
         match self.variant_shape(&orig, b) {
             None => {
                 if !self.impl_assoc_exists(&orig, b) {
                     let all = self.enums.get(&orig).cloned().unwrap_or_default();
-                    self.diags.push(
-                        Diagnostic::error(
-                            DiagCode::Reference("3"),
-                            format!("枚举 {a} 没有变体 \"{b}\"（已有变体：{}）", join_plain(&all)),
-                            span,
+                    self.diags.push(Diagnostic::error(
+                        DiagCode::Reference("3"),
+                        format!(
+                            "枚举 {a} 没有变体 \"{b}\"（已有变体：{}）",
+                            join_plain(&all)
                         ),
-                    );
+                        span,
+                    ));
                 }
             }
             Some(VariantShape::Tuple(ts)) => {
                 if !has_rest && arity != ts.len() {
-                    self.diags.push(
-                        Diagnostic::error(
-                            DiagCode::Reference("4"),
-                            format!("变体 \"{a}::{b}\" 是 {} 元元组变体，模式有 {arity} 个元素", ts.len()),
-                            span,
+                    self.diags.push(Diagnostic::error(
+                        DiagCode::Reference("4"),
+                        format!(
+                            "变体 \"{a}::{b}\" 是 {} 元元组变体，模式有 {arity} 个元素",
+                            ts.len()
                         ),
-                    );
+                        span,
+                    ));
                 }
             }
             Some(_) => {
-                self.diags.push(
-                    Diagnostic::error(
-                        DiagCode::Reference("4"),
-                        format!("\"{a}::{b}\" 不是元组变体，不能用位置模式解构"),
-                        span,
-                    ),
-                );
+                self.diags.push(Diagnostic::error(
+                    DiagCode::Reference("4"),
+                    format!("\"{a}::{b}\" 不是元组变体，不能用位置模式解构"),
+                    span,
+                ));
             }
         }
     }
@@ -3749,7 +4229,9 @@ impl TypeChecker {
         // AgentLoop 内 `_` 通配兜底 → 直面新分支（BND §5.1 S6）
         // 触发条件对齐 dhv-ts：本 match 至少含一个**已注册枚举**头段时才禁止 `_`
         // （Option/Result/字符串字面量匹配的 `_` 兜底合法，不在此列）
-        let has_enum_arm = covered.iter().any(|(head, _)| self.enums.contains_key(head));
+        let has_enum_arm = covered
+            .iter()
+            .any(|(head, _)| self.enums.contains_key(head));
         if in_loop {
             if let Some(span) = wildcard_span {
                 if has_enum_arm {
@@ -3771,8 +4253,7 @@ impl TypeChecker {
         // 注册表内的枚举 → 穷尽性校验
         for (enum_name, vars) in covered {
             if let Some(defined) = self.enums.get(&enum_name) {
-                let missing: Vec<&String> =
-                    defined.iter().filter(|v| !vars.contains(*v)).collect();
+                let missing: Vec<&String> = defined.iter().filter(|v| !vars.contains(*v)).collect();
                 if !missing.is_empty() {
                     let list = missing
                         .iter()
@@ -3806,9 +4287,9 @@ impl TypeChecker {
                     }
                 }
             }
-            TypeKind::Ref { inner, .. }
-            | TypeKind::Slice(inner)
-            | TypeKind::Paren(inner) => self.walk_type(inner),
+            TypeKind::Ref { inner, .. } | TypeKind::Slice(inner) | TypeKind::Paren(inner) => {
+                self.walk_type(inner)
+            }
             TypeKind::Tuple(elems) => {
                 for ty in elems {
                     self.walk_type(ty);
@@ -3858,7 +4339,11 @@ impl TypeChecker {
                     }
                 }
             }
-            PatternKind::TupleStruct { path, elems, rest_at } => {
+            PatternKind::TupleStruct {
+                path,
+                elems,
+                rest_at,
+            } => {
                 self.mark_path_used(path);
                 // v0.2.73 E-4：元组结构 / 变体模式的元数（`..` 剩余位在 pest 里是
                 // 独立的 Rest 模式元素，或记在 rest_at —— 两种形态都算「有剩余位」）
@@ -3905,16 +4390,23 @@ impl TypeChecker {
                 .note(format!("重命名其中一个 `{}` 绑定以消除冲突", name.name)),
             );
         } else if kind == SymbolKind::Let && self.symbols.outer_scope_has(&name.name) {
-            self.diags.push(Diagnostic::warning(
-                DiagCode::Strictness("S8"),
-                format!("绑定 `{}` 遮蔽了外层作用域同名绑定（S8：跨作用域遮蔽警告）", name.name),
-                name.span,
-            ).note(format!(
-                "如非有意遮蔽，建议将内层 `{}` 重命名为不同名称以避免混淆",
-                name.name
-            )));
+            self.diags.push(
+                Diagnostic::warning(
+                    DiagCode::Strictness("S8"),
+                    format!(
+                        "绑定 `{}` 遮蔽了外层作用域同名绑定（S8：跨作用域遮蔽警告）",
+                        name.name
+                    ),
+                    name.span,
+                )
+                .note(format!(
+                    "如非有意遮蔽，建议将内层 `{}` 重命名为不同名称以避免混淆",
+                    name.name
+                )),
+            );
         }
-        self.symbols.declare(&name.name, mutable, TypeKind::Infer, kind, name.span);
+        self.symbols
+            .declare(&name.name, mutable, TypeKind::Infer, kind, name.span);
     }
 
     fn mark_path_used(&mut self, path: &Path) {
@@ -3947,18 +4439,15 @@ impl TypeChecker {
                     SymbolKind::GraphNode => format!(
                         "graph 节点 `{name}` 声明后未使用（S7：未使用即错误；`_` 前缀豁免）"
                     ),
-                    SymbolKind::Let => format!(
-                        "未使用的绑定 `{name}`（S7：未使用即错误；`_` 前缀豁免）"
-                    ),
+                    SymbolKind::Let => {
+                        format!("未使用的绑定 `{name}`（S7：未使用即错误；`_` 前缀豁免）")
+                    }
                     SymbolKind::Param => continue,
                 };
                 self.diags.push(
-                    Diagnostic::error(
-                        DiagCode::Strictness("S7"),
-                        msg,
-                        span,
-                    )
-                    .note(format!("如确认不需要此绑定，请以 `_` 开头命名（如 `_{name}`）以豁免 S7 检查")),
+                    Diagnostic::error(DiagCode::Strictness("S7"), msg, span).note(format!(
+                        "如确认不需要此绑定，请以 `_` 开头命名（如 `_{name}`）以豁免 S7 检查"
+                    )),
                 );
             }
         }
@@ -4033,7 +4522,6 @@ fn collect_variant_refs(pk: &PatternKind, out: &mut Vec<(String, String)>) {
     }
 }
 
-
 /// 递归收集宏实参 token 树中的标识符（S7 使用标记用）
 fn collect_token_idents(tts: &[TokenTree], out: &mut Vec<String>) {
     for tt in tts {
@@ -4066,7 +4554,11 @@ fn item_kind(item: &Item) -> Option<&'static str> {
 
 /// 规则 kind 归一：block / static 同义（StaticResource）
 fn normalize_kind(kind: &str) -> String {
-    if kind == "static" { "block".to_string() } else { kind.to_string() }
+    if kind == "static" {
+        "block".to_string()
+    } else {
+        kind.to_string()
+    }
 }
 
 // ============================================================================
@@ -4083,8 +4575,14 @@ fn pattern_fingerprint(p: &PatternKind) -> String {
             LiteralKind::Bool(b) => format!("litb:{b}"),
         },
         PatternKind::Ident { name, sub, .. } => {
-            format!("bind:{}", name.name.clone()
-                + &sub.as_ref().map(|s| format!(":{}", pattern_fingerprint(&s.kind))).unwrap_or_default())
+            format!(
+                "bind:{}",
+                name.name.clone()
+                    + &sub
+                        .as_ref()
+                        .map(|s| format!(":{}", pattern_fingerprint(&s.kind)))
+                        .unwrap_or_default()
+            )
         }
         PatternKind::Wildcard => "_".to_string(),
         PatternKind::Rest => "..".to_string(),
@@ -4096,32 +4594,66 @@ fn pattern_fingerprint(p: &PatternKind) -> String {
         ),
         PatternKind::Struct { path, fields, rest } => format!(
             "st:{}{{{}}}{}",
-            path.segments.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join("::"),
-            fields.iter().map(|f| format!(
-                "{}={}",
-                f.name.name,
-                f.pattern.as_ref().map(|p| pattern_fingerprint(&p.kind)).unwrap_or_else(|| "shorthand".into())
-            )).collect::<Vec<_>>().join(","),
+            path.segments
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>()
+                .join("::"),
+            fields
+                .iter()
+                .map(|f| format!(
+                    "{}={}",
+                    f.name.name,
+                    f.pattern
+                        .as_ref()
+                        .map(|p| pattern_fingerprint(&p.kind))
+                        .unwrap_or_else(|| "shorthand".into())
+                ))
+                .collect::<Vec<_>>()
+                .join(","),
             if *rest { "+rest" } else { "" }
         ),
-        PatternKind::TupleStruct { path, elems, rest_at } => format!(
+        PatternKind::TupleStruct {
+            path,
+            elems,
+            rest_at,
+        } => format!(
             "tup:{}[{}]{}",
-            path.segments.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join("::"),
-            elems.iter().map(|e| pattern_fingerprint(&e.kind)).collect::<Vec<_>>().join(","),
+            path.segments
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>()
+                .join("::"),
+            elems
+                .iter()
+                .map(|e| pattern_fingerprint(&e.kind))
+                .collect::<Vec<_>>()
+                .join(","),
             rest_at.map(|i| format!("+r{i}")).unwrap_or_default()
         ),
         PatternKind::Tuple { elems, rest_at } => format!(
             "tp:[{}]{}",
-            elems.iter().map(|e| pattern_fingerprint(&e.kind)).collect::<Vec<_>>().join(","),
+            elems
+                .iter()
+                .map(|e| pattern_fingerprint(&e.kind))
+                .collect::<Vec<_>>()
+                .join(","),
             rest_at.map(|i| format!("+r{i}")).unwrap_or_default()
         ),
         PatternKind::Path(path) => format!(
             "path:{}",
-            path.segments.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join("::")
+            path.segments
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>()
+                .join("::")
         ),
         PatternKind::Or(alts) => format!(
             "or({})",
-            alts.iter().map(|a| pattern_fingerprint(&a.kind)).collect::<Vec<_>>().join("|")
+            alts.iter()
+                .map(|a| pattern_fingerprint(&a.kind))
+                .collect::<Vec<_>>()
+                .join("|")
         ),
     }
 }
@@ -4179,7 +4711,12 @@ fn std_family(recv: Option<&Shape>) -> Option<StdFamily> {
     }
 }
 
-const SEQ: &[StdFamily] = &[StdFamily::Str, StdFamily::Vec, StdFamily::Map, StdFamily::Set];
+const SEQ: &[StdFamily] = &[
+    StdFamily::Str,
+    StdFamily::Vec,
+    StdFamily::Map,
+    StdFamily::Set,
+];
 const ANY_STD: &[StdFamily] = &[
     StdFamily::Num,
     StdFamily::Bool,
@@ -4205,7 +4742,9 @@ fn method_table(name: &str) -> Option<(&'static [StdFamily], Option<Shape>)> {
         "to_string" => (ANY_STD, Some(Str)),
         "as_str" => (&[StdFamily::Str], Some(Str)),
         "parse" => (&[StdFamily::Str], Some(Result_)),
-        "split" | "split_whitespace" | "lines" | "chars" => (&[StdFamily::Str], Some(Shape::Vec(None))),
+        "split" | "split_whitespace" | "lines" | "chars" => {
+            (&[StdFamily::Str], Some(Shape::Vec(None)))
+        }
         "keys" | "values" => (&[StdFamily::Map], Some(Shape::Vec(None))),
         "to_vec" => (&[StdFamily::Vec], Some(Shape::Vec(None))),
         "strip_prefix" | "strip_suffix" | "find" | "split_once" | "rsplit_once" => {
@@ -4276,10 +4815,21 @@ fn type_display(ty: &Type) -> String {
             }
         }
         TypeKind::Ref { mutable, inner } => {
-            format!("{}{}", if *mutable { "&mut " } else { "&" }, type_display(inner))
+            format!(
+                "{}{}",
+                if *mutable { "&mut " } else { "&" },
+                type_display(inner)
+            )
         }
         TypeKind::Paren(inner) => format!("({})", type_display(inner)),
-        TypeKind::Tuple(items) => format!("({})", items.iter().map(type_display).collect::<Vec<_>>().join(", ")),
+        TypeKind::Tuple(items) => format!(
+            "({})",
+            items
+                .iter()
+                .map(type_display)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => format!("[{}]", type_display(elem)),
         _ => "该类型".to_string(),
     }
@@ -4317,7 +4867,11 @@ fn shape_display(v: &Shape, e: &Expr) -> String {
 }
 
 fn join_quoted(names: &[String]) -> String {
-    names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join("、")
+    names
+        .iter()
+        .map(|n| format!("\"{n}\""))
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 fn join_plain(names: &[String]) -> String {

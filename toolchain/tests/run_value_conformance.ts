@@ -20,12 +20,26 @@
 //            由此进入机器护栏
 //
 // 机制：
-//   dhv      parse <file> --dump-values   → 上述行流
+//   dhv      parse <file> --dump-values   → 上述行流（src/main.rs collect_literals）
 //   dhv-ts   本脚本内嵌 AST 遍历（同序：项 → 语句 → 模式/表达式 → 宏 token）
 //   比对 = 逐行严格相等（kind \t value \t suffix）
 //
+// v0.2.73 完整性修复（严格类型检查 tsc --noEmit 揪出）—— 此前两侧遍历都有盲区，
+// 且 dhv-ts 侧有会直接崩溃的分支，而 12 个 values 语料恰好都没触发，于是长期
+// 「全绿」：
+//   · dhv-ts：`if` 分支把 then（表达式）当语句数组迭代（TypeError），`e.else`
+//     应为 `e.els`（else 分支字面量从未参与比对）；`struct` 字面量遇简写 /
+//     `..base` 字段崩溃；`iflet` / `arrayrep` / `try` / `await` / `range` /
+//     `return`·`break` 带值 / 嵌套项 / impl·trait 方法体 完全没有收集；
+//     `case 'export'` 是死代码（Item 没有 export 成员，exported 是布尔字段）。
+//   · dhv：`while` 条件、`..base`、`[x; n]` 重复数组、闭包参数模式、impl /
+//     trait 方法体不进 dump。
+//   两侧同步补齐，并以 `control_flow.hsl` / `items_bodies.hsl` 等语料把这些
+//   路径真正跑起来。另外补上两道防空转闸：语料目录缺失 / 文件数或字面量总数
+//   低于基线即失败（此前目录不存在时打印「0 个用例」并以 0 退出）。
+//
 // 用例集 = dhv/tests/fixtures/values/*.hsl（专设值域语料库）
-// 退出码：0 = 全部一致；1 = 任一文件或字面量不一致。
+// 退出码：0 = 全部一致；1 = 任一文件或字面量不一致，或防空转闸未过。
 // ============================================================================
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -37,6 +51,10 @@ const ROOT = path.resolve(import.meta.dir, '..');
 // win32 上 cargo 产物是 dhv.exe —— 不带扩展名时 existsSync 为假，被误判成「dhv 未构建」
 const DHV = path.join(ROOT, 'dhv/target/release', process.platform === 'win32' ? 'dhv.exe' : 'dhv');
 const VALDIR = path.join(ROOT, 'dhv/tests/fixtures/values');
+
+// ---- 防空转闸（只增不减；下调必须在提交信息里说明原因）----
+const MIN_FIXTURES = 15;
+const MIN_TOTAL_LITERALS = 171;
 
 // ---- 工具：float IEEE754 位模式 / string 统一转义 repr（与 dhv escape_for_dump 同规则） ----
 
@@ -73,7 +91,8 @@ function suffixMark(suffix?: string): string {
   return suffix ? `u ${suffix}` : '';
 }
 
-function pushLit(l: A.Lit, out: LitLine[]): void {
+/** AST 字面量（表达式位） */
+function pushLit(l: A.LitVal, out: LitLine[]): void {
   switch (l.t) {
     case 'int':
       out.push({ kind: 'int', value: String(l.v), suffix: suffixMark(l.suffix), raw: String(l.v) });
@@ -88,6 +107,24 @@ function pushLit(l: A.Lit, out: LitLine[]): void {
     default:
       break; // char / bool 两端一致跳过（与 dhv collect 的 _ => {} 对齐）
   }
+}
+
+/** 词法 token 的结构子集：Parser 的 Token 与 token 树里内联的 tok 形状都满足 */
+type TokLike = { kind: string; text: string; value?: unknown; suffix?: string };
+
+/** 词法 token 字面量（宏 token 树叶子 / edge 属性值 / 模式位字面量）—— 原文取 token.text */
+function pushTokenLit(tok: TokLike, out: LitLine[], neg = false): void {
+  const sign = neg ? '-' : '';
+  const raw = sign + tok.text;
+  if (tok.kind === 'int') {
+    const v = typeof tok.value === 'bigint' ? (neg ? -tok.value : tok.value) : (neg ? -Number(tok.value) : Number(tok.value));
+    out.push({ kind: 'int', value: String(v), suffix: suffixMark(tok.suffix), raw });
+  } else if (tok.kind === 'float') {
+    out.push({ kind: 'float', value: floatBits(neg ? -Number(tok.value) : Number(tok.value)), suffix: tok.suffix ?? '', raw });
+  } else if (tok.kind === 'string' || tok.kind === 'rawstr') {
+    out.push({ kind: 'string', value: escapeForDump(String(tok.value)), suffix: '', raw });
+  }
+  // char / bool / 标识符：与 dhv 一致跳过
 }
 
 function exprLits(e: A.Expr, out: LitLine[]): void {
@@ -106,6 +143,11 @@ function exprLits(e: A.Expr, out: LitLine[]): void {
       break;
     case 'unary':
       exprLits(e.operand, out);
+      break;
+    case 'try':
+    case 'await':
+    case 'cast':
+      exprLits(e.expr, out);
       break;
     case 'call':
       exprLits(e.callee, out);
@@ -127,19 +169,22 @@ function exprLits(e: A.Expr, out: LitLine[]): void {
       if (e.lo) exprLits(e.lo, out);
       if (e.hi) exprLits(e.hi, out);
       break;
-    case 'cast':
-      exprLits(e.expr, out);
-      break;
     case 'assign':
       exprLits(e.target, out);
       exprLits(e.value, out);
       break;
     case 'if':
       exprLits(e.cond, out);
-      stmtsLits(e.then, out);
-      if (e.else) exprLits(e.else, out);
+      exprLits(e.then, out);
+      if (e.els) exprLits(e.els, out);
       break;
-    case 'match': {
+    case 'iflet':
+      patternLits(e.pat, out);
+      exprLits(e.expr, out);
+      exprLits(e.then, out);
+      if (e.els) exprLits(e.els, out);
+      break;
+    case 'match':
       exprLits(e.expr, out);
       for (const arm of e.arms) {
         patternLits(arm.pattern, out);
@@ -147,13 +192,15 @@ function exprLits(e: A.Expr, out: LitLine[]): void {
         exprLits(arm.body, out);
       }
       break;
-    }
     case 'block':
+    case 'asyncblock':
       stmtsLits(e.stmts, out);
-      if (e.tail) exprLits(e.tail, out);
       break;
     case 'loop':
+      exprLits(e.body, out);
+      break;
     case 'while':
+      exprLits(e.cond, out);
       exprLits(e.body, out);
       break;
     case 'whilelet':
@@ -164,6 +211,7 @@ function exprLits(e: A.Expr, out: LitLine[]): void {
     case 'for':
       patternLits(e.pat, out);
       exprLits(e.iter, out);
+      if (e.range?.hi) exprLits(e.range.hi, out);
       exprLits(e.body, out);
       break;
     case 'closure':
@@ -174,24 +222,50 @@ function exprLits(e: A.Expr, out: LitLine[]): void {
     case 'tuple':
       for (const it of e.items) exprLits(it, out);
       break;
+    case 'arrayrep':
+      exprLits(e.value, out);
+      exprLits(e.count, out);
+      break;
     case 'struct':
-      for (const f of e.fields) exprLits(f.value, out);
+      for (const f of e.fields) {
+        if (f.value) exprLits(f.value, out);
+        else if (f.base) exprLits(f.base, out);
+      }
+      break;
+    case 'break':
+      if (e.value) exprLits(e.value, out);
+      break;
+    case 'return':
+      if (e.value) exprLits(e.value, out);
+      break;
+    case 'range':
+      if (e.lo) exprLits(e.lo, out);
+      if (e.hi) exprLits(e.hi, out);
       break;
     default:
-      break;
+      break; // path / unit / native / continue：无字面量（与 dhv 一致）
   }
 }
 
-function patternLits(p: A.Pattern, out: LitLine[]): void {
+/** 模式位的字面量：优先用保留的 token（原文 / 后缀 / float 位模式），否则退回值 */
+function patternLiteral(lit: Extract<A.Pattern, { kind: 'literal' }>, out: LitLine[]): void {
+  if (lit.tok) {
+    pushTokenLit(lit.tok, out, lit.neg === true);
+    return;
+  }
+  const value = lit.value;
+  if (typeof value === 'bigint' || typeof value === 'number') {
+    out.push({ kind: 'int', value: String(value), suffix: '', raw: String(value) });
+  } else if (typeof value === 'string') {
+    out.push({ kind: 'string', value: escapeForDump(value), suffix: '', raw: value });
+  }
+}
+
+/** 子模式（TuplePat / StructPat 没有 span，StructPat 没有 segs） */
+function patternLits(p: A.Pattern | A.TuplePat | A.StructPat, out: LitLine[]): void {
   switch (p.kind) {
     case 'literal':
-      if (typeof p.value === 'bigint' || typeof p.value === 'number') {
-        out.push({ kind: 'int', value: String(p.value), suffix: '', raw: String(p.value) });
-      } else if (typeof p.value === 'string') {
-        // v0.2.56：字符串模式位（`match s { "abc" => ... }`）与 dhv pattern
-        // Literal→Str 分支对齐
-        out.push({ kind: 'string', value: escapeForDump(p.value), suffix: '', raw: p.value });
-      }
+      patternLiteral(p, out);
       break;
     case 'tuple':
       for (const it of p.items) patternLits(it, out);
@@ -209,8 +283,13 @@ function patternLits(p: A.Pattern, out: LitLine[]): void {
     case 'binding':
       if (p.sub) patternLits(p.sub, out);
       break;
-    default:
+    case 'path':
+      // 变体模式的载荷：`Some(3)` / `Shape::Rect(1.0, 2.0)` / `Circle { r: 3.0 }`
+      // （dhv 的 TupleStruct / Struct 分支一直都在走，此前的 dhv-ts 侧漏了）
+      if (p.sub) patternLits(p.sub, out);
       break;
+    default:
+      break; // wildcard / rest
   }
 }
 
@@ -219,14 +298,7 @@ function tokenTreeLits(tt: A.TokenTree, out: LitLine[]): void {
     for (const it of tt.items) tokenTreeLits(it, out);
     return;
   }
-  const tok = tt.tok;
-  if (tok.kind === 'int') {
-    out.push({ kind: 'int', value: String(tok.value), suffix: suffixMark(tok.suffix), raw: tok.text });
-  } else if (tok.kind === 'float') {
-    out.push({ kind: 'float', value: floatBits(Number(tok.value)), suffix: tok.suffix ?? '', raw: tok.text });
-  } else if (tok.kind === 'string') {
-    out.push({ kind: 'string', value: escapeForDump(String(tok.value)), suffix: '', raw: tok.text });
-  }
+  pushTokenLit(tt.tok, out);
 }
 
 function stmtsLits(stmts: A.Stmt[], out: LitLine[]): void {
@@ -238,30 +310,58 @@ function stmtsLits(stmts: A.Stmt[], out: LitLine[]): void {
         if (st.elseBlock) stmtsLits(st.elseBlock, out);
         break;
       }
+      case 'item':
+        // 块内嵌套项（fn / impl / const …）与 dhv Stmt::Item 同序下探
+        itemLits(st.item, out);
+        break;
       case 'expr':
-        // 对齐 dhv 口径：带分号语句位置的宏调用 = macro_invocation_semi →
+        // 对齐 dhv 口径：**带分号**语句位置的宏调用 = macro_invocation_semi →
         // Item::MacroCall（dhv walk 跳过）；表达式位置（let init / match 臂 /
         // 尾表达式）的宏 = Expr::Macro（dump token 树）。
-        if (st.expr.kind !== 'macro') exprLits(st.expr, out);
+        if (!(st.expr.kind === 'macro' && st.hasSemi === true)) exprLits(st.expr, out);
         break;
       default:
-        break;
+        break; // empty
     }
   }
+}
+
+/** 函数定义：形参模式 → 函数体（与 dhv walk_params_lits → walk_block_lits 同序） */
+function fnLits(fn: A.FnDef, out: LitLine[]): void {
+  for (const p of fn.params) patternLits(p.pat, out);
+  if (fn.body) stmtsLits(fn.body, out);
 }
 
 function itemLits(item: A.Item, out: LitLine[]): void {
   switch (item.kind) {
     case 'fn':
-      if (item.fn.body) stmtsLits(item.fn.body, out);
+      fnLits(item.fn, out);
+      break;
+    case 'impl': {
+      // 与 dhv ImplItem::{Fn, Const} 同序（源码顺序）—— dhv 的 items 是混合序列，
+      // dhv-ts 拆成 methods / consts 两个数组，这里按 (line, col) 归并还原
+      const members: { at: number[]; walk: () => void }[] = [
+        ...item.methods.map((m) => ({ at: [m.span.line, m.span.col], walk: () => fnLits(m, out) })),
+        ...item.consts.map((c) => ({ at: [c.span.line, c.span.col], walk: () => exprLits(c.value, out) })),
+      ].sort((x, y) => x.at[0]! - y.at[0]! || x.at[1]! - y.at[1]!);
+      for (const m of members) m.walk();
+      break;
+    }
+    case 'trait':
+      for (const it of item.items) {
+        if (it.kind === 'fn' && it.fn) fnLits(it.fn, out);
+        else if (it.kind === 'const' && it.value) exprLits(it.value, out);
+      }
       break;
     case 'const':
       exprLits(item.value, out);
       break;
     case 'enum':
       for (const v of item.variants) {
-        // dhv-ts 判别式字段名为 discr（dhv 为 discriminant —— dump 行口径统一为值）
-        if (v.discr !== undefined) {
+        // dhv-ts 判别式字段名为 discr（dhv 为 discriminant: Literal）—— 带 token 时
+        // 原文 / 后缀同口径（`A = 250u8`），否则退回裸值
+        if (v.discrTok) pushTokenLit(v.discrTok, out);
+        else if (v.discr !== undefined) {
           out.push({ kind: 'int', value: String(v.discr), suffix: '', raw: String(v.discr) });
         }
       }
@@ -272,16 +372,16 @@ function itemLits(item: A.Item, out: LitLine[]): void {
         if (gs.t === 'edge') {
           if (gs.decl.guardExpr) exprLits(gs.decl.guardExpr, out);
           if (gs.decl.guardPattern) patternLits(gs.decl.guardPattern, out);
+          // `with retry = 3, label = "x"` 属性值（dhv 的 attr.value 分支）
+          for (const attr of gs.decl.attrs) if (attr.tok) pushTokenLit(attr.tok, out);
         }
         if (gs.t === 'stmt') stmtsLits([gs.stmt], out);
         if (gs.t === 'item') itemLits(gs.item, out);
       }
       break;
-    case 'export':
-      itemLits(item.item, out);
-      break;
     default:
-      break;
+      break; // struct / typealias / blockres / import / macrodef / macrocallitem：
+    // 无函数体字面量（static/block 资源体的 {{ }} 插值两端一致不入值域对拍）
   }
 }
 
@@ -298,16 +398,16 @@ function dhvTsValues(file: string): LitLine[] {
 function dhvValues(file: string): LitLine[] {
   const stdout = execFileSync(DHV, ['parse', file, '--dump-values'], {
     encoding: 'utf-8', timeout: 60_000,
-  }) as string;
+  });
   const out: LitLine[] = [];
   for (const line of stdout.split('\n')) {
     if (line.startsWith('int\t')) {
-      // `int\t<raw>\t<value>[u 后缀]`
+      // `int\t<raw>\t<value>[u 后缀]`；value 也可能是 `OVERFLOW(<raw>)`（后缀域溢出）——
+      // 原样保留参与比对，不得静默丢弃（丢行 = 该字面量退出对拍面）
       const cols = line.split('\t');
-      const rest = cols[2] ?? '';
-      const m = /^(-?[0-9]+)(u .*)?$/.exec(rest);
+      const m = /^(.*?)(?:u (i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize))?$/.exec(cols[2] ?? '');
       if (!m) continue;
-      out.push({ kind: 'int', value: m[1]!, suffix: m[2] ?? '', raw: cols[1] ?? '' });
+      out.push({ kind: 'int', value: m[1]!, suffix: m[2] ? `u ${m[2]}` : '', raw: cols[1] ?? '' });
     } else if (line.startsWith('float\t')) {
       // `float\t<raw>\t<bits 16hex>\t<suffix>`
       const cols = line.split('\t');
@@ -328,6 +428,7 @@ function dhvValues(file: string): LitLine[] {
 
 let pass = 0;
 let fail = 0;
+let totalLits = 0;
 const diffs: string[] = [];
 
 function fmtLits(lits: LitLine[]): string {
@@ -338,9 +439,14 @@ if (!fs.existsSync(DHV)) {
   console.error('dhv 未构建（先 cargo build --release）');
   process.exit(1);
 }
+// 防空转闸 1：语料目录必须存在且文件数不低于基线（此前目录缺失 →「0 个用例」→ 退出码 0）
 const files = fs.existsSync(VALDIR)
   ? fs.readdirSync(VALDIR).filter((f) => f.endsWith('.hsl')).sort()
   : [];
+if (files.length < MIN_FIXTURES) {
+  console.error(`值级对拍语料不足：${files.length} 个 < 基线 ${MIN_FIXTURES}（目录 ${VALDIR}）—— 对拍面缩水即失败`);
+  process.exit(1);
+}
 
 console.log(`== 值级一致性（${files.length} 个用例 × 双编译器逐字面量比对：int / float / string）==`);
 for (const f of files) {
@@ -349,16 +455,18 @@ for (const f of files) {
   let b: LitLine[];
   try {
     a = dhvValues(full);
-  } catch {
+  } catch (err) {
     fail++;
-    diffs.push(`${f}: dhv parse 失败`);
+    diffs.push(`${f}: dhv parse 失败（${(err as Error).message.split('\n')[0]}）`);
     continue;
   }
   try {
     b = dhvTsValues(full);
-  } catch {
+  } catch (err) {
+    // 把真实错误带出来 —— 此前统一写成「dhv-ts parse 失败」，遍历器的 TypeError 也被
+    // 伪装成解析失败，看不出对拍脚本自己坏了
     fail++;
-    diffs.push(`${f}: dhv-ts parse 失败`);
+    diffs.push(`${f}: dhv-ts 解析/遍历失败（${(err as Error).message.split('\n')[0]}）`);
     continue;
   }
   const aStr = a.map((l) => `${l.kind}\t${l.value}\t${l.suffix}`).join('\n');
@@ -370,6 +478,7 @@ for (const f of files) {
     );
   } else {
     pass++;
+    totalLits += a.length;
     const kinds = a.reduce<Record<string, number>>((acc, l) => { acc[l.kind] = (acc[l.kind] ?? 0) + 1; return acc; }, {});
     const summary = ['int', 'float', 'string'].map((k) => kinds[k] ? `${k}×${kinds[k]}` : null).filter(Boolean).join(' ');
     console.log(`  ✓ ${f.padEnd(40)} ${summary || '（无字面量）'} 全部一致`);
@@ -381,5 +490,10 @@ if (fail > 0) {
   console.log('不一致清单：');
   for (const d of diffs) console.log(`  ✗ ${d}`);
 }
-console.log(`值级一致性: ${pass} 通过 · ${fail} 失败`);
+console.log(`值级一致性: ${pass} 通过 · ${fail} 失败 · 比对字面量 ${totalLits} 个`);
+// 防空转闸 2：实际参与比对的字面量总数不低于基线（两侧同步漏走某一分支会让总数缩水）
+if (fail === 0 && totalLits < MIN_TOTAL_LITERALS) {
+  console.error(`值级对拍字面量总数不足：${totalLits} < 基线 ${MIN_TOTAL_LITERALS} —— 对拍面缩水即失败`);
+  process.exit(1);
+}
 process.exit(fail > 0 ? 1 : 0);

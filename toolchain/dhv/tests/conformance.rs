@@ -74,7 +74,11 @@ fn parse_fixtures_must_parse() {
                 failures.push(format!("{}\n{rendered}", f.display()));
             }
         }
-        assert!(failures.is_empty(), "以下 fixture 解析失败:\n{}", failures.join("\n=====\n"));
+        assert!(
+            failures.is_empty(),
+            "以下 fixture 解析失败:\n{}",
+            failures.join("\n=====\n")
+        );
     });
 }
 
@@ -91,7 +95,11 @@ fn check_fixtures_must_pass() {
                 failures.push(format!("{}\n{out}", f.display()));
             }
         }
-        assert!(failures.is_empty(), "以下 fixture check 失败:\n{}", failures.join("\n=====\n"));
+        assert!(
+            failures.is_empty(),
+            "以下 fixture check 失败:\n{}",
+            failures.join("\n=====\n")
+        );
     });
 }
 
@@ -104,11 +112,18 @@ fn error_fixtures_must_fail_with_expected_code() {
         for f in hsl_files(&dir) {
             let stem = f.file_stem().unwrap().to_string_lossy().to_string();
             let Some((expected_code, _)) = stem.split_once('_') else {
-                panic!("errors/ 文件名必须以期望代码开头（如 S7_xxx.hsl）: {}", f.display());
+                panic!(
+                    "errors/ 文件名必须以期望代码开头（如 S7_xxx.hsl）: {}",
+                    f.display()
+                );
             };
             let out = run_check(&f);
             if !out.contains("ERROR") {
-                failures.push(format!("{}: 期望 {} 但 check 意外通过", f.display(), expected_code));
+                failures.push(format!(
+                    "{}: 期望 {} 但 check 意外通过",
+                    f.display(),
+                    expected_code
+                ));
             } else if !out.contains(expected_code) {
                 failures.push(format!(
                     "{}: 期望诊断代码 {} 未出现，实际输出:\n{out}",
@@ -117,7 +132,11 @@ fn error_fixtures_must_fail_with_expected_code() {
                 ));
             }
         }
-        assert!(failures.is_empty(), "errors/ 断言未满足:\n{}", failures.join("\n=====\n"));
+        assert!(
+            failures.is_empty(),
+            "errors/ 断言未满足:\n{}",
+            failures.join("\n=====\n")
+        );
     });
 }
 
@@ -145,13 +164,25 @@ fn module_projects_link_and_check() {
             } else if let Some(rest) = name.strip_prefix("fail_") {
                 let expected_code = rest.split('_').next().unwrap_or("");
                 if !out.contains("ERROR") {
-                    failures.push(format!("{}: 期望 {} 但 check 意外通过", root.display(), expected_code));
+                    failures.push(format!(
+                        "{}: 期望 {} 但 check 意外通过",
+                        root.display(),
+                        expected_code
+                    ));
                 } else if !out.contains(expected_code) {
-                    failures.push(format!("{}: 期望 {} 未出现:\n{out}", root.display(), expected_code));
+                    failures.push(format!(
+                        "{}: 期望 {} 未出现:\n{out}",
+                        root.display(),
+                        expected_code
+                    ));
                 }
             }
         }
-        assert!(failures.is_empty(), "modules/ 断言未满足:\n{}", failures.join("\n=====\n"));
+        assert!(
+            failures.is_empty(),
+            "modules/ 断言未满足:\n{}",
+            failures.join("\n=====\n")
+        );
     });
 }
 
@@ -175,6 +206,15 @@ fn value_context_ranges_dhv_only() {
 }
 "#;
         let result = dhv::compile_check("value_ranges.hsl", src);
-        assert!(!result.diags.has_errors(), "值语境 range 应通过 check: {:?}", result.diags.items.iter().map(|d| d.message.clone()).collect::<Vec<_>>());
+        assert!(
+            !result.diags.has_errors(),
+            "值语境 range 应通过 check: {:?}",
+            result
+                .diags
+                .items
+                .iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+        );
     });
 }

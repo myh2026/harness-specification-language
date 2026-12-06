@@ -1,0 +1,511 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+"""38 语言生成物矩阵的执行引擎：emit → 工程脚手架 → 逐检查执行 → 归类状态.
+
+引擎只做三件事：跑两个引擎的 ``emit``、按语言把产物分组、对每组产物跑
+``table.CHECKS`` 里的现成工具并把结果归类为 ``pass`` / ``fail`` / ``missing``。
+不含任何目标语言的解析或排版逻辑 —— 那是各语言官方工具链的职责。
+
+子进程执行与工具定位都可以注入（测试用假的 ``spawn`` / ``which`` 打到全部分支）。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from .table import CHECKS, REPO, Check
+
+PASS, FAIL, MISSING = "pass", "fail", "missing"
+LANES: dict[str, tuple[str, ...]] = {
+    # 引擎车道 → emit 命令模板（{entry} 入口 .hsl，{out} 产物目录，{dhv} dhv 可执行文件）
+    "ts": (
+        "bun",
+        "toolchain/dhv-ts/src/main.ts",
+        "emit",
+        "{entry}",
+        "--out",
+        "{out}",
+        "--format",
+        "auto",
+    ),
+    "rust": ("{dhv}", "emit", "{entry}", "-o", "{out}", "--format", "auto"),
+}
+DOTNET_TFM = "net10.0"
+DETAIL_LIMIT = 1500
+
+Spawn = Callable[..., subprocess.CompletedProcess[str]]
+Which = Callable[[str], str | None]
+
+
+@dataclass(frozen=True)
+class Group:
+    """同一语料、同一引擎车道下「同一种语言、同一个目录」的一组产物.
+
+    Attributes:
+        corpus: 语料名。
+        lane: 引擎车道（``ts`` / ``rust``）。
+        lang: 后端语言 id。
+        dir: 产物目录（绝对路径）。
+        rel: 相对产物根的目录（正斜杠）。
+        files: 该组全部产物（按 manifest 顺序）。
+    """
+
+    corpus: str
+    lane: str
+    lang: str
+    dir: Path
+    rel: str
+    files: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class Result:
+    """一条检查的结果.
+
+    Attributes:
+        corpus: 语料名。
+        lane: 引擎车道。
+        lang: 后端语言 id。
+        group: 相对产物根的目录。
+        check: 检查名。
+        kind: 检查类别。
+        status: ``pass`` / ``fail`` / ``missing``（工具未安装）。
+        detail: 失败时的工具输出摘要。
+    """
+
+    corpus: str
+    lane: str
+    lang: str
+    group: str
+    check: str
+    kind: str
+    status: str
+    detail: str = ""
+
+
+def cache_env(cache_root: Path | None) -> dict[str, str]:
+    """各工具链的缓存 / 包目录重定向（全部落在一个根下，不写系统盘默认位置）.
+
+    Args:
+        cache_root: 缓存根目录；``None`` 表示不改任何环境变量。
+
+    Returns:
+        需要并入子进程环境的变量。
+    """
+    if cache_root is None:
+        return {}
+    root = cache_root.as_posix()
+    return {
+        "CARGO_TARGET_DIR": f"{root}/cargo-target",
+        "GOCACHE": f"{root}/go-build",
+        "GOPATH": f"{root}/gopath",
+        "GOMODCACHE": f"{root}/gopath/pkg/mod",
+        "GOTMPDIR": f"{root}/gotmp",
+        "DOTNET_CLI_HOME": f"{root}/dotnet-home",
+        "NUGET_PACKAGES": f"{root}/nuget/packages",
+        "JULIA_DEPOT_PATH": f"{root}/julia",
+        "COURSIER_CACHE": f"{root}/coursier",
+        "PYTHONPYCACHEPREFIX": f"{root}/pycache",
+        "PRE_COMMIT_HOME": f"{root}/pre-commit",
+    }
+
+
+def tool_env(cache_root: Path | None, tools: str | None) -> dict[str, str]:
+    """所有子进程共用的环境：缓存重定向 + 静默 / 离线开关 + ``HSL_HQ_TOOLS``.
+
+    Args:
+        cache_root: 缓存根目录（``None`` = 不重定向）。
+        tools: jar / phar 工具根目录（环境变量 ``HSL_HQ_TOOLS``）；``None`` = 沿用已有环境。
+
+    Returns:
+        需要并入子进程环境的变量。
+    """
+    env = {
+        **cache_env(cache_root),
+        "PYTHONUTF8": "1",
+        "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+        "DOTNET_NOLOGO": "1",
+        "DOTNET_MULTILEVEL_LOOKUP": "0",
+        "GOWORK": "off",
+        "GOPROXY": "off",
+        "GOFLAGS": "-mod=mod",
+        "POWERSHELL_TELEMETRY_OPTOUT": "1",
+    }
+    if tools is not None:
+        env["HSL_HQ_TOOLS"] = tools
+    return env
+
+
+def group_files(corpus: str, lane: str, out: Path, manifest: Mapping[str, object]) -> list[Group]:
+    """把一份 ``manifest.json`` 的文件清单按「语言 × 目录」分组.
+
+    Args:
+        corpus: 语料名。
+        lane: 引擎车道。
+        out: 产物根目录。
+        manifest: 解析后的 manifest（需要 ``files`` 列表，每项含 ``path`` 与 ``lang``）。
+
+    Returns:
+        分组列表（保持首次出现顺序）。
+
+    Raises:
+        TypeError: ``files`` 不是列表，或条目缺少字符串字段 ``path`` / ``lang``.
+    """
+    entries = manifest.get("files")
+    if not isinstance(entries, list):
+        raise TypeError("manifest.files 必须是列表")
+    buckets: dict[tuple[str, str], list[Path]] = {}
+    for entry in entries:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("path"), str)
+            or not isinstance(entry.get("lang"), str)
+        ):
+            raise TypeError("manifest.files 每项需要字符串字段 path 与 lang")
+        rel = PurePosixPath(entry["path"])
+        buckets.setdefault((entry["lang"], str(rel.parent)), []).append(out.joinpath(*rel.parts))
+    return [
+        Group(corpus, lane, lang, out.joinpath(*PurePosixPath(rel).parts), rel, tuple(files))
+        for (lang, rel), files in buckets.items()
+    ]
+
+
+def _ident(stem: str, taken: set[str]) -> str:
+    """文件名主干 → 合法的唯一模块标识符."""
+    name = re.sub(r"\W", "_", stem)
+    name = name if name[:1].isalpha() else f"m_{name}"
+    unique, n = name, 2
+    while unique in taken:
+        unique, n = f"{name}_{n}", n + 1
+    taken.add(unique)
+    return unique
+
+
+def fill(cell: str, mapping: Mapping[str, str]) -> str:
+    """只替换已知占位符（单元格里的其他花括号原样保留，如 clang-format 的 style）."""
+    for key, value in mapping.items():
+        cell = cell.replace("{" + key + "}", value)
+    return cell
+
+
+class Runner:
+    """执行器：持有环境与可注入的子进程 / 工具定位实现.
+
+    Attributes:
+        env: 并入每个子进程的环境变量。
+        spawn: ``subprocess.run`` 兼容的可调用对象。
+        which: ``shutil.which`` 兼容的可调用对象。
+        timeout: 单条检查的超时秒数。
+    """
+
+    def __init__(
+        self,
+        *,
+        env: Mapping[str, str] | None = None,
+        spawn: Spawn = subprocess.run,
+        which: Which = shutil.which,
+        timeout: int = 600,
+    ) -> None:
+        """初始化执行器.
+
+        Args:
+            env: 并入每个子进程的环境变量（默认空）。
+            spawn: ``subprocess.run`` 兼容的可调用对象。
+            which: ``shutil.which`` 兼容的可调用对象。
+            timeout: 单条检查的超时秒数。
+        """
+        self.env: dict[str, str] = dict(env or {})
+        self.spawn = spawn
+        # 工具定位必须看「子进程实际会用的 PATH」（build_runner 注入的那条），
+        # 而不是当前进程的 os.environ —— 否则 --tools-root 注入的目录一律「缺席」
+        self.which: Which = (
+            (lambda name: shutil.which(name, path=self.env.get("PATH")))
+            if which is shutil.which
+            else which
+        )
+        self.timeout = timeout
+
+    def run(
+        self, argv: Sequence[str], cwd: Path, extra_env: Mapping[str, str] | None = None
+    ) -> tuple[int, str]:
+        """执行一条命令，返回 ``(退出码, 合并输出)``；超时 / 无法启动按失败处理.
+
+        Args:
+            argv: 参数列表。
+            cwd: 工作目录。
+            extra_env: 额外并入的环境变量。
+
+        Returns:
+            退出码与合并后的输出（stdout 在前）。
+        """
+        try:
+            done = self.spawn(
+                list(argv),
+                cwd=str(cwd),
+                env={**self.env, **(extra_env or {})},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as err:
+            return 1, f"{type(err).__name__}: {err}"
+        return int(done.returncode), (done.stdout or "") + (done.stderr or "")
+
+    # ---- emit ---------------------------------------------------------
+    def emit(self, work: Path, corpus: str, entry: Path, lane: str, dhv: Path) -> list[Group]:
+        """跑一次 emit 并读取 manifest 分组.
+
+        Args:
+            work: 工作根目录。
+            corpus: 语料名。
+            entry: 入口 ``.hsl`` 绝对路径。
+            lane: 引擎车道（``ts`` / ``rust``）。
+            dhv: ``dhv`` 可执行文件绝对路径。
+
+        Returns:
+            产物分组。
+
+        Raises:
+            RuntimeError: emit 失败或未产出 manifest。
+            KeyError: 车道名未注册。
+            TypeError: manifest 结构不对（见 ``group_files``）。
+        """
+        out = work / corpus / lane
+        if out.exists():
+            shutil.rmtree(out)
+        argv = [
+            fill(a, {"entry": str(entry), "out": str(out), "dhv": str(dhv)}) for a in LANES[lane]
+        ]
+        code, output = self.run(argv, REPO)
+        if code != 0 or not (out / "manifest.json").exists():
+            # 单行消息（报告里一条问题一行）：取输出末尾几行
+            tail = " | ".join(output.strip().splitlines()[-3:])[:DETAIL_LIMIT]
+            raise RuntimeError(f"emit 失败（{corpus} / {lane}，exit={code}）：{tail}")
+        return group_files(
+            corpus, lane, out, json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        )
+
+    # ---- 脚手架 -------------------------------------------------------
+    def scaffold(self, kind: str, group: Group) -> None:
+        """为需要工程文件的官方工具生成最小工程（cargo / go mod / .NET 项目 / tsconfig）.
+
+        Args:
+            kind: 脚手架名（``cargo-lib`` / ``go-mod`` / ``tsconfig`` /
+                ``csproj`` / ``fsproj`` / ``vbproj``）。
+            group: 产物分组。
+        """
+        group.dir.mkdir(parents=True, exist_ok=True)
+        if kind == "cargo-lib":
+            # 产物路径即 crate 模块路径（生成器用 `use crate::gen::rust::prompt::…`）：
+            # lib.rs 放在分组根，逐级生成 `pub mod` 中间文件，叶子模块经 #[path] 指向产物 .rs。
+            (group.dir / "Cargo.toml").write_text(
+                '[package]\nname = "hq_artifacts"\nversion = "0.0.0"\nedition = "2021"\n\n'
+                '[lib]\npath = "lib.rs"\n\n[workspace]\n',
+                encoding="utf-8",
+            )
+            modules: dict[str, list[str]] = {"lib.rs": []}
+            for f in group.files:
+                parts = list(f.relative_to(group.dir).with_suffix("").parts)
+                reserved = parts[-1] in {"lib", "main", "mod"}
+                clean = re.sub(r"\W", "_", parts[-1])
+                # 保留名 / 非标识符开头 → m_ 前缀（rust 模块名必须是合法标识符）
+                stem = f"m_{clean}" if reserved or not clean[:1].isalpha() else clean
+                rel = f.relative_to(group.dir).as_posix()
+                if len(parts) == 1:
+                    entry = (
+                        f'#[path = "{rel}"]\npub mod {stem};' if reserved else f"pub mod {stem};"
+                    )
+                    modules["lib.rs"].append(entry)
+                    continue
+                for depth in range(len(parts) - 1):
+                    mod_file = "/".join(parts[: depth + 1]) + ".rs"
+                    child = parts[depth + 1]
+                    if depth == len(parts) - 2:
+                        modules.setdefault(mod_file, []).append(
+                            f'#[path = "{rel}"]\npub mod {stem};'
+                        )
+                    else:
+                        modules.setdefault(mod_file, []).append(f"pub mod {child};")
+            for mod_file, entries in modules.items():
+                path = group.dir / mod_file
+                path.parent.mkdir(parents=True, exist_ok=True)
+
+                # 排序：cargo fmt 要求 mod 声明按模块名字母序（--check 实测）；
+                # #[path = …] 前缀不参与排序键
+                def mod_name(entry: str) -> str:
+                    matched = re.search(r"pub mod (\w+);", entry)
+                    return matched.group(1) if matched else entry
+
+                path.write_text(
+                    "\n".join(sorted(dict.fromkeys(entries), key=mod_name)) + "\n", encoding="utf-8"
+                )
+        elif kind == "go-mod":
+            (group.dir / "go.mod").write_text("module hqartifacts\n\ngo 1.22\n", encoding="utf-8")
+        elif kind == "tsconfig":
+            config = {
+                "compilerOptions": {
+                    "target": "ES2022",
+                    "module": "esnext",
+                    "moduleResolution": "bundler",
+                    "strict": True,
+                    "noEmit": True,
+                    "skipLibCheck": True,
+                    "allowImportingTsExtensions": True,
+                    "types": ["bun-types"],
+                    "typeRoots": [(REPO / "toolchain" / "node_modules").as_posix()],
+                },
+                "files": [str(f) for f in group.files],
+            }
+            (group.dir / "tsconfig.json").write_text(json.dumps(config, indent=1), encoding="utf-8")
+        elif kind == "pyright":
+            # 产物目录不在仓库内：显式 include + extraPaths（同目录平铺导入可解析）
+            config = {
+                "include": [f.name for f in group.files],
+                "extraPaths": ["."],
+                "typeCheckingMode": "standard",
+                "pythonVersion": "3.11",
+            }
+            (group.dir / "pyrightconfig.json").write_text(
+                json.dumps(config, indent=1), encoding="utf-8"
+            )
+        elif kind == "ktlint":
+            # 文件名的权威位置是 HSL 的 project 投射路径（用户指定）；ktlint 的
+            # filename 规则要求文件名呼应唯一顶层类 —— 与投射路径约定冲突，按官方开关关闭。
+            (group.dir / ".editorconfig").write_text(
+                "root = true\n\n[*.kt]\nktlint_standard_filename = disabled\n",
+                encoding="utf-8",
+            )
+        elif kind in {"csproj", "fsproj", "vbproj"}:
+            props = [
+                f"<TargetFramework>{DOTNET_TFM}</TargetFramework>",
+                "<Nullable>enable</Nullable>",
+                "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>",
+                "<LangVersion>latest</LangVersion>",
+                "<ImplicitUsings>disable</ImplicitUsings>",
+            ]
+            if kind == "vbproj":  # 项目名不能含连字符（vbc BC30113：根命名空间非法）
+                props.append("<RootNamespace>hq_artifacts</RootNamespace>")
+            item_group = ""
+            if kind == "vbproj":
+                props += [
+                    "<OptionStrict>On</OptionStrict>",
+                    "<OptionExplicit>On</OptionExplicit>",
+                    "<RootNamespace>hq_artifacts</RootNamespace>",
+                ]
+            if kind == "fsproj":  # F# 编译顺序敏感：按 manifest 顺序显式列出
+                props.append("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>")
+                compiles = "".join(f'<Compile Include="{f.name}" />' for f in group.files)
+                item_group = f"<ItemGroup>{compiles}</ItemGroup>"
+            body = "\n    ".join(props)
+            project = group.dir / f"hq_artifacts.{kind}"  # 文件名不带连字符（vbc 根命名空间约束）
+            project.write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    '
+                f"{body}\n  </PropertyGroup>\n"
+                f"  {item_group}\n</Project>\n",
+                encoding="utf-8",
+            )
+
+    # ---- 单条检查 -----------------------------------------------------
+    def build_argv(
+        self, check: Check, mapping: Mapping[str, str], files: Sequence[str]
+    ) -> list[str] | None:
+        """把检查模板展开成实际命令行.
+
+        Args:
+            check: 检查定义。
+            mapping: 占位符取值。
+            files: ``{files}`` 处要插入的产物路径。
+
+        Returns:
+            参数列表；程序的所有备选都找不到时返回 ``None``。
+        """
+        out: list[str] = []
+        for index, cell in enumerate(check.argv):
+            if cell == "{files}":
+                out.extend(files)
+                continue
+            text = fill(cell, mapping)
+            if index == 0:
+                program = next((hit for p in text.split("|") if (hit := self.which(p))), None)
+                if program is None:
+                    return None
+                text = program
+            out.append(text)
+        return out
+
+    def check(self, group: Group, check: Check, scratch: Path) -> Result:
+        """对一个产物分组执行一条检查（``per_file`` 的检查逐文件执行，任一失败即失败）.
+
+        Args:
+            group: 产物分组。
+            check: 检查定义。
+            scratch: 临时目录根（``{out}`` 的父目录）。
+
+        Returns:
+            检查结果。
+        """
+        stem = f"{group.corpus}-{group.lane}-{group.lang}-{check.id}"
+        if check.scaffold:
+            self.scaffold(check.scaffold, group)
+        out_dir = scratch / stem
+        out_dir.mkdir(parents=True, exist_ok=True)
+        mapping = {
+            "repo": REPO.as_posix(),
+            "dir": group.dir.as_posix(),
+            "out": out_dir.as_posix(),
+            "tools": self.env.get("HSL_HQ_TOOLS", ""),
+            "py": sys.executable,
+        }
+        files = [f.as_posix() for f in group.files]
+        targets = group.files if check.per_file else [group.dir]
+        for target in targets:
+            argv = self.build_argv(check, {**mapping, "file": target.as_posix()}, files)
+            if argv is None:
+                return Result(
+                    group.corpus,
+                    group.lane,
+                    group.lang,
+                    group.rel,
+                    check.id,
+                    check.kind,
+                    MISSING,
+                    f"PATH 上未找到 {check.argv[0]}",
+                )
+            code, output = self.run(argv, group.dir, {"HQ_FILE": target.as_posix()})
+            clean = code == 0 and not (check.fail_on_output and output.strip())
+            if not clean:
+                return Result(
+                    group.corpus,
+                    group.lane,
+                    group.lang,
+                    group.rel,
+                    check.id,
+                    check.kind,
+                    FAIL,
+                    output.strip()[:DETAIL_LIMIT],
+                )
+        return Result(group.corpus, group.lane, group.lang, group.rel, check.id, check.kind, PASS)
+
+    def check_group(self, group: Group, scratch: Path) -> list[Result]:
+        """对一个产物分组执行该语言的全部检查.
+
+        Args:
+            group: 产物分组。
+            scratch: 临时目录根。
+
+        Returns:
+            每条检查一个结果。
+
+        Raises:
+            KeyError: 产物语言不在检查表里。
+        """
+        return [self.check(group, check, scratch) for check in CHECKS[group.lang]]

@@ -487,11 +487,16 @@ SimplePath       ::= ("::")? Identifier ("::" Identifier)*
 #### 2.11.5 闭包
 
 ```bnf
-ClosureExpression ::= "move"? "async"? "||" ClosureParams? ("->" Type)? BlockExpression
-                 |   "move"? "async"? "|" ClosureParams "|" (BlockExpression | ExpressionWithoutBlock)
+ClosureExpression ::= "move"? "async"? "move"? "||" ClosureParams? ("->" Type)? BlockExpression
+                 |   "move"? "async"? "move"? "|" ClosureParams "|" (BlockExpression | ExpressionWithoutBlock)
 ClosureParams    ::= ClosureParam ("," ClosureParam)* ","?
 ClosureParam     ::= Pattern (":" Type)?
 ```
+
+**闭包前缀序（v0.2.73）**：前缀为 `"move"? "async"? "move"?` —— 在 `"move" "async"` 旧序之外
+接受 Rust 2024 的习惯序 `async move || {}`（与 Rust 参考文法 `move? (async move?)?` 等价；
+`move async move ||` 亦合法）。`async || {}` / `async |x| {}`（无 `move` 的 async 闭包）是
+闭包而非 async 块：**`async` 后紧跟 `{`（或 `move {`）才是 AsyncBlockExpression**。
 
 #### 2.11.6 条件表达式
 

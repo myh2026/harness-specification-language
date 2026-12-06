@@ -1,0 +1,281 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+"""engine：环境构造、manifest 分组、脚手架、命令行展开、检查执行（全部走假执行器）."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from conftest import Fake
+from hq import engine, table
+from hq.engine import FAIL, MISSING, PASS, Group, Runner, cache_env, fill, group_files, tool_env
+from hq.table import Check, parse_formatters
+
+PYTHON_IDS = [c.id for c in table.CHECKS["python"]]
+
+
+def group(tmp_path: Path, lang: str = "python", files: tuple[str, ...] = ("a.py", "b.py")) -> Group:
+    base = tmp_path / "out" / lang
+    base.mkdir(parents=True, exist_ok=True)
+    for name in files:
+        (base / name).parent.mkdir(parents=True, exist_ok=True)
+        (base / name).write_text("x\n", encoding="utf-8")
+    return Group("demo", "ts", lang, base, f"gen/{lang}", tuple(base / n for n in files))
+
+
+def test_cache_env_none_and_root(tmp_path: Path) -> None:
+    assert cache_env(None) == {}
+    env = cache_env(tmp_path)
+    root = tmp_path.as_posix()
+    assert env["CARGO_TARGET_DIR"] == f"{root}/cargo-target"
+    assert env["GOMODCACHE"] == f"{root}/gopath/pkg/mod"
+    assert len(env) == 11
+
+
+def test_tool_env_variants(tmp_path: Path) -> None:
+    bare = tool_env(None, None)
+    assert "HSL_HQ_TOOLS" not in bare and bare["GOPROXY"] == "off"
+    full = tool_env(tmp_path, "/tools")
+    assert full["HSL_HQ_TOOLS"] == "/tools"
+    assert full["NUGET_PACKAGES"] == f"{tmp_path.as_posix()}/nuget/packages"
+
+
+def test_group_files_orders_and_nests(tmp_path: Path) -> None:
+    manifest = {
+        "files": [
+            {"path": "gen/python/a.py", "lang": "python"},
+            {"path": "gen/python/b.py", "lang": "python"},
+            {"path": "gen/rust/x/src/lib.rs", "lang": "rust"},
+            {"path": "config/agent.yml", "lang": "yaml"},
+        ]
+    }
+    groups = group_files("c", "ts", tmp_path, manifest)
+    assert [(g.lang, g.rel, len(g.files)) for g in groups] == [
+        ("python", "gen/python", 2),
+        ("rust", "gen/rust/x/src", 1),
+        ("yaml", "config", 1),
+    ]
+    assert groups[1].files[0] == tmp_path / "gen" / "rust" / "x" / "src" / "lib.rs"
+    assert groups[2].dir == tmp_path / "config"
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {},
+        {"files": "x"},
+        {"files": [1]},
+        {"files": [{"lang": "python"}]},
+        {"files": [{"path": "a"}]},
+    ],
+)
+def test_group_files_rejects_bad_manifest(tmp_path: Path, manifest: dict[str, object]) -> None:
+    with pytest.raises(TypeError):
+        group_files("c", "ts", tmp_path, manifest)
+
+
+def test_ident_and_fill() -> None:
+    taken: set[str] = set()
+    assert engine._ident("agent", taken) == "agent"
+    assert engine._ident("2fast", taken) == "m_2fast"
+    assert engine._ident("a-b", taken) == "a_b"
+    assert engine._ident("a_b", taken) == "a_b_2"
+    assert (
+        fill("--style={BasedOnStyle: Google} {repo}", {"repo": "/r"})
+        == "--style={BasedOnStyle: Google} /r"
+    )
+
+
+class Script:
+    """直接构造 ``subprocess.run`` 兼容的假执行器（异常路径用）."""
+
+    def __init__(self, exc: Exception | None = None) -> None:
+        self.exc = exc
+
+    def __call__(  # 与 Runner.run 的调用签名一致（全部关键字传参）
+        self,
+        argv: list[str],
+        *,
+        cwd: Path | str,
+        env: dict[str, str],
+        capture_output: bool,
+        text: bool,
+        encoding: str,
+        errors: str,
+        timeout: int | None,
+    ) -> subprocess.CompletedProcess[str]:
+        del argv, cwd, env, capture_output, text, encoding, errors, timeout
+        if self.exc:
+            raise self.exc
+        return subprocess.CompletedProcess(["p"], 0, "out", "err")
+
+
+def test_runner_run_outcomes() -> None:
+    default = Runner()
+    assert default.env == {} and default.timeout == 600
+    code, out = Runner(spawn=Script()).run(["p"], Path("."))
+    assert (code, out) == (0, "outerr")
+    code, out = Runner(spawn=Script(OSError("nope"))).run(["p"], Path("."), {"X": "1"})
+    assert code == 1 and out == "OSError: nope"
+    code, out = Runner(spawn=Script(subprocess.TimeoutExpired("p", 1))).run(["p"], Path("."))
+    assert code == 1 and "TimeoutExpired" in out
+
+
+def test_emit_groups_and_errors(tmp_path: Path, fake: Fake) -> None:
+    runner = Runner(spawn=fake, which=fake.which)
+    work = tmp_path / "work"
+    groups = runner.emit(work, "demo", tmp_path / "e.hsl", "ts", tmp_path / "dhv")
+    assert [(g.lang, g.rel) for g in groups] == [("python", "gen/python")]
+    assert fake.calls[0][0][-2:] == ["--format", "auto"]
+    # 重复 emit（同车道）：旧目录被清掉重来
+    (work / "demo" / "ts" / "stale.txt").write_text("x", encoding="utf-8")
+    runner.emit(work, "demo", tmp_path / "e.hsl", "ts", tmp_path / "dhv")
+    assert not (work / "demo" / "ts" / "stale.txt").exists()
+    runner.emit(work, "demo", tmp_path / "e.hsl", "rust", tmp_path / "dhv")
+    assert "-o" in fake.calls[-1][0] and "--out" not in fake.calls[-1][0]
+    with pytest.raises(KeyError):
+        runner.emit(work, "demo", tmp_path / "e.hsl", "cobol", tmp_path / "dhv")
+    fake.emit_mode = "code"
+    with pytest.raises(RuntimeError, match="exit=1"):
+        runner.emit(work, "demo", tmp_path / "e.hsl", "ts", tmp_path / "dhv")
+    fake.emit_mode = "nomanifest"
+    with pytest.raises(RuntimeError, match="emit 失败"):
+        runner.emit(work, "demo", tmp_path / "e.hsl", "ts", tmp_path / "dhv")
+
+
+def test_emit_bad_manifest_shape(tmp_path: Path, fake: Fake) -> None:
+    real = fake._emit
+
+    def emit(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        done = real(argv)
+        out = Path(argv[argv.index("--out") + 1])
+        (out / "manifest.json").write_text(json.dumps({"files": "nope"}), encoding="utf-8")
+        return done
+
+    fake._emit = emit  # type: ignore[method-assign]
+    with pytest.raises(TypeError):
+        Runner(spawn=fake, which=fake.which).emit(
+            tmp_path, "d", tmp_path / "e.hsl", "ts", tmp_path / "dhv"
+        )
+
+
+def test_scaffolds(tmp_path: Path) -> None:
+    runner = Runner()
+    py = group(tmp_path, "python")
+    runner.scaffold(
+        "cargo-lib", group(tmp_path, "rust", ("agent.rs", "lib.rs", "main.rs", "2x.rs", "a-b.rs"))
+    )
+    rust = tmp_path / "out" / "rust"
+    # crate 根 = 分组目录：lib.rs 与产物同层，保留名（lib/main）经 #[path] 别名
+    lib = (rust / "lib.rs").read_text(encoding="utf-8")
+    assert "pub mod agent;" in lib
+    assert "pub mod m_lib;" in lib and "pub mod m_main;" in lib
+    assert "pub mod m_2x;" in lib and "pub mod a_b;" in lib
+    # 模块声明按字母序（cargo fmt 要求）
+    mods = [ln for ln in lib.splitlines() if ln.startswith("pub mod")]
+    assert mods == sorted(mods)
+    assert "[workspace]" in (rust / "Cargo.toml").read_text(encoding="utf-8")
+    # 嵌套目录：中间层模块文件逐级生成（crate::sub::deep 可解析），两层嵌套也覆盖 else 分支
+    nested = group(tmp_path / "nest", "rust", ("sub/deep.rs", "sub/deeper/x.rs"))
+    runner.scaffold("cargo-lib", nested)
+    sub_mod = (nested.dir / "sub.rs").read_text(encoding="utf-8")
+    assert '#[path = "sub/deep.rs"]' in sub_mod and "pub mod deep;" in sub_mod
+    assert "pub mod deeper;" in sub_mod
+    deeper = (nested.dir / "sub" / "deeper.rs").read_text(encoding="utf-8")
+    assert '#[path = "sub/deeper/x.rs"]' in deeper
+    runner.scaffold("go-mod", group(tmp_path, "go"))
+    assert (tmp_path / "out" / "go" / "go.mod").read_text(
+        encoding="utf-8"
+    ) == "module hqartifacts\n\ngo 1.22\n"
+    runner.scaffold("tsconfig", group(tmp_path, "typescript", ("a.ts",)))
+    config = json.loads(
+        (tmp_path / "out" / "typescript" / "tsconfig.json").read_text(encoding="utf-8")
+    )
+    assert config["compilerOptions"]["strict"] is True and len(config["files"]) == 1
+    runner.scaffold("csproj", group(tmp_path, "csharp"))
+    cs = (tmp_path / "out" / "csharp" / "hq_artifacts.csproj").read_text(encoding="utf-8")
+    assert "<ImplicitUsings>disable</ImplicitUsings>" in cs and "OptionStrict" not in cs
+    runner.scaffold("fsproj", group(tmp_path, "fsharp"))
+    fs = (tmp_path / "out" / "fsharp" / "hq_artifacts.fsproj").read_text(encoding="utf-8")
+    assert '<Compile Include="a.py" />' in fs and "<EnableDefaultCompileItems>false" in fs
+    runner.scaffold("vbproj", group(tmp_path, "vb"))
+    vb = (tmp_path / "out" / "vb" / "hq_artifacts.vbproj").read_text(encoding="utf-8")
+    assert "<OptionStrict>On</OptionStrict>" in vb and "ItemGroup>" not in vb
+    assert "<RootNamespace>hq_artifacts</RootNamespace>" in vb
+    runner.scaffold("ktlint", group(tmp_path, "kotlin"))
+    assert "ktlint_standard_filename = disabled" in (
+        tmp_path / "out" / "kotlin" / ".editorconfig"
+    ).read_text(encoding="utf-8")
+    runner.scaffold("unknown", py)  # 未登记的脚手架名：只建目录
+
+
+def test_build_argv(tmp_path: Path, fake: Fake) -> None:
+    fake.installed = {"second", "prog"}
+    runner = Runner(spawn=fake, which=fake.which, env={"HSL_HQ_TOOLS": "/t"})
+    mapping = {"repo": "/r", "dir": "/d", "out": "/o", "tools": "/t", "py": "python", "file": "/f"}
+    argv = runner.build_argv(
+        Check("c", "lint", ("first|second", "--style={A: b}", "{repo}", "{files}")),
+        mapping,
+        ["a", "b"],
+    )
+    assert argv == ["second", "--style={A: b}", "/r", "a", "b"]
+    assert runner.build_argv(Check("c", "lint", ("nope", "{file}")), mapping, []) is None
+    runner_check = Check("c", "lint", ("first|nope",))
+    assert runner.build_argv(runner_check, mapping, []) is None
+
+
+def test_check_statuses(tmp_path: Path, fake: Fake) -> None:
+    scratch = tmp_path / "scratch"
+    py = group(tmp_path)
+    check = Check("ruff-check", "lint", ("ruff", "check", "{repo}", "{files}"))
+    runner = Runner(spawn=fake, which=fake.which)
+    assert runner.check(py, check, scratch).status == MISSING
+    fake.installed = {"ruff"}
+    assert runner.check(py, check, scratch).status == PASS
+    argv, cwd, env = fake.calls[-1]
+    assert argv[-3:] == [table.REPO.as_posix(), *[f.as_posix() for f in py.files]]
+    assert Path(cwd) == py.dir and "HQ_FILE" in env
+    fake.script["ruff"] = (2, "boom")
+    bad = runner.check(py, check, scratch)
+    assert (bad.status, bad.detail) == (FAIL, "boom")
+    del fake.script["ruff"]
+    listed = Check("gofmt", "format", ("ruff", "-l", "{files}"), fail_on_output=True)
+    assert runner.check(py, listed, scratch).status == PASS
+    fake.script["ruff"] = (0, "unformatted.py")
+    assert runner.check(py, listed, scratch).status == FAIL
+    del fake.script["ruff"]
+    per_file = Check("ruby-c", "parse", ("ruff", "-c", "{file}"), per_file=True)
+    assert runner.check(py, per_file, scratch).status == PASS
+    assert [c[0][-1] for c in fake.calls[-2:]] == [f.as_posix() for f in py.files]
+    fake.script["ruff"] = (1, "syntax")
+    calls_before = len(fake.calls)
+    assert runner.check(py, per_file, scratch).status == FAIL
+    assert len(fake.calls) == calls_before + 1  # 第一个文件就失败，不再跑第二个
+    fake.script.pop("ruff")
+    scaffolded = Check("tsc", "compile", ("ruff", "-p", "{dir}/tsconfig.json"), scaffold="tsconfig")
+    assert (
+        runner.check(group(tmp_path, "typescript", ("a.ts",)), scaffolded, scratch).status == PASS
+    )
+    assert (tmp_path / "out" / "typescript" / "tsconfig.json").exists()
+
+
+def test_check_group(tmp_path: Path, fake: Fake) -> None:
+    runner = Runner(spawn=fake, which=fake.which)
+    results = runner.check_group(group(tmp_path, "ini"), tmp_path / "scratch")
+    assert [r.check for r in results] == ["configparser"]
+    assert all(r.status == MISSING for r in results)
+    with pytest.raises(KeyError):
+        runner.check_group(group(tmp_path, "klingon"), tmp_path / "scratch")
+
+
+def test_python_checks_match_user_template() -> None:
+    for expected in ("ruff-check", "ruff-format", "mypy", "pylint", "flake8", "bandit", "pyright"):
+        assert expected in PYTHON_IDS
+    mypy = next(c for c in table.CHECKS["python"] if c.id == "mypy")
+    assert "--strict" in mypy.argv
+    formatters = parse_formatters(
+        (table.REPO / "toolchain/dhv-ts/src/backends/formatters.tsv").read_text("utf-8")
+    )
+    assert formatters["python"].tool == "ruff format"

@@ -9,16 +9,17 @@ pub mod cpp_backend;
 pub mod csharp_backend;
 pub mod dart_backend;
 pub mod elixir_backend;
+pub mod format;
 pub mod go_backend;
 pub mod haskell_backend;
 pub mod java_backend;
 pub mod kotlin_backend;
-pub mod swift_backend;
 pub mod python;
 pub mod ruby_backend;
 pub mod rust_backend;
 pub mod scala_backend;
 pub mod static_res;
+pub mod swift_backend;
 pub mod typescript;
 
 use std::collections::BTreeMap;
@@ -63,11 +64,16 @@ pub trait CodegenBackend {
     /// 语言标识（project 投射里的 lang）
     fn lang(&self) -> &'static str;
     /// 是否为静态资源后端（block 投射目标）
-    fn is_static_backend(&self) -> bool { false }
+    fn is_static_backend(&self) -> bool {
+        false
+    }
     /// 转译一个逻辑项为文件内容
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let _ = (ctx, item);
-        Err(format!("backend `{}` 尚未实现逻辑项转译（P3-P7 路线图）", self.lang()))
+        Err(format!(
+            "backend `{}` 尚未实现逻辑项转译（P3-P7 路线图）",
+            self.lang()
+        ))
     }
     /// 投射前的文件上下文（目标路径 + 程序级函数/常量所在文件 + 带数据枚举名）。
     /// 需要「文件级」信息的后端覆写（Java：顶层 fn/const 要包进与文件同名的持有类，
@@ -186,7 +192,11 @@ impl CodegenContext {
             Some((p, s)) => (p.clone(), s.as_str()),
             None => (self.source_file.clone(), ""),
         };
-        let line = if src.is_empty() { 1 } else { crate::diagnostics::line_col_of(src, span.start).0 };
+        let line = if src.is_empty() {
+            1
+        } else {
+            crate::diagnostics::line_col_of(src, span.start).0
+        };
         SourceRef::new(self.display_path(&path), line, block)
     }
 
@@ -201,7 +211,10 @@ impl CodegenContext {
     /// 围栏里展示的文件名：相对入口文件所在目录（同目录即裸文件名），否则原样
     fn display_path(&self, path: &str) -> String {
         let entry_abs = std::fs::canonicalize(&self.source_file).ok();
-        let dir = entry_abs.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+        let dir = entry_abs
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
         if let Some(dir) = dir {
             if let Ok(rel) = std::path::Path::new(path).strip_prefix(&dir) {
                 return rel.to_string_lossy().replace('\\', "/");
@@ -242,7 +255,10 @@ impl CodegenContext {
             if backends.contains_key(spec.id) {
                 continue;
             }
-            backends.insert(spec.id.into(), Box::new(contract::ContractBackend::new(spec)));
+            backends.insert(
+                spec.id.into(),
+                Box::new(contract::ContractBackend::new(spec)),
+            );
         }
         let mut ctx = CodegenContext {
             source_file: source_file.into(),
@@ -264,7 +280,8 @@ impl CodegenContext {
                 other => other,
             };
             if let Item::Const(c) = eff {
-                self.consts.insert(c.name.name.clone(), const_value(&c.value));
+                self.consts
+                    .insert(c.name.name.clone(), const_value(&c.value));
             }
         }
     }
@@ -318,8 +335,12 @@ impl CodegenContext {
                 }
             };
             for top in &file.items {
-                let crate::ast::TopLevel::Item(item) = top else { continue };
-                let Some(name) = item.name().cloned() else { continue };
+                let crate::ast::TopLevel::Item(item) = top else {
+                    continue;
+                };
+                let Some(name) = item.name().cloned() else {
+                    continue;
+                };
                 if explicit.contains(&name.name) {
                     continue;
                 }
@@ -374,7 +395,10 @@ impl CodegenContext {
                 other => other,
             };
             if let Item::Enum(e) = eff {
-                if e.variants.iter().any(|v| !matches!(v.fields, StructKind::Unit)) {
+                if e.variants
+                    .iter()
+                    .any(|v| !matches!(v.fields, StructKind::Unit))
+                {
                     data_enums.insert(e.name.name.clone());
                 }
             }

@@ -1,0 +1,335 @@
+//! v0.2.73 生成物的官方格式化步骤（Lint 第 1 层）。
+//!
+//! 与 dhv-ts 的 `src/backends/format.ts` 同表同语义：表在
+//! `dhv-ts/src/backends/formatters.tsv`，经 `include_str!` 读入 —— 双引擎单一事实源，
+//! 这里不重写任何格式化器的行为。模式（`dhv emit --format`）：
+//! - `auto`（默认）：PATH 上找得到官方格式化器就格式化，找不到如实记 `missing`；
+//! - `required`：找不到 = 失败；
+//! - `off`：不格式化。
+//!
+//! 围栏保护：格式化后 `@dhv:` 标记行数必须与格式化前一致，否则回滚并报错 ——
+//! 镜像围栏（`@dhv:hsl-mirror … @dhv:end-source-map`）是 `dhv sync` 的回写依据。
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+/// 双引擎共用的格式化器表（改这张表 = 同时改两个引擎的 emit 行为）
+const TABLE: &str = include_str!("../../../dhv-ts/src/backends/formatters.tsv");
+/// 围栏标记：sync 协议依赖这些行逐行存在
+const FENCE_MARKERS: [&str; 4] = [
+    "@dhv:generated",
+    "@dhv:source-map:",
+    "@dhv:hsl-mirror",
+    "@dhv:end-source-map",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatMode {
+    Auto,
+    Off,
+    Required,
+}
+
+impl FormatMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "off" => Some(Self::Off),
+            "required" => Some(Self::Required),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatStatus {
+    Formatted,
+    Unchanged,
+    Missing,
+    Error,
+    None,
+}
+
+impl FormatStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Formatted => "formatted",
+            Self::Unchanged => "unchanged",
+            Self::Missing => "missing",
+            Self::Error => "error",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Inplace,
+    Stdin,
+    None,
+}
+
+#[derive(Debug, Clone)]
+pub struct FormatterSpec {
+    pub mode: Mode,
+    pub tool: String,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FormatOutcome {
+    pub status: FormatStatus,
+    pub tool: String,
+    pub detail: Option<String>,
+}
+
+pub type FormatTable = HashMap<String, FormatterSpec>;
+
+/// 解析 formatters.tsv（malformed 行直接报错：表是双引擎契约，不允许静默跳过）
+pub fn load_table() -> Result<FormatTable, String> {
+    let mut table = FormatTable::new();
+    for (idx, raw) in TABLE.split('\n').enumerate() {
+        let line = raw.trim_end_matches('\r');
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = || {
+            format!(
+                "formatters.tsv 第 {} 行无法解析：{}",
+                idx + 1,
+                &line[..line.len().min(80)]
+            )
+        };
+        let mut cells: Vec<&str> = line
+            .split('\t')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .collect();
+        if cells.len() < 3 {
+            return Err(bad());
+        }
+        let lang = cells.remove(0).to_string();
+        let mode = match cells.remove(0) {
+            "inplace" => Mode::Inplace,
+            "stdin" => Mode::Stdin,
+            "none" => Mode::None,
+            _ => return Err(bad()),
+        };
+        let tool = cells.remove(0).to_string();
+        if mode != Mode::None && cells.is_empty() {
+            return Err(bad());
+        }
+        if table
+            .insert(
+                lang,
+                FormatterSpec {
+                    mode,
+                    tool,
+                    argv: cells.into_iter().map(str::to_string).collect(),
+                },
+            )
+            .is_some()
+        {
+            return Err(format!("formatters.tsv 第 {} 行：语言重复出现", idx + 1));
+        }
+    }
+    Ok(table)
+}
+
+fn fence_counts(text: &str) -> Vec<usize> {
+    FENCE_MARKERS
+        .iter()
+        .map(|m| text.lines().filter(|l| l.contains(m)).count())
+        .collect()
+}
+
+/// 诊断摘要（完整输出进不了 manifest，只留可定位的前几行）
+fn excerpt(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(4)
+        .collect::<Vec<_>>()
+        .join(" | ")
+        .chars()
+        .take(400)
+        .collect()
+}
+
+fn read_all(mut src: Option<impl Read>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if let Some(s) = src.as_mut() {
+        let _ = s.read_to_end(&mut buf);
+    }
+    buf
+}
+
+/// 带超时的子进程等待；stdout / stderr 由并行线程持续排空（避免管道写满互锁）
+fn wait_with_timeout(mut child: Child, timeout: Duration) -> std::io::Result<Output> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let t_out = std::thread::spawn(move || read_all(stdout));
+    let t_err = std::thread::spawn(move || read_all(stderr));
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if start.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "格式化器超时",
+                ));
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    Ok(Output {
+        status,
+        stdout: t_out.join().unwrap_or_default(),
+        stderr: t_err.join().unwrap_or_default(),
+    })
+}
+
+/// 用目标语言的官方格式化器格式化 `abs`（原地改写或 stdin → stdout 回写）
+pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> FormatOutcome {
+    let plain = |status, detail: Option<String>| FormatOutcome {
+        status,
+        tool: spec.tool.clone(),
+        detail,
+    };
+    if spec.mode == Mode::None {
+        return plain(FormatStatus::None, None);
+    }
+    let fail = |status: FormatStatus, detail: String| plain(status, Some(detail));
+    let tools = std::env::var("HSL_HQ_TOOLS").ok();
+    // {repo} = 仓库根（formatters.tsv 里需要仓库内资源时用，如 prettier 的 XML 插件）
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut argv: Vec<String> = spec
+        .argv
+        .iter()
+        .map(|a| {
+            let with_tools = match &tools {
+                Some(root) => a.replace("{tools}", root),
+                None => a.clone(),
+            };
+            with_tools.replace("{repo}", &repo)
+        })
+        .collect();
+    if argv.iter().any(|a| a.contains("{tools}")) {
+        return fail(
+            FormatStatus::Missing,
+            "未设置环境变量 HSL_HQ_TOOLS（jar / phar 所在根目录）".into(),
+        );
+    }
+    let program_cell = argv.remove(0);
+    let programs: Vec<&str> = program_cell.split('|').collect();
+    let file_arg = abs.to_string_lossy().into_owned();
+    for a in &mut argv {
+        *a = a.replace("{file}", &file_arg);
+    }
+    let cwd: PathBuf = abs.parent().map(Path::to_path_buf).unwrap_or_default();
+    let before = match std::fs::read(abs) {
+        Ok(b) => b,
+        Err(e) => return fail(FormatStatus::Error, e.to_string()),
+    };
+    let before_text = String::from_utf8_lossy(&before).into_owned();
+    let restore = || {
+        let _ = std::fs::write(abs, &before);
+    };
+
+    // 依次尝试备选程序：首个能启动的执行；全部 NotFound = missing
+    let mut spawned: Option<Child> = None;
+    for prog in &programs {
+        let stdin = if spec.mode == Mode::Stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
+        let mut cmd = Command::new(prog);
+        cmd.args(&argv)
+            .current_dir(&cwd)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match cmd.spawn() {
+            Ok(child) => {
+                spawned = Some(child);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return fail(FormatStatus::Error, e.to_string()),
+        }
+    }
+    let Some(mut child) = spawned else {
+        return fail(
+            FormatStatus::Missing,
+            format!("PATH 上未找到 {}", programs.join(" / ")),
+        );
+    };
+    // stdin 模式：独立线程喂入（子进程不读 stdin 时也不会卡住写端）
+    if spec.mode == Mode::Stdin {
+        if let Some(mut si) = child.stdin.take() {
+            let input = before.clone();
+            std::thread::spawn(move || {
+                let _ = si.write_all(&input);
+            });
+        }
+    }
+    let out = match wait_with_timeout(child, timeout) {
+        Ok(out) => out,
+        Err(e) => {
+            restore();
+            return fail(FormatStatus::Error, e.to_string());
+        }
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if !out.status.success() {
+        if spec.mode == Mode::Inplace {
+            restore();
+        }
+        return fail(FormatStatus::Error, excerpt(&stderr));
+    }
+    let after_text = if spec.mode == Mode::Inplace {
+        match std::fs::read_to_string(abs) {
+            Ok(t) => t,
+            Err(e) => {
+                restore();
+                return fail(FormatStatus::Error, e.to_string());
+            }
+        }
+    } else {
+        let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        if text.trim().is_empty() {
+            return fail(FormatStatus::Error, "格式化器无输出".into());
+        }
+        if text != before_text {
+            if let Err(e) = std::fs::write(abs, &text) {
+                return fail(FormatStatus::Error, e.to_string());
+            }
+        }
+        text
+    };
+    if fence_counts(&before_text) != fence_counts(&after_text) {
+        restore();
+        return fail(
+            FormatStatus::Error,
+            "格式化器破坏了 @dhv: 围栏标记（已回滚原文件）".into(),
+        );
+    }
+    plain(
+        if after_text == before_text {
+            FormatStatus::Unchanged
+        } else {
+            FormatStatus::Formatted
+        },
+        None,
+    )
+}

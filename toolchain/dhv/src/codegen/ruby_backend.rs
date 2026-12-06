@@ -54,27 +54,130 @@ impl CodegenBackend for RubyBackend {
 // ──────────────────────────────────────────────────────
 
 const RB_KW: &[&str] = &[
-    "__ENCODING__", "__FILE__", "__LINE__", "__END__", "alias", "and",
-    "begin", "break", "case", "class", "def", "defined?", "do", "else",
-    "elsif", "end", "ensure", "false", "for", "if", "in", "module",
-    "next", "nil", "not", "or", "redo", "rescue", "retry", "return",
-    "self", "super", "then", "true", "undef", "unless", "until", "when",
-    "while", "yield",
-    "require", "require_relative", "include", "extend", "attr_reader",
-    "attr_writer", "attr_accessor", "attr", "private", "protected", "public",
-    "new", "initialize", "freeze", "nil?", "is_a?", "kind_of?",
-    "respond_to?", "to_s", "to_i", "to_f", "to_a", "to_h", "inspect",
-    "puts", "print", "p", "raise", "fail", "throw", "catch",
-    "lambda", "proc", "loop", "tap", "send", "class_eval",
-    "instance_eval", "instance_variable_get", "instance_variable_set",
-    "Array", "Hash", "Set", "String", "Integer", "Float", "Boolean",
-    "Numeric", "Object", "Module", "Class", "Method", "Proc",
-    "Range", "Regexp", "Symbol", "Struct", "Enumerable", "Comparable",
-    "Exception", "StandardError", "RuntimeError", "ArgumentError",
-    "TypeError", "NameError", "NoMethodError", "KeyError", "IndexError",
-    "StopIteration", "IO", "File", "Dir", "Pathname",
-    "match", "guard", "node", "edge", "graph", "loop", "block",
-    "static", "import", "export", "project",
+    "__ENCODING__",
+    "__FILE__",
+    "__LINE__",
+    "__END__",
+    "alias",
+    "and",
+    "begin",
+    "break",
+    "case",
+    "class",
+    "def",
+    "defined?",
+    "do",
+    "else",
+    "elsif",
+    "end",
+    "ensure",
+    "false",
+    "for",
+    "if",
+    "in",
+    "module",
+    "next",
+    "nil",
+    "not",
+    "or",
+    "redo",
+    "rescue",
+    "retry",
+    "return",
+    "self",
+    "super",
+    "then",
+    "true",
+    "undef",
+    "unless",
+    "until",
+    "when",
+    "while",
+    "yield",
+    "require",
+    "require_relative",
+    "include",
+    "extend",
+    "attr_reader",
+    "attr_writer",
+    "attr_accessor",
+    "attr",
+    "private",
+    "protected",
+    "public",
+    "new",
+    "initialize",
+    "freeze",
+    "nil?",
+    "is_a?",
+    "kind_of?",
+    "respond_to?",
+    "to_s",
+    "to_i",
+    "to_f",
+    "to_a",
+    "to_h",
+    "inspect",
+    "puts",
+    "print",
+    "p",
+    "raise",
+    "fail",
+    "throw",
+    "catch",
+    "lambda",
+    "proc",
+    "loop",
+    "tap",
+    "send",
+    "class_eval",
+    "instance_eval",
+    "instance_variable_get",
+    "instance_variable_set",
+    "Array",
+    "Hash",
+    "Set",
+    "String",
+    "Integer",
+    "Float",
+    "Boolean",
+    "Numeric",
+    "Object",
+    "Module",
+    "Class",
+    "Method",
+    "Proc",
+    "Range",
+    "Regexp",
+    "Symbol",
+    "Struct",
+    "Enumerable",
+    "Comparable",
+    "Exception",
+    "StandardError",
+    "RuntimeError",
+    "ArgumentError",
+    "TypeError",
+    "NameError",
+    "NoMethodError",
+    "KeyError",
+    "IndexError",
+    "StopIteration",
+    "IO",
+    "File",
+    "Dir",
+    "Pathname",
+    "match",
+    "guard",
+    "node",
+    "edge",
+    "graph",
+    "loop",
+    "block",
+    "static",
+    "import",
+    "export",
+    "project",
 ];
 
 fn rb_ident(s: &str) -> String {
@@ -126,8 +229,9 @@ fn rb_type(ty: &Type) -> String {
             match name.as_str() {
                 "String" | "str" | "char" => "String".into(),
                 "bool" => "Boolean".into(),
-                "i8" | "i16" | "i32" | "i64" | "isize"
-                | "u8" | "u16" | "u32" | "u64" | "usize" => "Integer".into(),
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    "Integer".into()
+                }
                 "f32" | "f64" => "Float".into(),
                 "Vec" => "Array".into(),
                 "HashMap" | "BTreeMap" => "Hash".into(),
@@ -143,7 +247,10 @@ fn rb_type(ty: &Type) -> String {
         TypeKind::Slice(inner) => format!("Array<{}>", rb_type(inner)),
         TypeKind::Never => "nil".into(),
         TypeKind::Paren(inner) => rb_type(inner),
-        TypeKind::FnPtr { .. } | TypeKind::DynTrait(_) | TypeKind::ImplTrait(_) | TypeKind::Infer => "Object".into(),
+        TypeKind::FnPtr { .. }
+        | TypeKind::DynTrait(_)
+        | TypeKind::ImplTrait(_)
+        | TypeKind::Infer => "Object".into(),
     }
 }
 
@@ -174,29 +281,48 @@ fn rb_struct(s: &StructDef) -> String {
             out.push_str(&format!("class {}\n", name));
             out.push_str("  # HSL-generated struct\n");
             for f in fields {
-                let fname = f.name.as_ref().map(|n| rb_ident(&n.name)).unwrap_or_else(|| "_".into());
+                let fname = f
+                    .name
+                    .as_ref()
+                    .map(|n| rb_ident(&n.name))
+                    .unwrap_or_else(|| "_".into());
                 out.push_str(&format!("  attr_accessor :{}\n", fname));
             }
-            let params: Vec<String> = fields.iter()
-                .map(|f| f.name.as_ref().map(|n| rb_ident(&n.name)).unwrap_or_else(|| "_".into()))
+            let params: Vec<String> = fields
+                .iter()
+                .map(|f| {
+                    f.name
+                        .as_ref()
+                        .map(|n| rb_ident(&n.name))
+                        .unwrap_or_else(|| "_".into())
+                })
                 .collect();
             out.push_str(&format!("  def initialize({})\n", params.join(", ")));
             for f in fields {
-                let fname = f.name.as_ref().map(|n| rb_ident(&n.name)).unwrap_or_else(|| "_".into());
+                let fname = f
+                    .name
+                    .as_ref()
+                    .map(|n| rb_ident(&n.name))
+                    .unwrap_or_else(|| "_".into());
                 out.push_str(&format!("    @{} = {}\n", fname, fname));
             }
             out.push_str("  end\n");
             out.push_str("end\n");
         }
         StructKind::Tuple(fields) => {
-            let field_names: Vec<String> = fields.iter()
+            let field_names: Vec<String> = fields
+                .iter()
                 .enumerate()
                 .map(|(i, _)| format!("field_{}", i))
                 .collect();
             out.push_str(&format!(
                 "{} = Struct.new({})\n",
                 name,
-                field_names.iter().map(|f| format!(":{}", f)).collect::<Vec<_>>().join(", ")
+                field_names
+                    .iter()
+                    .map(|f| format!(":{}", f))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         StructKind::Unit => {
@@ -210,7 +336,10 @@ fn rb_enum(e: &EnumDef) -> String {
     let name = rb_class_name(&e.name.name);
     let mut out = String::new();
 
-    let has_data = e.variants.iter().any(|v| !matches!(&v.fields, StructKind::Unit));
+    let has_data = e
+        .variants
+        .iter()
+        .any(|v| !matches!(&v.fields, StructKind::Unit));
 
     if has_data {
         out.push_str(&format!("class {}\n", name));
@@ -221,8 +350,14 @@ fn rb_enum(e: &EnumDef) -> String {
             out.push_str(&format!("class {} < {}\n", vname, name));
             match &v.fields {
                 StructKind::Named(fields) => {
-                    let fnames: Vec<String> = fields.iter()
-                        .map(|f| f.name.as_ref().map(|n| rb_ident(&n.name)).unwrap_or_else(|| "_".into()))
+                    let fnames: Vec<String> = fields
+                        .iter()
+                        .map(|f| {
+                            f.name
+                                .as_ref()
+                                .map(|n| rb_ident(&n.name))
+                                .unwrap_or_else(|| "_".into())
+                        })
                         .collect();
                     for fname in &fnames {
                         out.push_str(&format!("  attr_reader :{}\n", fname));
@@ -234,8 +369,11 @@ fn rb_enum(e: &EnumDef) -> String {
                     out.push_str("  end\n");
                 }
                 StructKind::Tuple(fields) => {
-                    let fnames: Vec<String> = fields.iter()
-                        .enumerate().map(|(i, _)| format!("field_{}", i)).collect();
+                    let fnames: Vec<String> = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, _)| format!("field_{}", i))
+                        .collect();
                     for fname in &fnames {
                         out.push_str(&format!("  attr_reader :{}\n", fname));
                     }
@@ -254,7 +392,11 @@ fn rb_enum(e: &EnumDef) -> String {
     } else {
         out.push_str(&format!("module {}\n", name));
         for v in &e.variants {
-            out.push_str(&format!("  {} = :{}\n", rb_class_name(&v.name.name), v.name.name));
+            out.push_str(&format!(
+                "  {} = :{}\n",
+                rb_class_name(&v.name.name),
+                v.name.name
+            ));
         }
         out.push_str("end\n");
     }
@@ -297,9 +439,7 @@ fn rb_fn(f: &FnDef) -> String {
         out.push_str("# async def (Ruby: use threads or async gem)\n");
     }
 
-    let params: Vec<String> = f.params.iter()
-        .filter_map(|p| rb_param_name(p))
-        .collect();
+    let params: Vec<String> = f.params.iter().filter_map(|p| rb_param_name(p)).collect();
 
     out.push_str(&format!("def {}({})\n", name, params.join(", ")));
     if let Some(body) = &f.body {
@@ -316,7 +456,11 @@ fn rb_graph(g: &GraphDef, _ctx: &CodegenContext) -> String {
     for gs in &g.body {
         match gs {
             GraphStmt::Node(n) => {
-                out.push_str(&format!("  # node {}: {}\n", rb_ident(&n.name.name), rb_type(&n.ty)));
+                out.push_str(&format!(
+                    "  # node {}: {}\n",
+                    rb_ident(&n.name.name),
+                    rb_type(&n.ty)
+                ));
             }
             GraphStmt::Edge(e) => {
                 let ep: Vec<String> = e.endpoints.iter().map(|p| p.last().name.clone()).collect();
@@ -340,7 +484,10 @@ fn rb_graph(g: &GraphDef, _ctx: &CodegenContext) -> String {
 fn rb_impl(imp: &ImplDef) -> String {
     let mut out = String::new();
     let target_name = rb_class_name(&rb_type_name(&imp.self_ty));
-    let trait_name = imp.trait_ty.as_ref().map(|t| rb_class_name(&rb_type_name(t)));
+    let trait_name = imp
+        .trait_ty
+        .as_ref()
+        .map(|t| rb_class_name(&rb_type_name(t)));
 
     out.push_str(&format!("class {}\n", target_name));
     if let Some(tname) = &trait_name {
@@ -377,11 +524,18 @@ fn rb_const(c: &ConstDef) -> String {
 }
 
 fn rb_typealias(a: &TypeAliasDef) -> String {
-    format!("# type alias {} = {}\n", rb_class_name(&a.name.name), rb_type(&a.ty))
+    format!(
+        "# type alias {} = {}\n",
+        rb_class_name(&a.name.name),
+        rb_type(&a.ty)
+    )
 }
 
 fn rb_macro_rules(m: &MacroRulesDefinition) -> String {
-    format!("# macro {} (Ruby does not support macros)\n", rb_ident(&m.name.name))
+    format!(
+        "# macro {} (Ruby does not support macros)\n",
+        rb_ident(&m.name.name)
+    )
 }
 
 // ──────────────────────────────────────────────────────
@@ -435,9 +589,14 @@ fn emit_graph_stmt(stmt: &Stmt, pad: &str) -> String {
 /// Emit an expression as a statement (with newline)
 fn emit_stmt_expr(expr: &Expr, pad: &str) -> String {
     match &expr.kind {
-        ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::For { .. }
-        | ExprKind::While { .. } | ExprKind::Loop { .. } | ExprKind::WhileLet { .. }
-        | ExprKind::Try(..) | ExprKind::Block(..) => {
+        ExprKind::If { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::For { .. }
+        | ExprKind::While { .. }
+        | ExprKind::Loop { .. }
+        | ExprKind::WhileLet { .. }
+        | ExprKind::Try(..)
+        | ExprKind::Block(..) => {
             // Multi-line expressions: emit inline without extra wrapping
             format!("{}\n", rb_expr(expr))
         }
@@ -452,7 +611,11 @@ fn rb_expr_as_block(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Block(b) => emit_block(b, 3),
         _ => {
-            let block = BlockExpr { stmts: vec![], tail: Some(Box::new(expr.clone())), span: expr.span };
+            let block = BlockExpr {
+                stmts: vec![],
+                tail: Some(Box::new(expr.clone())),
+                span: expr.span,
+            };
             emit_block(&block, 3)
         }
     }
@@ -510,7 +673,12 @@ fn rb_expr(e: &Expr) -> String {
             }
         }
 
-        ExprKind::MethodCall { receiver, method, generic_args: _, args } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            generic_args: _,
+            args,
+        } => {
             let obj = rb_expr(receiver);
             let mname = rb_ident(&method.name);
             let args_s: Vec<String> = args.iter().map(rb_expr).collect();
@@ -607,7 +775,12 @@ fn rb_expr(e: &Expr) -> String {
             out
         }
 
-        ExprKind::For { label: _, pattern, iter, body } => {
+        ExprKind::For {
+            label: _,
+            pattern,
+            iter,
+            body,
+        } => {
             let pat = rb_pattern(pattern);
             let iter_s = rb_expr(iter);
             let mut out = format!("{}.each do |{}|\n", iter_s, pat);
@@ -623,7 +796,12 @@ fn rb_expr(e: &Expr) -> String {
             out
         }
 
-        ExprKind::WhileLet { label: _, pattern, expr, body } => {
+        ExprKind::WhileLet {
+            label: _,
+            pattern,
+            expr,
+            body,
+        } => {
             let pat = rb_pattern(pattern);
             let ex = rb_expr(expr);
             let mut out = format!("while (val = {})\n  case val\n  when {}\n", ex, pat);
@@ -644,19 +822,15 @@ fn rb_expr(e: &Expr) -> String {
             format!("-> ({}) {{ {} }}", params_s.join(", "), rb_expr(body))
         }
 
-        ExprKind::Return(v) => {
-            match v {
-                Some(val) => format!("return {}", rb_expr(val)),
-                None => "return".into(),
-            }
-        }
+        ExprKind::Return(v) => match v {
+            Some(val) => format!("return {}", rb_expr(val)),
+            None => "return".into(),
+        },
 
-        ExprKind::Break { value, .. } => {
-            match value {
-                Some(v) => format!("break {}", rb_expr(v)),
-                None => "break".into(),
-            }
-        }
+        ExprKind::Break { value, .. } => match value {
+            Some(v) => format!("break {}", rb_expr(v)),
+            None => "break".into(),
+        },
 
         ExprKind::Continue { .. } => "next".into(),
 
@@ -669,14 +843,23 @@ fn rb_expr(e: &Expr) -> String {
             format!("Array.new({}, {})", rb_expr(count), rb_expr(elem))
         }
 
-        ExprKind::Struct { path: _, fields, spread, .. } => {
+        ExprKind::Struct {
+            path: _,
+            fields,
+            spread,
+            ..
+        } => {
             let mut pairs: Vec<String> = Vec::new();
             for f in fields {
                 let fname = match &f.name {
                     FieldIndex::Named(id) => rb_ident(&id.name),
                     FieldIndex::Index(i, _) => format!("field_{}", i),
                 };
-                let val = f.value.as_ref().map(rb_expr).unwrap_or_else(|| fname.clone());
+                let val = f
+                    .value
+                    .as_ref()
+                    .map(rb_expr)
+                    .unwrap_or_else(|| fname.clone());
                 pairs.push(format!("{}: {}", fname, val));
             }
             if let Some(spr) = spread {
@@ -699,12 +882,13 @@ fn rb_expr(e: &Expr) -> String {
 
         ExprKind::Try(inner) => {
             // Ruby: try/rescue wrapper
-            format!("begin\n  {}\nrescue => e\n  # handle error\nend", rb_expr(inner))
+            format!(
+                "begin\n  {}\nrescue => e\n  # handle error\nend",
+                rb_expr(inner)
+            )
         }
 
-        ExprKind::AsyncBlock { body, .. } => {
-            emit_block(body, 0)
-        }
+        ExprKind::AsyncBlock { body, .. } => emit_block(body, 0),
 
         ExprKind::Await(expr) => {
             format!("{} # await", rb_expr(expr))
@@ -721,20 +905,20 @@ fn rb_expr(e: &Expr) -> String {
             }
         }
 
-        ExprKind::Native(nb) => {
-            nb.code.clone()
-        }
+        ExprKind::Native(nb) => nb.code.clone(),
 
         ExprKind::Macro { path, args } => {
             let mname = &path.last().name;
             // Extract string-like arguments for known macros
-            let args_str: Vec<String> = args.tokens.iter().map(|tt| {
-                match tt {
+            let args_str: Vec<String> = args
+                .tokens
+                .iter()
+                .map(|tt| match tt {
                     TokenTree::Token(Token::Literal(lit), _) => rb_literal(lit),
                     TokenTree::Token(Token::Ident(s), _) => rb_ident(s),
                     _ => String::new(),
-                }
-            }).collect();
+                })
+                .collect();
             match mname.as_str() {
                 "println" => {
                     if args_str.len() == 1 {
@@ -744,10 +928,18 @@ fn rb_expr(e: &Expr) -> String {
                     }
                 }
                 "format" => {
-                    if !args_str.is_empty() { args_str[0].clone() } else { String::new() }
+                    if !args_str.is_empty() {
+                        args_str[0].clone()
+                    } else {
+                        String::new()
+                    }
                 }
                 "panic" | "todo" => {
-                    let msg = if !args_str.is_empty() { args_str[0].clone() } else { String::from("\"panic\"") };
+                    let msg = if !args_str.is_empty() {
+                        args_str[0].clone()
+                    } else {
+                        String::from("\"panic\"")
+                    };
                     format!("raise RuntimeError, {}", msg)
                 }
                 "dbg" => {
@@ -770,7 +962,12 @@ fn rb_expr(e: &Expr) -> String {
             }
         }
 
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             let pat = rb_pattern(pattern);
             let ex = rb_expr(expr);
             let mut out = format!("case {}\nwhen {}\n", ex, pat);
@@ -806,26 +1003,35 @@ fn rb_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Struct { path, fields, .. } => {
             let _name = rb_class_name(&path.last().name);
-            let field_pats: Vec<String> = fields.iter().map(|f| {
-                let fname = rb_ident(&f.name.name);
-                match &f.pattern {
-                    Some(pat) => format!("{}: {}", fname, rb_pattern(pat)),
-                    None => fname,
-                }
-            }).collect();
+            let field_pats: Vec<String> = fields
+                .iter()
+                .map(|f| {
+                    let fname = rb_ident(&f.name.name);
+                    match &f.pattern {
+                        Some(pat) => format!("{}: {}", fname, rb_pattern(pat)),
+                        None => fname,
+                    }
+                })
+                .collect();
             field_pats.join(", ")
         }
         PatternKind::Tuple { elems, .. } => {
             let els: Vec<String> = elems.iter().map(rb_pattern).collect();
             format!("[{}]", els.join(", "))
         }
-        PatternKind::Or(alternatives) => {
-            alternatives.iter().map(rb_pattern).collect::<Vec<_>>().join(", ")
-        }
+        PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .map(rb_pattern)
+            .collect::<Vec<_>>()
+            .join(", "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = rb_pattern(lo);
             let h = rb_pattern(hi);
-            if *inclusive { format!("{}..{}", l, h) } else { format!("{}...{}", l, h) }
+            if *inclusive {
+                format!("{}..{}", l, h)
+            } else {
+                format!("{}...{}", l, h)
+            }
         }
         PatternKind::Rest => "*".into(),
     }
@@ -837,16 +1043,18 @@ fn rb_pattern(pat: &Pattern) -> String {
 
 fn rb_literal(lit: &Literal) -> String {
     match &lit.kind {
-        LiteralKind::Int { value, .. } => {
-            value.to_string()
-        }
-        LiteralKind::Float { value, suffix: _ } => {
-            value.to_string()
-        }
+        LiteralKind::Int { value, .. } => value.to_string(),
+        LiteralKind::Float { value, suffix: _ } => value.to_string(),
         LiteralKind::Str { value, .. } => {
             format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
         }
-        LiteralKind::Bool(b) => if *b { "true".into() } else { "false".into() },
+        LiteralKind::Bool(b) => {
+            if *b {
+                "true".into()
+            } else {
+                "false".into()
+            }
+        }
         LiteralKind::Char(c) => format!("'{}'", c),
     }
 }
@@ -865,31 +1073,143 @@ fn rb_std_method(obj: &str, method: &str, args: &[String]) -> Option<String> {
         "is_empty" => Some(format!("{}.empty?", obj)),
         "sort" => Some(format!("{}.sort", obj)),
         "reverse" => Some(format!("{}.reverse", obj)),
-        "map" => Some(format!("{}.map {{ |x| {} }}", obj, if args_s.is_empty() { "x".into() } else { args_s })),
-        "filter" => Some(format!("{}.select {{ |x| {} }}", obj, if args_s.is_empty() { "x".into() } else { args_s })),
-        "fold" | "fold_left" => Some(format!("{}.reduce({}) {{ |acc, x| {} }}", obj, if args.is_empty() { "0".into() } else { args[0].clone() }, if args.len() > 1 { args[1].clone() } else { "acc + x".into() })),
-        "for_each" => Some(format!("{}.each {{ |x| {} }}", obj, if args_s.is_empty() { "x".into() } else { args_s })),
-        "find" => Some(format!("{}.find {{ |x| {} }}", obj, if args_s.is_empty() { "x".into() } else { args_s })),
-        "any" => Some(format!("{}.any? {{ |x| {} }}", obj, if args_s.is_empty() { "x".into() } else { args_s })),
-        "all" => Some(format!("{}.all? {{ |x| {} }}", obj, if args_s.is_empty() { "x".into() } else { args_s })),
+        "map" => Some(format!(
+            "{}.map {{ |x| {} }}",
+            obj,
+            if args_s.is_empty() {
+                "x".into()
+            } else {
+                args_s
+            }
+        )),
+        "filter" => Some(format!(
+            "{}.select {{ |x| {} }}",
+            obj,
+            if args_s.is_empty() {
+                "x".into()
+            } else {
+                args_s
+            }
+        )),
+        "fold" | "fold_left" => Some(format!(
+            "{}.reduce({}) {{ |acc, x| {} }}",
+            obj,
+            if args.is_empty() {
+                "0".into()
+            } else {
+                args[0].clone()
+            },
+            if args.len() > 1 {
+                args[1].clone()
+            } else {
+                "acc + x".into()
+            }
+        )),
+        "for_each" => Some(format!(
+            "{}.each {{ |x| {} }}",
+            obj,
+            if args_s.is_empty() {
+                "x".into()
+            } else {
+                args_s
+            }
+        )),
+        "find" => Some(format!(
+            "{}.find {{ |x| {} }}",
+            obj,
+            if args_s.is_empty() {
+                "x".into()
+            } else {
+                args_s
+            }
+        )),
+        "any" => Some(format!(
+            "{}.any? {{ |x| {} }}",
+            obj,
+            if args_s.is_empty() {
+                "x".into()
+            } else {
+                args_s
+            }
+        )),
+        "all" => Some(format!(
+            "{}.all? {{ |x| {} }}",
+            obj,
+            if args_s.is_empty() {
+                "x".into()
+            } else {
+                args_s
+            }
+        )),
         "contains" => Some(format!("{}.include?({})", obj, args_s)),
-        "flat_map" | "flatmap" => Some(format!("{}.flat_map {{ |x| {} }}", obj, if args_s.is_empty() { "x".into() } else { args_s })),
+        "flat_map" | "flatmap" => Some(format!(
+            "{}.flat_map {{ |x| {} }}",
+            obj,
+            if args_s.is_empty() {
+                "x".into()
+            } else {
+                args_s
+            }
+        )),
         "first" => Some(format!("{}.first", obj)),
         "last" => Some(format!("{}.last", obj)),
         "at" => Some(format!("{}[{}]", obj, args_s)),
         "remove" => Some(format!("{}.delete_at({})", obj, args_s)),
         "clear" => Some(format!("{}.clear", obj)),
-        "join" => Some(format!("{}.join(\"{}\")", obj, if args.is_empty() { ", ".into() } else { args[0].replace('"', "") })),
+        "join" => Some(format!(
+            "{}.join(\"{}\")",
+            obj,
+            if args.is_empty() {
+                ", ".into()
+            } else {
+                args[0].replace('"', "")
+            }
+        )),
         // String
         "trim" => Some(format!("{}.strip", obj)),
         "to_lowercase" => Some(format!("{}.downcase", obj)),
         "to_uppercase" => Some(format!("{}.upcase", obj)),
-        "starts_with" => Some(format!("{}.start_with?(\"{}\")", obj, if args.is_empty() { String::new() } else { args[0].trim_matches('"').to_string() })),
-        "ends_with" => Some(format!("{}.end_with?(\"{}\")", obj, if args.is_empty() { String::new() } else { args[0].trim_matches('"').to_string() })),
-        "split" => Some(format!("{}.split(\"{}\")", obj, if args.is_empty() { " ".into() } else { args[0].trim_matches('"').to_string() })),
-        "replace" => Some(format!("{}.gsub({}, {})", obj,
-            if args.len() >= 2 { args[0].trim_matches('"').to_string() } else { String::new() },
-            if args.len() >= 2 { args[1].trim_matches('"').to_string() } else { String::new() })),
+        "starts_with" => Some(format!(
+            "{}.start_with?(\"{}\")",
+            obj,
+            if args.is_empty() {
+                String::new()
+            } else {
+                args[0].trim_matches('"').to_string()
+            }
+        )),
+        "ends_with" => Some(format!(
+            "{}.end_with?(\"{}\")",
+            obj,
+            if args.is_empty() {
+                String::new()
+            } else {
+                args[0].trim_matches('"').to_string()
+            }
+        )),
+        "split" => Some(format!(
+            "{}.split(\"{}\")",
+            obj,
+            if args.is_empty() {
+                " ".into()
+            } else {
+                args[0].trim_matches('"').to_string()
+            }
+        )),
+        "replace" => Some(format!(
+            "{}.gsub({}, {})",
+            obj,
+            if args.len() >= 2 {
+                args[0].trim_matches('"').to_string()
+            } else {
+                String::new()
+            },
+            if args.len() >= 2 {
+                args[1].trim_matches('"').to_string()
+            } else {
+                String::new()
+            }
+        )),
         "to_string" | "to_str" => Some(format!("{}.to_s", obj)),
         "chars" => Some(format!("{}.chars", obj)),
         // Option
@@ -898,7 +1218,20 @@ fn rb_std_method(obj: &str, method: &str, args: &[String]) -> Option<String> {
         "unwrap" => Some(format!("{} # unwrap", obj)),
         "unwrap_or" => Some(format!("{} || {}", obj, args_s)),
         // HashMap
-        "insert" => Some(format!("{}[{}] = {}", obj, if args.len() >= 1 { args[0].clone() } else { "key".into() }, if args.len() >= 2 { args[1].clone() } else { "value".into() })),
+        "insert" => Some(format!(
+            "{}[{}] = {}",
+            obj,
+            if args.len() >= 1 {
+                args[0].clone()
+            } else {
+                "key".into()
+            },
+            if args.len() >= 2 {
+                args[1].clone()
+            } else {
+                "value".into()
+            }
+        )),
         "get" => Some(format!("{}[{}]", obj, args_s)),
         "keys" => Some(format!("{}.keys", obj)),
         "values" => Some(format!("{}.values", obj)),

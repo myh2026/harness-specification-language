@@ -15,7 +15,11 @@ export type StaticCapability = 'raw';
 
 export interface TypeMap {
   String?: string; char?: string; bool?: string;
-  i32?: string; i64?: string; u32?: string; u64?: string; usize?: string; isize?: string;
+  // v0.2.73：12 种整型全收（i8/i16/i128/u8/u16/u128 此前缺声明，python/ts 等
+  // 映射表实际写了这些键 —— 严格类型检查发现）
+  i8?: string; i16?: string; i32?: string; i64?: string; i128?: string;
+  u8?: string; u16?: string; u32?: string; u64?: string; u128?: string;
+  usize?: string; isize?: string;
   f32?: string; f64?: string;
   Vec?: string;      // %T 占位（单泛型）
   HashMap?: string;  // %K %V 占位

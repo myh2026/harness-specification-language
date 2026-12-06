@@ -89,10 +89,24 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn error(code: DiagCode, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { severity: Severity::Error, code, message: message.into(), span, notes: vec![], file_hint: String::new() }
+        Diagnostic {
+            severity: Severity::Error,
+            code,
+            message: message.into(),
+            span,
+            notes: vec![],
+            file_hint: String::new(),
+        }
     }
     pub fn warning(code: DiagCode, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { severity: Severity::Warning, code, message: message.into(), span, notes: vec![], file_hint: String::new() }
+        Diagnostic {
+            severity: Severity::Warning,
+            code,
+            message: message.into(),
+            span,
+            notes: vec![],
+            file_hint: String::new(),
+        }
     }
     pub fn note(mut self, msg: impl Into<String>) -> Self {
         self.notes.push(msg.into());
@@ -119,7 +133,11 @@ pub fn line_col_of(src: &str, offset: usize) -> (usize, usize) {
 
 /// 把诊断渲染为人可读文本（带源码摘录与波泚线）
 pub fn render(diag: &Diagnostic, src: &str, file_name: &str) -> String {
-    let display_name = if !diag.file_hint.is_empty() { &diag.file_hint } else { file_name };
+    let display_name = if !diag.file_hint.is_empty() {
+        &diag.file_hint
+    } else {
+        file_name
+    };
     let span_start = diag.span.start.min(src.len());
     let (line, col) = line_col_of(src, span_start);
     let mut out = String::new();
@@ -176,7 +194,10 @@ impl Diagnostics {
         self.items.iter().any(|d| d.severity == Severity::Error)
     }
     pub fn error_count(&self) -> usize {
-        self.items.iter().filter(|d| d.severity == Severity::Error).count()
+        self.items
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count()
     }
     pub fn render_all(&self, src: &str, file_name: &str) -> String {
         let mut out = String::new();

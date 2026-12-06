@@ -348,7 +348,7 @@ export class Host {
         return (v.slice(0, keep) + '\n[fault:corrupt]') as unknown as T;
       }
       if (typeof v === 'object' && v !== null && 'stdout' in (v as object)) {
-        const r = v as { ok: boolean; code: number; stdout: string; stderr: string };
+        const r = v as unknown as { ok: boolean; code: number; stdout: string; stderr: string };
         return { ok: r.ok, code: r.code, stdout: r.stdout.slice(0, Math.floor(r.stdout.length / 2)) + '\n[fault:corrupt]', stderr: r.stderr } as unknown as T;
       }
     }
@@ -546,16 +546,19 @@ export class Host {
   private async captureCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
     // 懒加载（函数体内 import，规避 main.ts ↔ host.ts 的静态循环）
     const mod = (await import('./main.ts')) as { cliMain: (argv: string[]) => Promise<number> };
-    const savedOut = process.stdout.write.bind(process.stdout);
-    const savedErr = process.stderr.write.bind(process.stderr);
+    // 接管 / 恢复共用同一个槽位类型：保存的是绑定后的原方法（运行期签名带 Node 重载，
+    // 与 `(c: unknown) => boolean` 槽位不兼容，经 unknown 落到槽位类型上恢复）
+    type WriteSlot = { write: (c: unknown) => boolean };
+    const savedOut = process.stdout.write.bind(process.stdout) as unknown as WriteSlot['write'];
+    const savedErr = process.stderr.write.bind(process.stderr) as unknown as WriteSlot['write'];
     const savedLog = { log: console.log, error: console.error, warn: console.warn, info: console.info };
     let stdout = '';
     let stderr = '';
-    (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (c: unknown) => {
+    (process.stdout as unknown as WriteSlot).write = (c: unknown) => {
       stdout += typeof c === 'string' ? c : String(c);
       return true;
     };
-    (process.stderr as unknown as { write: (c: unknown) => boolean }).write = (c: unknown) => {
+    (process.stderr as unknown as WriteSlot).write = (c: unknown) => {
       stderr += typeof c === 'string' ? c : String(c);
       return true;
     };
@@ -567,8 +570,8 @@ export class Host {
       const code = await mod.cliMain(args);
       return { code, stdout, stderr };
     } finally {
-      (process.stdout as unknown as { write: (c: unknown) => boolean }).write = savedOut;
-      (process.stderr as unknown as { write: (c: unknown) => boolean }).write = savedErr;
+      (process.stdout as unknown as WriteSlot).write = savedOut;
+      (process.stderr as unknown as WriteSlot).write = savedErr;
       console.log = savedLog.log;
       console.error = savedLog.error;
       console.warn = savedLog.warn;

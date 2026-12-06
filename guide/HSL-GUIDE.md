@@ -881,7 +881,7 @@ def drain(v: list[int]) -> int:
         if not (_wl_0 is not None):
             break
         x = _wl_0
-        total = (total + x)
+        total = total + x
     return total
 ```
 
@@ -1656,9 +1656,9 @@ def describe_action(action: Action) -> str:
         text = action.text
         return f"respond: {text}"
     elif isinstance(action, Stop):
-        return 'stop'
+        return "stop"
     else:
-        raise ValueError('dhv: match 不可达分支（S-6 穷尽性）')
+        raise ValueError("dhv: match 不可达分支（S-6 穷尽性）")
     # @dhv:hsl-mirror — HSL 源镜像（编辑此区后 dhv sync 回写源码）
     # export fn describe_action(action: Action) -> String {
     #     match action {
@@ -1858,8 +1858,10 @@ microkernel（默认）——python 后端生成 Plugin 注册表 + 事件总线
 # AgentLoop：✓（编译期强制 match 全分支）
 # microkernel：节点 → Plugin 实现，边 → 事件总线订阅
 demo_agent_plugins = {}  # 事件总线注册表
-demo_agent_plugins['model'] = None  # Plugin 注入位
-demo_agent_plugins['executor'] = None  # Plugin 注入位
+demo_agent_plugins["model"] = None  # Plugin 注入位
+demo_agent_plugins["executor"] = None  # Plugin 注入位
+
+
 def demo_agent_run():
     while True:
         # 事件总线驱动 AgentLoop（边 = 订阅）

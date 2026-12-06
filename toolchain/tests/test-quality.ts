@@ -123,7 +123,7 @@ for (const file of targets) {
 
 // R9：用例数只增不减。删用例必须同步下调基线并在提交信息里说明原因 ——
 // 防止「重构时顺手删掉碍事的用例」让套件规模悄悄缩水。
-const MIN_SUITE_CASES = 249;
+const MIN_SUITE_CASES = 251;
 if (suiteCases > 0 && suiteCases < MIN_SUITE_CASES) {
   add('R9', 'error', 'tests/hsl/run-all.ts', 1, `用例数 ${suiteCases} < 基线 ${MIN_SUITE_CASES}：删用例需同步下调基线并说明原因`);
 }

@@ -16,12 +16,11 @@ static MATCH_FN_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 
 /// Python 关键字避让
 const PY_KW: &[&str] = &[
-    "class", "def", "lambda", "None", "True", "False", "import", "from", "as",
-    "in", "is", "not", "and", "or", "pass", "del", "global", "nonlocal",
-    "with", "try", "except", "finally", "raise", "assert", "yield", "async",
-    "await", "print", "return", "break", "continue", "while", "for", "if",
-    "else", "elif", "match", "case", "type", "int", "float", "str", "bool",
-    "list", "dict", "set", "tuple",
+    "class", "def", "lambda", "None", "True", "False", "import", "from", "as", "in", "is", "not",
+    "and", "or", "pass", "del", "global", "nonlocal", "with", "try", "except", "finally", "raise",
+    "assert", "yield", "async", "await", "print", "return", "break", "continue", "while", "for",
+    "if", "else", "elif", "match", "case", "type", "int", "float", "str", "bool", "list", "dict",
+    "set", "tuple",
 ];
 
 fn py_ident(name: &str) -> String {
@@ -33,7 +32,9 @@ fn py_ident(name: &str) -> String {
 }
 
 impl CodegenBackend for PythonBackend {
-    fn lang(&self) -> &'static str { "python" }
+    fn lang(&self) -> &'static str {
+        "python"
+    }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
@@ -43,7 +44,11 @@ impl CodegenBackend for PythonBackend {
         ));
         match item {
             Item::Fn(f) => {
-                let ret = f.ret.as_ref().map(|t| format!(" -> {}", py_type(t))).unwrap_or_default();
+                let ret = f
+                    .ret
+                    .as_ref()
+                    .map(|t| format!(" -> {}", py_type(t)))
+                    .unwrap_or_default();
                 out.push_str(&format!(
                     "{}def {}({}){}:\n",
                     if f.is_async { "async " } else { "" },
@@ -76,8 +81,14 @@ impl CodegenBackend for PythonBackend {
                     }
                     StructKind::Tuple(fields) => {
                         // 元组结构体 → namedtuple 或 dataclass with __slots__
-                        out.push_str(&format!("    __slots__ = ({})\n", 
-                            fields.iter().map(|_| "'_field'".to_string()).collect::<Vec<_>>().join(", ")));
+                        out.push_str(&format!(
+                            "    __slots__ = ({})\n",
+                            fields
+                                .iter()
+                                .map(|_| "'_field'".to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
                     }
                     StructKind::Unit => {
                         out.push_str("    pass\n");
@@ -86,12 +97,18 @@ impl CodegenBackend for PythonBackend {
             }
             Item::Enum(e) => {
                 // 枚举 → class with class-level constants (simple) or dataclass subclasses
-                let has_fields = e.variants.iter().any(|v| !matches!(&v.fields, StructKind::Unit));
+                let has_fields = e
+                    .variants
+                    .iter()
+                    .any(|v| !matches!(&v.fields, StructKind::Unit));
                 if has_fields {
                     // v0.2.65：Named 变体投射 @dataclass —— 需要导入（此前混合枚举
                     // 只在纯 struct 路径导入，混合枚举文件用 @dataclass 而无导入
                     // → F821 实测：action.py/verdict.py/work_status.py/shape.py）
-                    if e.variants.iter().any(|v| matches!(&v.fields, StructKind::Named(_))) {
+                    if e.variants
+                        .iter()
+                        .any(|v| matches!(&v.fields, StructKind::Named(_)))
+                    {
                         out.push_str("from dataclasses import dataclass\n\n\n");
                     }
                     // 变体带字段 → 基类 + 子类
@@ -100,9 +117,13 @@ impl CodegenBackend for PythonBackend {
                     for v in &e.variants {
                         match &v.fields {
                             StructKind::Named(fields) => {
-                                out.push_str(&format!("@dataclass\nclass {}({}):\n", v.name.name, e.name.name));
+                                out.push_str(&format!(
+                                    "@dataclass\nclass {}({}):\n",
+                                    v.name.name, e.name.name
+                                ));
                                 for f in fields {
-                                    let name = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
+                                    let name =
+                                        f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
                                     out.push_str(&format!(
                                         "    {}: {}\n",
                                         py_ident(&snake_case(name)),
@@ -122,7 +143,10 @@ impl CodegenBackend for PythonBackend {
                                 out.push_str("        return self._fields[index]\n\n");
                             }
                             StructKind::Unit => {
-                                out.push_str(&format!("class {}({}):\n    pass\n\n", v.name.name, e.name.name));
+                                out.push_str(&format!(
+                                    "class {}({}):\n    pass\n\n",
+                                    v.name.name, e.name.name
+                                ));
                             }
                         }
                     }
@@ -142,12 +166,20 @@ impl CodegenBackend for PythonBackend {
                 let has_items = !t.items.is_empty();
                 for ti in &t.items {
                     if let TraitItem::FnSig(sig) = ti {
-                        let ret = sig.ret.as_ref().map(|t| format!(" -> {}", py_type(t))).unwrap_or_default();
+                        let ret = sig
+                            .ret
+                            .as_ref()
+                            .map(|t| format!(" -> {}", py_type(t)))
+                            .unwrap_or_default();
                         out.push_str(&format!(
                             "    {}def {}({}){}: ...\n",
                             if sig.is_async { "async " } else { "" },
                             py_ident(&snake_case(&sig.name.name)),
-                            sig.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
+                            sig.params
+                                .iter()
+                                .map(py_param)
+                                .collect::<Vec<_>>()
+                                .join(", "),
                             ret
                         ));
                     }
@@ -162,13 +194,21 @@ impl CodegenBackend for PythonBackend {
                 // impl 是独立投射项，不在 class 体内；self 作显式首参）
                 let self_ty_name = py_type(&imp.self_ty);
                 if let Some(trait_ty) = &imp.trait_ty {
-                    out.push_str(&format!("# impl {} for {}\n", py_type(trait_ty), self_ty_name));
+                    out.push_str(&format!(
+                        "# impl {} for {}\n",
+                        py_type(trait_ty),
+                        self_ty_name
+                    ));
                 } else {
                     out.push_str(&format!("# impl {}\n", self_ty_name));
                 }
                 for ii in &imp.items {
                     if let ImplItem::Fn(f) = ii {
-                        let ret = f.ret.as_ref().map(|t| format!(" -> {}", py_type(t))).unwrap_or_default();
+                        let ret = f
+                            .ret
+                            .as_ref()
+                            .map(|t| format!(" -> {}", py_type(t)))
+                            .unwrap_or_default();
                         out.push_str(&format!(
                             "{}def {}({}){}:\n",
                             if f.is_async { "async " } else { "" },
@@ -194,11 +234,7 @@ impl CodegenBackend for PythonBackend {
                 ));
             }
             Item::TypeAlias(a) => {
-                out.push_str(&format!(
-                    "{} = {}\n",
-                    a.name.name,
-                    py_type(&a.ty)
-                ));
+                out.push_str(&format!("{} = {}\n", a.name.name, py_type(&a.ty)));
             }
             Item::Graph(g) => {
                 out.push_str(&format!(
@@ -221,7 +257,10 @@ impl CodegenBackend for PythonBackend {
                 ));
             }
             _ => {
-                return Err(format!("python 后端暂不支持 {}", crate::ast::item_kind_name(item)));
+                return Err(format!(
+                    "python 后端暂不支持 {}",
+                    crate::ast::item_kind_name(item)
+                ));
             }
         }
         Ok(out)
@@ -235,34 +274,86 @@ impl CodegenBackend for PythonBackend {
 pub fn py_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Path(p) => {
-            let name = p.path.segments.last().map(|s| s.name.clone()).unwrap_or_default();
+            let name = p
+                .path
+                .segments
+                .last()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             match name.as_str() {
                 "bool" => "bool".into(),
                 "String" | "str" => "str".into(),
-                "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
-                | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => "int".into(),
+                "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
+                | "u128" | "usize" => "int".into(),
                 "f32" | "f64" => "float".into(),
                 "char" => "str".into(),
-                "Vec" => format!("list[{}]", p.generic_args.iter().map(map_generic).next().unwrap_or_else(|| "Any".into())),
-                "HashMap" => format!("dict[{}, {}]",
-                    p.generic_args.get(0).map(map_generic).unwrap_or_else(|| "str".into()),
-                    p.generic_args.get(1).map(map_generic).unwrap_or_else(|| "Any".into())),
-                "HashSet" => format!("set[{}]", p.generic_args.iter().map(map_generic).next().unwrap_or_else(|| "Any".into())),
-                "Option" => format!("{} | None", p.generic_args.iter().map(map_generic).next().unwrap_or_else(|| "Any".into())),
-                "Result" => format!("{} | Exception", p.generic_args.iter().map(map_generic).next().unwrap_or_else(|| "Any".into())),
-                "Box" => p.generic_args.iter().map(map_generic).next().unwrap_or_else(|| "Any".into()),
+                "Vec" => format!(
+                    "list[{}]",
+                    p.generic_args
+                        .iter()
+                        .map(map_generic)
+                        .next()
+                        .unwrap_or_else(|| "Any".into())
+                ),
+                "HashMap" => format!(
+                    "dict[{}, {}]",
+                    p.generic_args
+                        .get(0)
+                        .map(map_generic)
+                        .unwrap_or_else(|| "str".into()),
+                    p.generic_args
+                        .get(1)
+                        .map(map_generic)
+                        .unwrap_or_else(|| "Any".into())
+                ),
+                "HashSet" => format!(
+                    "set[{}]",
+                    p.generic_args
+                        .iter()
+                        .map(map_generic)
+                        .next()
+                        .unwrap_or_else(|| "Any".into())
+                ),
+                "Option" => format!(
+                    "{} | None",
+                    p.generic_args
+                        .iter()
+                        .map(map_generic)
+                        .next()
+                        .unwrap_or_else(|| "Any".into())
+                ),
+                "Result" => format!(
+                    "{} | Exception",
+                    p.generic_args
+                        .iter()
+                        .map(map_generic)
+                        .next()
+                        .unwrap_or_else(|| "Any".into())
+                ),
+                "Box" => p
+                    .generic_args
+                    .iter()
+                    .map(map_generic)
+                    .next()
+                    .unwrap_or_else(|| "Any".into()),
                 other => other.to_string(),
             }
         }
         TypeKind::Ref { inner, .. } => py_type(inner),
         TypeKind::Tuple(elems) => {
-            format!("tuple[{}]", elems.iter().map(py_type).collect::<Vec<_>>().join(", "))
+            format!(
+                "tuple[{}]",
+                elems.iter().map(py_type).collect::<Vec<_>>().join(", ")
+            )
         }
         TypeKind::Array { elem, .. } => format!("list[{}]", py_type(elem)),
         TypeKind::Slice(elem) => format!("list[{}]", py_type(elem)),
         TypeKind::FnPtr { params, ret } => {
             let args: Vec<String> = params.iter().map(py_type).collect();
-            let ret_s = ret.as_ref().map(|t| py_type(t)).unwrap_or_else(|| "None".into());
+            let ret_s = ret
+                .as_ref()
+                .map(|t| py_type(t))
+                .unwrap_or_else(|| "None".into());
             format!("Callable[[{}], {}]", args.join(", "), ret_s)
         }
         TypeKind::DynTrait(_) => "Any".into(),
@@ -308,10 +399,24 @@ fn py_param(p: &Param) -> String {
 fn py_binop(op: BinaryOp) -> &'static str {
     use BinaryOp::*;
     match op {
-        Add => "+", Sub => "-", Mul => "*", Div => "/", Rem => "%",
-        BitAnd => "&", BitOr => "|", BitXor => "^", Shl => "<<", Shr => ">>",
-        Eq => "==", Ne => "!=", Lt => "<", Gt => ">", Le => "<=", Ge => ">=",
-        And => "and", Or => "or",
+        Add => "+",
+        Sub => "-",
+        Mul => "*",
+        Div => "/",
+        Rem => "%",
+        BitAnd => "&",
+        BitOr => "|",
+        BitXor => "^",
+        Shl => "<<",
+        Shr => ">>",
+        Eq => "==",
+        Ne => "!=",
+        Lt => "<",
+        Gt => ">",
+        Le => "<=",
+        Ge => ">=",
+        And => "and",
+        Or => "or",
     }
 }
 
@@ -341,13 +446,29 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
                     if let ExprKind::Match { scrutinee, arms } = &init.kind {
                         // let x = match … ：局部函数承接（各臂 return）后再赋给绑定。
                         // 此前落到 emit_expr_py 的占位分支 `x = None  # match expression`，语义静默丢失。
-                        let fname = format!("_dhv_match_{}", MATCH_FN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-                        let chain = emit_match_as_if_chain_py(scrutinee, arms, &format!("{pad}    "), indent + 1, true);
-                        out.push_str(&format!("{pad}def {fname}():\n{chain}{pad}{} = {fname}()\n", py_pattern(&l.pattern)));
+                        let fname = format!(
+                            "_dhv_match_{}",
+                            MATCH_FN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        );
+                        let chain = emit_match_as_if_chain_py(
+                            scrutinee,
+                            arms,
+                            &format!("{pad}    "),
+                            indent + 1,
+                            true,
+                        );
+                        out.push_str(&format!(
+                            "{pad}def {fname}():\n{chain}{pad}{} = {fname}()\n",
+                            py_pattern(&l.pattern)
+                        ));
                         continue;
                     }
                     if let Some(name) = py_some_bind(&l.pattern) {
-                        out.push_str(&format!("{pad}{} = {}\n", name, py_strip_outer(&emit_expr_py(init))));
+                        out.push_str(&format!(
+                            "{pad}{} = {}\n",
+                            name,
+                            py_strip_outer(&emit_expr_py(init))
+                        ));
                         if let Some(els) = &l.else_block {
                             out.push_str(&format!("{pad}else:\n"));
                             out.push_str(&emit_block_py(els, indent + 1, false));
@@ -358,7 +479,11 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
                 let pat = py_pattern(&l.pattern);
                 // Python 无 mut 关键字
                 match &l.init {
-                    Some(init) => out.push_str(&format!("{pad}{} = {}\n", pat, py_strip_outer(&emit_expr_py(init)))),
+                    Some(init) => out.push_str(&format!(
+                        "{pad}{} = {}\n",
+                        pat,
+                        py_strip_outer(&emit_expr_py(init))
+                    )),
                     None => out.push_str(&format!("{pad}{} = None\n", pat)),
                 }
                 if let Some(els) = &l.else_block {
@@ -399,7 +524,9 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
                     // match 作为尾表达式：Python 无多行表达式 —— 降为 if/elif 链、各臂 return
                     // （as_return）。此前走 emit_expr_py 的占位分支 `return None  # match
                     // expression`：函数静默返回 None，语义丢失。
-                    out.push_str(&emit_match_as_if_chain_py(scrutinee, arms, &pad, indent, true));
+                    out.push_str(&emit_match_as_if_chain_py(
+                        scrutinee, arms, &pad, indent, true,
+                    ));
                 }
                 ExprKind::If { .. } | ExprKind::Block(..) => {
                     // if/match 作为尾表达式：Python 需要用赋值或 return
@@ -408,15 +535,19 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
                 ExprKind::Return(..) | ExprKind::Break { .. } | ExprKind::Continue { .. } => {
                     out.push_str(&format!("{pad}{}\n", emit_expr_py(tail)));
                 }
-                _ => out.push_str(&format!("{pad}return {}\n", py_strip_outer(&emit_expr_py(tail)))),
+                _ => out.push_str(&format!(
+                    "{pad}return {}\n",
+                    py_strip_outer(&emit_expr_py(tail))
+                )),
             }
         }
     } else {
         // v0.2.65：块为空（或仅注释）时补 pass —— 注释不构成语句体，
         // 纯注释体在 python 是 IndentationError（诚实空体探测）
-        let has_code = out
-            .lines()
-            .any(|l| { let t = l.trim(); !t.is_empty() && !t.starts_with('#') });
+        let has_code = out.lines().any(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#')
+        });
         if !has_code {
             out.push_str(&format!("{pad}pass\n"));
         }
@@ -455,7 +586,12 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
             out.push_str(&emit_block_py(body, indent + 1, true));
             out
         }
-        ExprKind::WhileLet { pattern, expr, body, .. } => {
+        ExprKind::WhileLet {
+            pattern,
+            expr,
+            body,
+            ..
+        } => {
             // v0.2.65：python 无 while let → 合成 while True + 循环体内单次求值 + break。
             // 此前两缺陷同源（把模式文本当赋值目标）：
             //   ① `Some(head) = q.pop()` 非法赋值目标（E999 实测 ×4 文件）；
@@ -480,9 +616,19 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
             out.push_str(&emit_block_py(body, indent + 1, true));
             out
         }
-        ExprKind::For { pattern, iter, body, .. } => {
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
             let mut out = String::new();
-            out.push_str(&format!("{}for {} in {}:\n", pad, py_pattern(pattern), emit_expr_py(iter)));
+            out.push_str(&format!(
+                "{}for {} in {}:\n",
+                pad,
+                py_pattern(pattern),
+                emit_expr_py(iter)
+            ));
             out.push_str(&emit_block_py(body, indent + 1, true));
             out
         }
@@ -492,7 +638,12 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
             out.push_str(&emit_block_py(body, indent + 1, true));
             out
         }
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             let mut out = String::new();
             let scrut = emit_expr_py(expr);
             // if let → isinstance 检查（与 match arm 一致）
@@ -551,7 +702,9 @@ fn emit_match_as_if_chain_py(
     let mut last_is_catch_all = false;
     for (i, arm) in arms.iter().enumerate() {
         let (cond, bindings) = py_match_condition(&arm.pattern, tmp.to_string());
-        let guard = arm.guard.as_ref()
+        let guard = arm
+            .guard
+            .as_ref()
             .map(|g| format!(" and {}", emit_expr_py(g)))
             .unwrap_or_default();
         let kw = if i == 0 { "if" } else { "elif" };
@@ -567,14 +720,20 @@ fn emit_match_as_if_chain_py(
         if let ExprKind::Block(b) = &arm.body.kind {
             out.push_str(&emit_block_py(b, indent + 1, !as_return));
         } else if as_return {
-            out.push_str(&format!("{}    return {}\n", pad, py_strip_outer(&emit_expr_py(&arm.body))));
+            out.push_str(&format!(
+                "{}    return {}\n",
+                pad,
+                py_strip_outer(&emit_expr_py(&arm.body))
+            ));
         } else {
             out.push_str(&format!("{}    {}\n", pad, emit_expr_py(&arm.body)));
         }
     }
     if as_return && !last_is_catch_all {
         out.push_str(&format!("{pad}else:\n"));
-        out.push_str(&format!("{pad}    raise RuntimeError('dhv: match 不穷尽（S6）')\n"));
+        out.push_str(&format!(
+            "{pad}    raise RuntimeError('dhv: match 不穷尽（S6）')\n"
+        ));
     }
     out
 }
@@ -584,33 +743,54 @@ fn emit_match_as_if_chain_py(
 fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) {
     match &pattern.kind {
         PatternKind::Wildcard => ("True".into(), String::new()),
-        PatternKind::Ident { name, sub: None, .. } => {
-            ("True".into(), format!("{} = {}", py_ident(&snake_case(&name.name)), scrutinee))
-        }
-        PatternKind::Ident { name, sub: Some(inner), .. } => {
+        PatternKind::Ident {
+            name, sub: None, ..
+        } => (
+            "True".into(),
+            format!("{} = {}", py_ident(&snake_case(&name.name)), scrutinee),
+        ),
+        PatternKind::Ident {
+            name,
+            sub: Some(inner),
+            ..
+        } => {
             // x @ pat → bind x, check inner
             let (inner_cond, inner_bind) = py_match_condition(inner, scrutinee.clone());
-            (inner_cond, format!("{} = {};\n{}", py_ident(&snake_case(&name.name)), scrutinee, inner_bind))
+            (
+                inner_cond,
+                format!(
+                    "{} = {};\n{}",
+                    py_ident(&snake_case(&name.name)),
+                    scrutinee,
+                    inner_bind
+                ),
+            )
         }
         // v0.2.65：Option::None / None 路径模式 → is None（此前 len>=2 落到
         // isinstance(scrut, None) —— 无意义且运行期必假）
         PatternKind::Path(p) if py_is_none_path(p) => {
             (format!("{} is None", scrutinee), String::new())
         }
-        PatternKind::Literal(lit) => {
-            (format!("{} == {}", scrutinee, py_literal(lit)), String::new())
-        }
+        PatternKind::Literal(lit) => (
+            format!("{} == {}", scrutinee, py_literal(lit)),
+            String::new(),
+        ),
         PatternKind::Path(p) => {
             // 单段路径（枚举单元变体）→ 比较类引用
             let name = p.segments.last().map(|s| s.name.as_str()).unwrap_or("");
             if p.segments.len() >= 2 {
                 let variant = p.segments.last().unwrap();
-                (format!("isinstance({}, {})" , scrutinee, variant.name), String::new())
+                (
+                    format!("isinstance({}, {})", scrutinee, variant.name),
+                    String::new(),
+                )
             } else {
                 (format!("{} == {}", scrutinee, name), String::new())
             }
         }
-        PatternKind::TupleStruct { path, elems, .. } if py_is_some_path(path) && elems.len() == 1 => {
+        PatternKind::TupleStruct { path, elems, .. }
+            if py_is_some_path(path) && elems.len() == 1 =>
+        {
             // v0.2.65：Some(x) → python 语义 = 非 None 即有值（值即绑定）。
             // 此前落入通用 TupleStruct 分支：isinstance(scrut, Some) 必假
             // + 绑定 `x = scrut[0]` 对裸值越界。
@@ -624,20 +804,31 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
         }
         PatternKind::TupleStruct { path, elems, .. } => {
             let variant = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
-            let bindings: Vec<String> = elems.iter().enumerate().map(|(i, e)| {
-                match &e.kind {
+            let bindings: Vec<String> = elems
+                .iter()
+                .enumerate()
+                .map(|(i, e)| match &e.kind {
                     PatternKind::Ident { name, .. } => {
-                        format!("{} = {}[{}]", py_ident(&snake_case(&name.name)), scrutinee, i)
+                        format!(
+                            "{} = {}[{}]",
+                            py_ident(&snake_case(&name.name)),
+                            scrutinee,
+                            i
+                        )
                     }
                     PatternKind::Wildcard => String::new(),
                     _ => format!("# unsupported pattern at [{}]", i),
-                }
-            }).filter(|s| !s.is_empty()).collect();
-            (format!("isinstance({}, {})" , scrutinee, variant), bindings.join("\n"))
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            (
+                format!("isinstance({}, {})", scrutinee, variant),
+                bindings.join("\n"),
+            )
         }
         PatternKind::Struct { path, fields, .. } => {
             let class_name = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
-            let mut conds: Vec<String> = vec![format!("isinstance({}, {})" , scrutinee, class_name)];
+            let mut conds: Vec<String> = vec![format!("isinstance({}, {})", scrutinee, class_name)];
             let mut bindings: Vec<String> = Vec::new();
             for f in fields {
                 let fname = f.name.name.clone();
@@ -647,7 +838,8 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
                             bindings.push(format!(
                                 "{} = {}.{}",
                                 py_ident(&snake_case(&name.name)),
-                                scrutinee, snake_case(&fname)
+                                scrutinee,
+                                snake_case(&fname)
                             ));
                         }
                         PatternKind::Wildcard => {}
@@ -660,26 +852,44 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
                     bindings.push(format!(
                         "{} = {}.{}",
                         py_ident(&snake_case(&fname)),
-                        scrutinee, snake_case(&fname)
+                        scrutinee,
+                        snake_case(&fname)
                     ));
                 }
             }
             (conds.join(" and "), bindings.join("\n"))
         }
         PatternKind::Tuple { elems, .. } => {
-            let bindings: Vec<String> = elems.iter().enumerate().map(|(i, e)| {
-                match &e.kind {
+            let bindings: Vec<String> = elems
+                .iter()
+                .enumerate()
+                .map(|(i, e)| match &e.kind {
                     PatternKind::Ident { name, .. } => {
-                        format!("{} = {}[{}]", py_ident(&snake_case(&name.name)), scrutinee, i)
+                        format!(
+                            "{} = {}[{}]",
+                            py_ident(&snake_case(&name.name)),
+                            scrutinee,
+                            i
+                        )
                     }
                     PatternKind::Wildcard => String::new(),
                     _ => format!("# unsupported tuple pattern at [{}]", i),
-                }
-            }).filter(|s| !s.is_empty()).collect();
-            (format!("isinstance({}, tuple) and len({}) == {}" , scrutinee, scrutinee, elems.len()), bindings.join("\n"))
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            (
+                format!(
+                    "isinstance({}, tuple) and len({}) == {}",
+                    scrutinee,
+                    scrutinee,
+                    elems.len()
+                ),
+                bindings.join("\n"),
+            )
         }
         PatternKind::Or(pats) => {
-            let sub: Vec<String> = pats.iter()
+            let sub: Vec<String> = pats
+                .iter()
                 .map(|p| py_match_condition(p, scrutinee.clone()).0)
                 .collect();
             (format!("({})", sub.join(" or ")), String::new())
@@ -688,7 +898,10 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
             let lo_s = py_literal_pattern(&lo.kind);
             let hi_s = py_literal_pattern(&hi.kind);
             let op = if *inclusive { "<=" } else { "<" };
-            (format!("{} <= {} {} {}", lo_s, scrutinee, op, hi_s), String::new())
+            (
+                format!("{} <= {} {} {}", lo_s, scrutinee, op, hi_s),
+                String::new(),
+            )
         }
         PatternKind::Rest => ("True".into(), String::new()),
     }
@@ -728,14 +941,25 @@ fn py_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Struct { path, fields, .. } => {
             let name = path.last().name.clone();
-            let fields_str = fields.iter().map(|f| {
-                let pat = f.pattern.as_ref().map(|p| py_pattern(p)).unwrap_or_else(|| py_ident(&snake_case(&f.name.name)));
-                format!("{}={}", f.name.name, pat)
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let pat = f
+                        .pattern
+                        .as_ref()
+                        .map(|p| py_pattern(p))
+                        .unwrap_or_else(|| py_ident(&snake_case(&f.name.name)));
+                    format!("{}={}", f.name.name, pat)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             format!("{}({})", name, fields_str)
         }
         PatternKind::Tuple { elems, .. } => {
-            format!("({})", elems.iter().map(py_pattern).collect::<Vec<_>>().join(", "))
+            format!(
+                "({})",
+                elems.iter().map(py_pattern).collect::<Vec<_>>().join(", ")
+            )
         }
         PatternKind::Or(pats) => {
             // Python 3.10+ match 风格 or-pattern → 只在 match 上下文有效
@@ -761,7 +985,9 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             if segs.len() == 1 {
                 // v0.2.65：None 是值不是标识符（此前 py_ident 关键字转义 →
                 // `None_` 值损坏；Some 作构造名由 Call 分支消解）
-                if segs[0] == "None" { return "None".into(); }
+                if segs[0] == "None" {
+                    return "None".into();
+                }
                 py_ident(segs[0]).to_string()
             } else {
                 segs.join(".")
@@ -786,8 +1012,12 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                     return "None".into();
                 }
                 if segs.len() == 2 && segs[0] == "Option" {
-                    if segs[1] == "Some" && args.len() == 1 { return emit_expr_py(&args[0]); }
-                    if segs[1] == "None" && args.is_empty() { return "None".into(); }
+                    if segs[1] == "Some" && args.len() == 1 {
+                        return emit_expr_py(&args[0]);
+                    }
+                    if segs[1] == "None" && args.is_empty() {
+                        return "None".into();
+                    }
                 }
                 // v0.2.65：内置容器构造直译（tally 实测：HashMap::new() 裸引用
                 // → F821；语义即空容器字面量）
@@ -806,19 +1036,34 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                         return "set()".into();
                     }
                 }
-                if segs.len() >= 2 && segs[segs.len() - 2] == "String" && segs[segs.len() - 1] == "from" && args.len() == 1 {
+                if segs.len() >= 2
+                    && segs[segs.len() - 2] == "String"
+                    && segs[segs.len() - 1] == "from"
+                    && args.len() == 1
+                {
                     if let ExprKind::Literal(l) = &args[0].kind {
-                        if matches!(l.kind, LiteralKind::Str { .. }) { return py_literal(l); }
+                        if matches!(l.kind, LiteralKind::Str { .. }) {
+                            return py_literal(l);
+                        }
                     }
                     return format!("str({})", emit_expr_py(&args[0]));
                 }
             }
             // v0.2.65：实参外层括号剥离（二元全括号化发射的副作用 ——
             // `f((a - b))` 触发 UP034；元组由 py_strip_outer 顶层逗号保护）
-            let args_str = args.iter().map(|a| py_strip_outer(&emit_expr_py(a))).collect::<Vec<_>>().join(", ");
+            let args_str = args
+                .iter()
+                .map(|a| py_strip_outer(&emit_expr_py(a)))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!("{}({})", emit_expr_py(callee), args_str)
         }
-        ExprKind::MethodCall { receiver, method, args, .. } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
             let mname = snake_case(&method.name);
             // 常用 std 方法映射
             let (mapped_receiver, mapped_method) = py_std_method(receiver, &mname);
@@ -827,13 +1072,12 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                 // 空方法名此前发射 `recv.()`（E999）；实参诚实丢弃（min/max 形态）
                 return mapped_receiver;
             }
-            let args_str = args.iter().map(|a| py_strip_outer(&emit_expr_py(a))).collect::<Vec<_>>().join(", ");
-            format!(
-                "{}.{}({})",
-                mapped_receiver,
-                mapped_method,
-                args_str
-            )
+            let args_str = args
+                .iter()
+                .map(|a| py_strip_outer(&emit_expr_py(a)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}.{}({})", mapped_receiver, mapped_method, args_str)
         }
         ExprKind::Field { base, field } => {
             match field {
@@ -847,8 +1091,16 @@ pub fn emit_expr_py(expr: &Expr) -> String {
         }
         ExprKind::Slice { base, range } => {
             let base_str = emit_expr_py(base);
-            let lo = range.lo.as_ref().map(|e| emit_expr_py(e)).unwrap_or_default();
-            let hi = range.hi.as_ref().map(|e| emit_expr_py(e)).unwrap_or_default();
+            let lo = range
+                .lo
+                .as_ref()
+                .map(|e| emit_expr_py(e))
+                .unwrap_or_default();
+            let hi = range
+                .hi
+                .as_ref()
+                .map(|e| emit_expr_py(e))
+                .unwrap_or_default();
             // Python 切片: inclusive 需 +1, exclusive 直接用
             // a[lo..hi] → a[lo:hi] (Python 半开，HSL 闭区间需 +1)
             if range.inclusive {
@@ -865,7 +1117,10 @@ pub fn emit_expr_py(expr: &Expr) -> String {
         }
         ExprKind::Range(r) => {
             // 值语境 range → range() 调用
-            let lo = r.lo.as_ref().map(|e| emit_expr_py(e)).unwrap_or_else(|| "0".into());
+            let lo =
+                r.lo.as_ref()
+                    .map(|e| emit_expr_py(e))
+                    .unwrap_or_else(|| "0".into());
             let hi = r.hi.as_ref().map(|e| emit_expr_py(e));
             match hi {
                 Some(hi_expr) => {
@@ -877,15 +1132,24 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                 }
                 None => {
                     // n.. → range(n, ...) 需要上限，用 None 提示
-                    format!("range({}, len(__iter__))  # open range" , lo)
+                    format!("range({}, len(__iter__))  # open range", lo)
                 }
             }
         }
         ExprKind::Assign { lhs, rhs } => {
-            format!("{} = {}", emit_expr_py(lhs), py_strip_outer(&emit_expr_py(rhs)))
+            format!(
+                "{} = {}",
+                emit_expr_py(lhs),
+                py_strip_outer(&emit_expr_py(rhs))
+            )
         }
         ExprKind::CompoundAssign { op, lhs, rhs } => {
-            format!("{} {}= {}", emit_expr_py(lhs), py_binop(*op), py_strip_outer(&emit_expr_py(rhs)))
+            format!(
+                "{} {}= {}",
+                emit_expr_py(lhs),
+                py_binop(*op),
+                py_strip_outer(&emit_expr_py(rhs))
+            )
         }
         ExprKind::If { cond, then, else_ } => {
             // if 作为表达式 → 三元表达式
@@ -896,18 +1160,21 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                     if !matches!(op, BinaryOp::Gt | BinaryOp::Lt) {
                         // 仅夹逼形态（Gt/Lt）走 min/max 直译，其它比较算符走通用三元
                     } else {
-                    let a_s = emit_expr_py(lhs);
-                    let b_s = emit_expr_py(rhs);
-                    let then_s = emit_block_tail_py(then);
-                    let else_s = if let ExprKind::Block(b) = &els.kind {
-                        emit_block_tail_py(b)
-                    } else {
-                        emit_expr_py(els)
-                    };
-                    if then_s.trim() == b_s && else_s.trim() == a_s {
-                        let fname = match op { BinaryOp::Gt => "min", _ => "max" };
-                        return format!("{}({}, {})", fname, a_s, b_s);
-                    }
+                        let a_s = emit_expr_py(lhs);
+                        let b_s = emit_expr_py(rhs);
+                        let then_s = emit_block_tail_py(then);
+                        let else_s = if let ExprKind::Block(b) = &els.kind {
+                            emit_block_tail_py(b)
+                        } else {
+                            emit_expr_py(els)
+                        };
+                        if then_s.trim() == b_s && else_s.trim() == a_s {
+                            let fname = match op {
+                                BinaryOp::Gt => "min",
+                                _ => "max",
+                            };
+                            return format!("{}({}, {})", fname, a_s, b_s);
+                        }
                     }
                 }
             }
@@ -917,7 +1184,11 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             let cond_s = {
                 let c = emit_expr_py(cond);
                 // 括号剥离仅限无条件表达式内嵌形态（含 if/else 的内层不剥 —— 优先级风险）
-                if c.contains(" if ") || c.contains(" else ") { c } else { py_strip_outer(&c) }
+                if c.contains(" if ") || c.contains(" else ") {
+                    c
+                } else {
+                    py_strip_outer(&c)
+                }
             };
             let else_s = match else_ {
                 Some(els) => {
@@ -932,11 +1203,20 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             };
             format!("({} if {} else {})", then_s, cond_s, else_s)
         }
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             // if let 作为表达式 → 临时变量 + if/else 赋值
             let (cond, _bindings) = py_match_condition(pattern, emit_expr_py(expr));
             let mut out = String::new();
-            out.push_str(&format!("(({}) if {} else ", emit_block_tail_py(then), cond));
+            out.push_str(&format!(
+                "(({}) if {} else ",
+                emit_block_tail_py(then),
+                cond
+            ));
             if let Some(els) = else_ {
                 out.push_str(&emit_expr_py(els));
             } else {
@@ -949,7 +1229,10 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             // match 嵌在更深的表达式位置（实参 / 二元操作数等）：Python 无多行表达式，返回 None 占位。
             // 语句位置、函数 / 闭包尾位置、`let x = match` 初始化位置由调用方走
             // emit_match_as_if_chain_py，不会到这里。
-            format!("None  # match expression (use in statement position)  /* {} */", emit_expr_py(scrutinee))
+            format!(
+                "None  # match expression (use in statement position)  /* {} */",
+                emit_expr_py(scrutinee)
+            )
         }
         ExprKind::Loop { .. } => {
             // loop 作为表达式 → 无意义，返回 None
@@ -958,50 +1241,64 @@ pub fn emit_expr_py(expr: &Expr) -> String {
         ExprKind::While { .. } => {
             format!("None  # while expression")
         }
-        ExprKind::WhileLet { .. } => {
-            "None  # while-let expression".into()
-        }
-        ExprKind::For { .. } => {
-            "None  # for expression".into()
-        }
+        ExprKind::WhileLet { .. } => "None  # while-let expression".into(),
+        ExprKind::For { .. } => "None  # for expression".into(),
         ExprKind::Closure { params, body, .. } => {
             // async closure: Python lambda does not support async
-            let param_names: Vec<String> = params.iter().map(|p| {
-                match &p.kind {
+            let param_names: Vec<String> = params
+                .iter()
+                .map(|p| match &p.kind {
                     ParamKind::Pattern(pat) => match &pat.kind {
                         PatternKind::Ident { name, .. } => py_ident(&snake_case(&name.name)),
                         PatternKind::Wildcard => "_".into(),
                         _ => "arg".into(),
                     },
                     _ => "arg".into(),
-                }
-            }).collect();
-            if param_names.len() <= 1 && matches!(&body.kind, ExprKind::Path(..) | ExprKind::Binary { .. } | ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::MethodCall { .. } | ExprKind::Literal(..)) {
+                })
+                .collect();
+            if param_names.len() <= 1
+                && matches!(
+                    &body.kind,
+                    ExprKind::Path(..)
+                        | ExprKind::Binary { .. }
+                        | ExprKind::Call { .. }
+                        | ExprKind::Field { .. }
+                        | ExprKind::MethodCall { .. }
+                        | ExprKind::Literal(..)
+                )
+            {
                 // 简单闭包 → lambda
-                format!("(lambda {}: {})", param_names.join(", "), emit_expr_py(body))
+                format!(
+                    "(lambda {}: {})",
+                    param_names.join(", "),
+                    emit_expr_py(body)
+                )
             } else {
                 // 复杂闭包 → 内联 def
-                format!("(lambda {}: ({}))", param_names.join(", "), emit_expr_py(body))
+                format!(
+                    "(lambda {}: ({}))",
+                    param_names.join(", "),
+                    emit_expr_py(body)
+                )
             }
         }
-        ExprKind::Return(val) => {
-            match val {
-                Some(v) => format!("return {}", py_strip_outer(&emit_expr_py(v))),
-                None => "return".into(),
-            }
-        }
-        ExprKind::Break { value, .. } => {
-            match value {
-                Some(v) => format!("return {}  # break with value", emit_expr_py(v)),
-                None => "break".into(),
-            }
-        }
+        ExprKind::Return(val) => match val {
+            Some(v) => format!("return {}", py_strip_outer(&emit_expr_py(v))),
+            None => "return".into(),
+        },
+        ExprKind::Break { value, .. } => match value {
+            Some(v) => format!("return {}  # break with value", emit_expr_py(v)),
+            None => "break".into(),
+        },
         ExprKind::Continue { .. } => "continue".into(),
         ExprKind::Block(b) => {
             // v0.2.65：纯尾块直接内联（(lambda: x)() ≡ x，此前徒增 IIFE
             // 调用层且触发 PLC3002）；带语句块在表达式位无法安全内联 → 诚实降级
             if b.stmts.is_empty() {
-                b.tail.as_ref().map(|t| emit_expr_py(t)).unwrap_or_else(|| "None".into())
+                b.tail
+                    .as_ref()
+                    .map(|t| emit_expr_py(t))
+                    .unwrap_or_else(|| "None".into())
             } else {
                 "None  # block expression（多语句块无法内联表达式位）".into()
             }
@@ -1012,21 +1309,40 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             "None  # async block expression（Python 无 async lambda）".into()
         }
         ExprKind::Array(elems) => {
-            format!("[{}]", elems.iter().map(emit_expr_py).collect::<Vec<_>>().join(", "))
+            format!(
+                "[{}]",
+                elems
+                    .iter()
+                    .map(emit_expr_py)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         ExprKind::ArrayRepeat { elem, count } => {
             format!("[{}] * {}", emit_expr_py(elem), emit_expr_py(count))
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let class_name = path.last().name.clone();
-            let fields_str = fields.iter().map(|f| {
-                let fname = match &f.name {
-                    FieldIndex::Named(id) => id.name.clone(),
-                    FieldIndex::Index(i, _) => format!("_{}", i),
-                };
-                let val = f.value.as_ref().map(|v| emit_expr_py(v)).unwrap_or_else(|| fname.clone());
-                format!("{}={}", snake_case(&fname), val)
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let fname = match &f.name {
+                        FieldIndex::Named(id) => id.name.clone(),
+                        FieldIndex::Index(i, _) => format!("_{}", i),
+                    };
+                    let val = f
+                        .value
+                        .as_ref()
+                        .map(|v| emit_expr_py(v))
+                        .unwrap_or_else(|| fname.clone());
+                    format!("{}={}", snake_case(&fname), val)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let spread_str = if let Some(spread) = spread {
                 format!(", **{}", emit_expr_py(spread))
             } else {
@@ -1038,7 +1354,14 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             if elems.len() == 1 {
                 format!("({},)", emit_expr_py(&elems[0]))
             } else {
-                format!("({})", elems.iter().map(emit_expr_py).collect::<Vec<_>>().join(", "))
+                format!(
+                    "({})",
+                    elems
+                        .iter()
+                        .map(emit_expr_py)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
         }
         ExprKind::Await(inner) => format!("await {}", emit_expr_py(inner)),
@@ -1074,25 +1397,34 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             }
             // println! → print()
             if name == "println" {
-                let inner = args.tokens.iter().map(|tt| match tt {
-                    TokenTree::Token(tok, _) => match tok {
-                        Token::Ident(s) | Token::RawIdent(s) => s.clone(),
-                        Token::Literal(lit) => lit.raw.clone(),
-                        Token::Punct(s) => s.clone(),
-                        Token::Label(s) => s.clone(),
-                    },
-                    TokenTree::Delimited { delim: _, tokens, .. } => {
-                        tokens.iter().map(|t| match t {
-                            TokenTree::Token(tok, _) => match tok {
-                                Token::Ident(s) | Token::RawIdent(s) => s.clone(),
-                                Token::Literal(lit) => lit.raw.clone(),
-                                Token::Punct(s) => s.clone(),
-                                Token::Label(s) => s.clone(),
-                            },
-                            _ => "...".into(),
-                        }).collect::<Vec<_>>().join("")
-                    }
-                }).collect::<Vec<_>>().join("");
+                let inner = args
+                    .tokens
+                    .iter()
+                    .map(|tt| match tt {
+                        TokenTree::Token(tok, _) => match tok {
+                            Token::Ident(s) | Token::RawIdent(s) => s.clone(),
+                            Token::Literal(lit) => lit.raw.clone(),
+                            Token::Punct(s) => s.clone(),
+                            Token::Label(s) => s.clone(),
+                        },
+                        TokenTree::Delimited {
+                            delim: _, tokens, ..
+                        } => tokens
+                            .iter()
+                            .map(|t| match t {
+                                TokenTree::Token(tok, _) => match tok {
+                                    Token::Ident(s) | Token::RawIdent(s) => s.clone(),
+                                    Token::Literal(lit) => lit.raw.clone(),
+                                    Token::Punct(s) => s.clone(),
+                                    Token::Label(s) => s.clone(),
+                                },
+                                _ => "...".into(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(""),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
                 return format!("print({})", inner);
             }
             format!("{}_macro()", snake_case(&name))
@@ -1123,8 +1455,14 @@ fn py_std_method(receiver: &Expr, method: &str) -> (String, String) {
         "is_empty" => (format!("len({}) == 0", recv_str), "__bool__".into()),
         "is_some" => (format!("{} is not None", recv_str), "__bool__".into()),
         "is_none" => (format!("{} is None", recv_str), "__bool__".into()),
-        "is_ok" => (format!("not isinstance({}, Exception)", recv_str), "__bool__".into()),
-        "is_err" => (format!("isinstance({}, Exception)", recv_str), "__bool__".into()),
+        "is_ok" => (
+            format!("not isinstance({}, Exception)", recv_str),
+            "__bool__".into(),
+        ),
+        "is_err" => (
+            format!("isinstance({}, Exception)", recv_str),
+            "__bool__".into(),
+        ),
         "unwrap" => (recv_str, "__or_raise__".into()),
         "expect" => (recv_str, "__or_raise__".into()),
         "clone" => (recv_str, "copy".into()),
@@ -1148,8 +1486,14 @@ fn py_std_method(receiver: &Expr, method: &str) -> (String, String) {
         "any" => (recv_str, "any".into()),
         "find" => (recv_str, "__find__".into()),
         "position" => (recv_str, "__index__".into()),
-        "first" => (format!("{}[0] if {} else None", recv_str, recv_str), "".into()),
-        "last" => (format!("{}[-1] if {} else None", recv_str, recv_str), "".into()),
+        "first" => (
+            format!("{}[0] if {} else None", recv_str, recv_str),
+            "".into(),
+        ),
+        "last" => (
+            format!("{}[-1] if {} else None", recv_str, recv_str),
+            "".into(),
+        ),
         "get" => (recv_str, "get".into()),
         "iter" => (recv_str, "__iter__".into()),
         "into_iter" => (recv_str, "__iter__".into()),
@@ -1165,8 +1509,8 @@ fn py_std_method(receiver: &Expr, method: &str) -> (String, String) {
         "to_lowercase" => (recv_str, "lower".into()),
         "to_uppercase" => (recv_str, "upper".into()),
         "abs" => (format!("abs({})", recv_str), "".into()),
-        "ceil" => (format!("-int(-{} // 1)" , recv_str), "".into()),
-        "floor" => (format!("int({} // 1)" , recv_str), "".into()),
+        "ceil" => (format!("-int(-{} // 1)", recv_str), "".into()),
+        "floor" => (format!("int({} // 1)", recv_str), "".into()),
         "round" => (format!("round({})", recv_str), "".into()),
         "min" => (format!("min({})", recv_str), "".into()),
         "max" => (format!("max({})", recv_str), "".into()),
@@ -1280,7 +1624,11 @@ fn py_format_macro(args: &MacroArgs) -> String {
     } else {
         // 引号冲突回避：f-string 体内含同款引号时换用另一种（3.12 前不允许嵌套）
         let quote = if f_body.contains(template_quote) {
-            if template_quote == '"' { '\'' } else { '"' }
+            if template_quote == '"' {
+                '\''
+            } else {
+                '"'
+            }
         } else {
             template_quote
         };
@@ -1293,7 +1641,11 @@ fn py_vec_macro(args: &MacroArgs) -> String {
     // token 形状：单个 Bracket delimited（剥皮）或扁平 token 列表（直接收编）
     let toks: Vec<TokenTree> = if args.tokens.len() == 1 {
         match &args.tokens[0] {
-            TokenTree::Delimited { delim: Delimiter::Bracket, tokens, .. } => tokens.clone(),
+            TokenTree::Delimited {
+                delim: Delimiter::Bracket,
+                tokens,
+                ..
+            } => tokens.clone(),
             _ => args.tokens.clone(),
         }
     } else {
@@ -1350,7 +1702,11 @@ fn py_token_expr(tokens: &[TokenTree]) -> String {
             TokenTree::Token(Token::Ident(recv), _),
             TokenTree::Token(Token::Punct(p), _),
             TokenTree::Token(Token::Ident(m), _),
-            TokenTree::Delimited { delim: Delimiter::Paren, tokens: inner, .. },
+            TokenTree::Delimited {
+                delim: Delimiter::Paren,
+                tokens: inner,
+                ..
+            },
         ) = (&tokens[0], &tokens[1], &tokens[2], &tokens[3])
         {
             if inner.is_empty() && (p == "." || p == "::") {
@@ -1368,7 +1724,11 @@ fn py_token_expr(tokens: &[TokenTree]) -> String {
             TokenTree::Token(Token::Ident(h), _),
             TokenTree::Token(Token::Punct(p), _),
             TokenTree::Token(Token::Ident(m), _),
-            TokenTree::Delimited { delim: Delimiter::Paren, tokens: inner, .. },
+            TokenTree::Delimited {
+                delim: Delimiter::Paren,
+                tokens: inner,
+                ..
+            },
         ) = (&tokens[0], &tokens[1], &tokens[2], &tokens[3])
         {
             if p == "::" && h == "String" && m == "from" {
@@ -1393,7 +1753,11 @@ fn py_token_expr(tokens: &[TokenTree]) -> String {
                 Token::Label(s) => out.push_str(s),
                 Token::Punct(s) => out.push_str(if s == "::" { "." } else { s }),
             },
-            TokenTree::Delimited { delim, tokens: inner, .. } => {
+            TokenTree::Delimited {
+                delim,
+                tokens: inner,
+                ..
+            } => {
                 let (open, close) = match delim {
                     Delimiter::Paren => ("(", ")"),
                     Delimiter::Bracket => ("[", "]"),
@@ -1416,7 +1780,11 @@ fn py_literal(lit: &Literal) -> String {
     match &lit.kind {
         LiteralKind::Str { value, .. } => format!("{value:?}"),
         LiteralKind::Bool(b) => {
-            if *b { "True".into() } else { "False".into() }
+            if *b {
+                "True".into()
+            } else {
+                "False".into()
+            }
         }
         LiteralKind::Int { value, .. } => value.to_string(),
         LiteralKind::Float { value, .. } => value.to_string(),
@@ -1475,7 +1843,10 @@ fn py_strip_outer(s: &str) -> String {
 fn py_is_simple_name(s: &str) -> bool {
     let t = s.trim();
     !t.is_empty()
-        && t.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false)
+        && t.chars()
+            .next()
+            .map(|c| c.is_alphabetic() || c == '_')
+            .unwrap_or(false)
         && t.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
@@ -1500,13 +1871,15 @@ fn py_negate(cond: &str) -> String {
 /// 路径是否为 Option::Some 构造形态（[Some] / [Option, Some]）
 fn py_is_some_path(path: &crate::ast::Path) -> bool {
     let segs: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
-    (segs.len() == 1 && segs[0] == "Some") || (segs.len() == 2 && segs[0] == "Option" && segs[1] == "Some")
+    (segs.len() == 1 && segs[0] == "Some")
+        || (segs.len() == 2 && segs[0] == "Option" && segs[1] == "Some")
 }
 
 /// 路径是否为 Option::None 形态（[None] / [Option, None]）
 fn py_is_none_path(path: &crate::ast::Path) -> bool {
     let segs: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
-    (segs.len() == 1 && segs[0] == "None") || (segs.len() == 2 && segs[0] == "Option" && segs[1] == "None")
+    (segs.len() == 1 && segs[0] == "None")
+        || (segs.len() == 2 && segs[0] == "Option" && segs[1] == "None")
 }
 
 /// let 语句的 Some(x) 模式 → 绑定名（python 的 Option = 裸值/None，直接绑定）
@@ -1564,7 +1937,10 @@ pub fn finalize_crossrefs(files: &mut [crate::codegen::GeneratedFile]) {
                 continue;
             }
             if py_word_used(&code, name) {
-                needed.entry(module.clone()).or_default().insert(name.clone());
+                needed
+                    .entry(module.clone())
+                    .or_default()
+                    .insert(name.clone());
             }
         }
         // Result 变体桩（Ok/Err 被引用且未在本文件定义）
@@ -1583,7 +1959,8 @@ pub fn finalize_crossrefs(files: &mut [crate::codegen::GeneratedFile]) {
 
 /// 投射路径 → 模块 stem（flat import 语义：同目录互引，与 dhv-ts 约定一致）
 fn py_module_stem(path: &str) -> String {
-    path.rsplit(['/']).next()
+    path.rsplit(['/'])
+        .next()
         .map(|s| s.strip_suffix(".py").unwrap_or(s).to_string())
         .unwrap_or_default()
 }
@@ -1599,7 +1976,10 @@ fn py_top_level_defs(content: &str) -> Vec<String> {
                     out.push(name.to_string());
                 }
             }
-        } else if let Some(rest) = t.strip_prefix("async def ").or_else(|| t.strip_prefix("def ")) {
+        } else if let Some(rest) = t
+            .strip_prefix("async def ")
+            .or_else(|| t.strip_prefix("def "))
+        {
             if let Some(name) = rest.split(['(', ':', ' ']).next() {
                 if !name.is_empty() {
                     out.push(name.to_string());
@@ -1752,9 +2132,12 @@ fn py_word_used(code: &str, word: &str) -> bool {
         if &bytes[i..i + w.len()] == w {
             // `.` 前缀 = 属性访问位（宿主对象已解析，裸名导入反而未用）
             let before_ok = i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.');
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'
+                    || bytes[i - 1] == b'.');
             let after = i + w.len();
-            let after_ok = after >= bytes.len() || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+            let after_ok = after >= bytes.len()
+                || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
             if before_ok && after_ok {
                 return true;
             }
@@ -1796,7 +2179,15 @@ fn py_rebuild_head(
     let mut injected: Vec<String> = Vec::new();
     for (module, names) in needed {
         let names_sorted: Vec<&String> = names.iter().collect();
-        injected.push(format!("from {} import {}", module, names_sorted.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        injected.push(format!(
+            "from {} import {}",
+            module,
+            names_sorted
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     // 4. 合并 + isort 排序（按模块名）
     let mut all_imports: Vec<String> = existing_imports;
@@ -1805,9 +2196,8 @@ fn py_rebuild_head(
 
     // 5. 分区（isort 语义：stdlib 在前、本地/三方在后，区间一空行 ——
     //    provider.py 实测：typing + prompt 混排单区被 I001 拒）
-    let (stdlib, local): (Vec<&String>, Vec<&String>) = all_imports
-        .iter()
-        .partition(|l| py_is_stdlib_import(l));
+    let (stdlib, local): (Vec<&String>, Vec<&String>) =
+        all_imports.iter().partition(|l| py_is_stdlib_import(l));
     // 6. 重组
     let mut out = String::new();
     for l in &lines[..head_end] {
@@ -1842,7 +2232,11 @@ fn py_rebuild_head(
 /// isort 排序键：模块名（`from X import …` 取 X；`import X` 取 X）
 fn py_import_key(line: &str) -> String {
     if let Some(rest) = line.strip_prefix("from ") {
-        rest.split(" import").next().unwrap_or(rest).trim().to_lowercase()
+        rest.split(" import")
+            .next()
+            .unwrap_or(rest)
+            .trim()
+            .to_lowercase()
     } else if let Some(rest) = line.strip_prefix("import ") {
         rest.trim().to_lowercase()
     } else {
@@ -1853,13 +2247,35 @@ fn py_import_key(line: &str) -> String {
 /// isort 分区判定：本后端自产导入（dataclasses/typing/enum）与常见 stdlib
 fn py_is_stdlib_import(line: &str) -> bool {
     const STDLIB: &[&str] = &[
-        "dataclasses", "typing", "enum", "math", "json", "collections", "itertools",
-        "functools", "re", "os", "sys", "time", "random", "pathlib", "__future__",
+        "dataclasses",
+        "typing",
+        "enum",
+        "math",
+        "json",
+        "collections",
+        "itertools",
+        "functools",
+        "re",
+        "os",
+        "sys",
+        "time",
+        "random",
+        "pathlib",
+        "__future__",
     ];
     let module = if let Some(rest) = line.strip_prefix("from ") {
-        rest.split(" import").next().unwrap_or(rest).trim().to_string()
+        rest.split(" import")
+            .next()
+            .unwrap_or(rest)
+            .trim()
+            .to_string()
     } else if let Some(rest) = line.strip_prefix("import ") {
-        rest.trim().split(['.', ' ']).next().unwrap_or(rest).trim().to_string()
+        rest.trim()
+            .split(['.', ' '])
+            .next()
+            .unwrap_or(rest)
+            .trim()
+            .to_string()
     } else {
         return false;
     };

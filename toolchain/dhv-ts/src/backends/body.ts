@@ -10,9 +10,8 @@
 import * as A from '../ast';
 import { LangSpec } from './registry';
 import { Lexer } from '../lexer';
-import { parseExprsFromTokens, treeText } from '../parser';
+import { parseExprsFromTokens } from '../parser';
 import { camel } from './decls';
-import type { Token } from '../lexer';
 
 export class TranspileError extends Error {}
 
@@ -119,8 +118,9 @@ type MethodEntry = Partial<Record<string, Renderer>>;
 const METHOD_TABLE: Record<string, MethodEntry> = {
   len: {
     python: (c) => `len(${c.recv})`,
-    typescript: (c) => `${c.recv}.length`,
-    javascript: (c) => `${c.recv}.length`,
+    // Map/Set 没有 length（tsc 实测 TS2339）：统一走运行期助手按容器种类取长度
+    typescript: (c) => `_dhvLen(${c.recv})`,
+    javascript: (c) => `_dhvLen(${c.recv})`,
     rust: (c) => `${c.recv}.len()`,
     // v1.4.10（真机 go build 实测）：go len() 返回 int，与 HSL i64 映射（int64）
     // 混算报 mismatched types —— 统一包 int64() 归一到 HSL 语义类型
@@ -129,8 +129,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
   },
   is_empty: {
     python: (c) => `(len(${c.recv}) == 0)`,
-    typescript: (c) => `(${c.recv}.length === 0)`,
-    javascript: (c) => `(${c.recv}.length === 0)`,
+    typescript: (c) => `(_dhvLen(${c.recv}) === 0)`,
+    javascript: (c) => `(_dhvLen(${c.recv}) === 0)`,
     rust: (c) => `${c.recv}.is_empty()`,
     go: (c) => `(len(${c.recv}) == 0)`,
     cpp: (c) => `${c.recv}.empty()`,
@@ -829,8 +829,6 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
 // 翻译器
 // ---------------------------------------------------------------------------
 
-interface MatchArmOut { pattern: A.Pattern; guard?: A.Expr; body: string[] }
-
 export class Body {
   private env = new Map<string, TyKind>();
   private parentEnv?: Map<string, TyKind>;
@@ -953,7 +951,9 @@ export class Body {
           }
           return String(e.lit.v);
         }
-        return String(e.lit.v);
+        // 非整型字面量（float/str/char/bool）已在上方各分支返回；此行为显式兜底
+        // （TS 在穷尽窄化后视 e.lit 为 never，故先取回字面量值再转字符串）。
+        return String((e.lit as { v: unknown }).v);
       }
       case 'path': {
         if (e.segs.length === 1) {
@@ -1016,7 +1016,13 @@ export class Body {
       }
       case 'unary': {
         const v = this.expr(e.operand);
-        if (e.op === '!') return L === 'python' ? `(not ${v})` : `(!${v})`;
+        if (e.op === '!') {
+          if (L !== 'python') return `(!${v})`;
+          // `not (a < b)` 里那对括号是多余的（pylint C0325）；Python 的 not 优先级低于
+          // 比较运算，`not a < b` 与 `not (a < b)` 同义 —— 内层已带括号时剥掉一层。
+          const inner = v.startsWith('(') && v.endsWith(')') ? v.slice(1, -1) : v;
+          return `(not ${inner})`;
+        }
         return `(${e.op}${v})`;
       }
       case 'assign': {
@@ -1732,11 +1738,6 @@ export class Body {
     return this.expr(exprs[0]!);
   }
 
-  /** 宏实参重建源码（保留定界符）：优先用 parser.treeText 原文 */
-  private macroArgSrc(toks: FlatTok[]): string {
-    return toks.map((t) => t.text).join(' ');
-  }
-
   private formatString(fmt: string, args: string[]): string {
     const L = this.lang.id;
     const parts: { lit?: string; arg?: string; prec?: number }[] = [];
@@ -1982,7 +1983,12 @@ export class Body {
           if (info.variant) cond = `isinstance(${scrut}, ${info.variant})`;
           else if (info.cond === null) cond = 'True';
           else cond = info.cond;
-          out.push(`${indent}    if not (${cond}):`);
+          // 取反按结构改写，避免 `not (x is not None)`（pylint C0325）与 `not x is None`（flake8
+          // E714）两种告警：`is not None` → `is None`；其余（isinstance(...)）直接前置 not。
+          const plain = cond.startsWith('(') && cond.endsWith(')') ? cond.slice(1, -1) : cond;
+          const noneTest = /^(.+) is not None$/.exec(plain);
+          if (noneTest) out.push(`${indent}    if ${noneTest[1]!} is None:`);
+          else out.push(`${indent}    if not ${plain}:`);
           out.push(`${indent}        break`);
           this.emitBinds(info.binds, indent + '    ', out, '');
           this.blockInto(e.body, indent + '    ', out);
@@ -2388,11 +2394,10 @@ export class Body {
     const infos = arms.map((arm) => ({ arm, info: this.armInfo(normalizePattern(arm.pattern), scrut) }));
     if (infos.some((x) => !x.info)) throw new TranspileError('match 模式不在子集');
     const isEnum = infos.some((x) => x.info!.variant !== undefined);
-    const isOpt = !isEnum && infos.some((x) => x.info!.cond?.includes('null') || x.info!.cond?.includes('None'));
 
     if (L === 'rust') {
       out.push(`${indent}match ${scrut} {`);
-      for (const { arm, info } of infos) {
+      for (const { arm } of infos) {
         const patText = this.rustPattern(normalizePattern(arm.pattern));
         const guard = arm.guard ? ` if ${this.expr(arm.guard)}` : '';
         if (asValue !== false && arm.body.kind !== 'block') {
@@ -2508,7 +2513,7 @@ export class Body {
       else out.push(`${indent}${kw} (${cond}${guard}) {`);
       const bindIndent = indent + '    ';
       if (L === 'cpp' && info!.variant) {
-        out.push(`${bindIndent}auto& _v = std::get<${info!.variant}>(${scrut});`);
+        out.push(`${bindIndent}[[maybe_unused]] auto& _v = std::get<${info!.variant}>(${scrut});`);
         for (const bd of info!.binds) out.push(`${bindIndent}auto ${bd.replace('=', ' = ').replace(`${scrut}.`, '_v.')};`);
       } else {
         this.emitBinds(info!.binds, bindIndent, out, L === 'python' ? '' : 'const');
@@ -2632,7 +2637,11 @@ export class Body {
   private ifLine(i: string, c: string): string {
     const L = this.lang.id;
     if (L === 'python') return `${i}if ${c}:`;
-    if (L === 'rust' || L === 'go') return `${i}if ${c} {`;
+    if (L === 'rust' || L === 'go') {
+      // Rust 的 if 条件不需要括号（clippy unused_parens 实测）；表达式打印器习惯性包了一层
+      const cc = L === 'rust' && c.startsWith('(') && c.endsWith(')') ? c.slice(1, -1) : c;
+      return `${i}if ${cc} {`;
+    }
     return `${i}if (${c}) {`;
   }
   private elseLine(i: string): string {
@@ -2685,7 +2694,7 @@ export class Body {
     // 的副作用 —— `return (a * b)` 触发 ruff UP034「多余括号」；语句位
     // 剥一层不改变优先级语义，元组字面量由 pyStripOuter 保护）。
     if (L === 'python') {
-      const bare = pyStripOuter(v);
+      const bare = v ? pyStripOuter(v) : '';
       return bare ? `${i}return ${bare}` : `${i}return`;
     }
     if (L === 'python' || L === 'go') return v ? `${i}return ${v}` : `${i}return`;
@@ -2810,54 +2819,60 @@ function macroFmtString(groups: FlatTok[][]): string {
 export function languagePrelude(langId: string, goSkipHelpers = false): string[] {
   switch (langId) {
     case 'python':
+      // v0.2.73：全部助手带类型注解 + 顶层 import（D100/D103/ANN/C0415 实测清零）。
+      // Any / Callable 由 finalizePython 的用量扫描自动并入 `from typing import …`。
       return [
         '# @dhv:generated — 运行期助手（不可手改，下次编译覆盖）',
-        'def _dhv_unwrap(x):',
+        'import json',
+        'import math',
+        'import re',
+        '',
+        '',
+        'def _dhv_unwrap(x: Any) -> Any:',
         '    if x is None:',
         "        raise RuntimeError('dhv: unwrap on None')",
         '    return x',
-        'def _dhv_expect(x, msg):',
+        'def _dhv_expect(x: Any, msg: str) -> Any:',
         '    if x is None:',
         '        raise RuntimeError(f"dhv: {msg}")',
         '    return x',
-        'def _dhv_get(c, k):',
+        'def _dhv_get(c: Any, k: Any) -> Any:',
         '    try:',
         '        return c[k]',
         '    except (IndexError, KeyError):',
         '        return None',
-        'def _dhv_unwrap_or(x, d):',
+        'def _dhv_unwrap_or(x: Any, d: Any) -> Any:',
         '    return x if x is not None else d',
-        'def _dhv_unwrap_or_else(x, f):',
+        'def _dhv_unwrap_or_else(x: Any, f: Callable[[], Any]) -> Any:',
         '    return x if x is not None else f()',
-        'def _dhv_and_then(x, f):',
+        'def _dhv_and_then(x: Any, f: Callable[[Any], Any]) -> Any:',
         '    return f(x) if x is not None else None',
-        'def _dhv_or(x, alt):',
+        'def _dhv_or(x: Any, alt: Any) -> Any:',
         '    return x if x is not None else alt',
-        'def _dhv_pop(v):',
+        'def _dhv_pop(v: Any) -> Any:',
         '    return v.pop() if v else None',
-        'def _dhv_clone(x):',
+        'def _dhv_clone(x: Any) -> Any:',
         '    if isinstance(x, list):',
         '        return list(x)',
         '    if isinstance(x, dict):',
         '        return dict(x)',
         '    return x',
-        'def _dhv_is_sorted(v):',
+        'def _dhv_is_sorted(v: Any) -> bool:',
         '    return all(v[i] <= v[i + 1] for i in range(len(v) - 1))',
-        'def _dhv_strip_prefix(s, p):',
+        'def _dhv_strip_prefix(s: Any, p: Any) -> Any:',
         '    return s[len(p):] if s.startswith(p) else None',
-        'def _dhv_strip_suffix(s, p):',
+        'def _dhv_strip_suffix(s: Any, p: Any) -> Any:',
         '    return s[:len(s) - len(p)] if s.endswith(p) else None',
-        'def _dhv_find(s, sub):',
+        'def _dhv_find(s: Any, sub: Any) -> Any:',
         '    i = s.find(sub)',
         '    return i if i >= 0 else None',
         // v1.4.9：Option::filter（单次求值，副作用接收者安全）
-        'def _dhv_filter(x, f):',
+        'def _dhv_filter(x: Any, f: Callable[[Any], bool]) -> Any:',
         '    return x if x is not None and f(x) else None',
         // v1.4.9：String::parse::<T>()（interp 语义：trim 后严格 [+-]?\d+；u 型拒负）
-        'def _dhv_parse_int(s, ty):',
-        '    import re as _dhv_re',
+        'def _dhv_parse_int(s: Any, ty: Any) -> Any:',
         "    t = str(s).strip()",
-        "    if _dhv_re.fullmatch(r'[+-]?\\d+', t) is None:",
+        "    if re.fullmatch(r'[+-]?\\d+', t) is None:",
         '        return None',
         '    v = int(t)',
         "    if ty[:1] == 'u' and v < 0:",
@@ -2865,22 +2880,21 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '    return v',
         // v0.2.55 L-17：HSL/Rust 截断除法/取模（Python // 与 % 为 floor 语义 ——
         // -7//2=-4、-7%2=1，而 interp 为 -3/-1；行为级对拍实录）
-        'def _dhv_idiv(a, b):',
+        'def _dhv_idiv(a: Any, b: Any) -> Any:',
         '    q = a // b',
         '    if q < 0 and q * b != a:',
         '        q += 1',
         '    return q',
-        'def _dhv_imod(a, b):',
+        'def _dhv_imod(a: Any, b: Any) -> Any:',
         '    return a - _dhv_idiv(a, b) * b',
-        'def _dhv_div(a, b):',
+        'def _dhv_div(a: Any, b: Any) -> Any:',
         '    # 类型未知时运行期分流：双整型（bool 不算）→ 截断整除；否则真除',
         '    if isinstance(a, int) and isinstance(b, int) and not isinstance(a, bool) and not isinstance(b, bool):',
         '        return _dhv_idiv(a, b)',
         '    return a / b',
         // v0.2.55 L-19：interp display 规范的 python 实现（JS Number::toString 风格）
-        'def _dhv_float_str(x):',
-        "    import math as _dhv_m",
-        "    if _dhv_m.isnan(x):",
+        'def _dhv_float_str(x: float) -> str:',
+        "    if math.isnan(x):",
         "        return 'NaN'",
         "    if x == float('inf'):",
         "        return 'Infinity'",
@@ -2900,7 +2914,7 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         "    if 'e' in r:",
         "        r = r.replace('e-0', 'e-').replace('e+0', 'e+')",
         '    return r',
-        'def _dhv_str(x):',
+        'def _dhv_str(x: Any) -> str:',
         '    # interp display 规范：bool 小写；整值浮点 JS 风格（3.0 → \'3\'）；',
         '    # Vec 逗号连接无括号；None → Option::None 显示；dict → HashMap { k: v }',
         '    if x is True:',
@@ -2916,10 +2930,9 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '    if isinstance(x, dict):',
         "        return 'HashMap { ' + ', '.join((_dhv_debug(k) + ': ' + _dhv_debug(v)) for k, v in x.items()) + ' }'",
         '    return str(x)',
-        'def _dhv_debug(x):',
-        '    import json as _dhv_json',
+        'def _dhv_debug(x: Any) -> str:',
         '    if isinstance(x, str):',
-        '        return _dhv_json.dumps(x)',
+        '        return json.dumps(x)',
         '    return _dhv_str(x)',
         '',
       ];
@@ -2947,6 +2960,10 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '}',
         'export function _dhvPop<T>(v: T[]): T | null {',
         '  return v.length > 0 ? (v.pop() as T) : null;',
+        '}',
+        'export function _dhvLen(x: unknown): number {',
+        '  if (x instanceof Map || x instanceof Set) return x.size;',
+        '  return (x as { length: number }).length;',
         '}',
         'export function _dhvClone<T>(x: T): T {',
         '  return Array.isArray(x) ? ([...x] as T) : (x instanceof Map ? (new Map(x) as T) : x);',
@@ -3025,6 +3042,10 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '}',
         'function _dhvPop(v) {',
         '  return v.length > 0 ? v.pop() : null;',
+        '}',
+        'function _dhvLen(x) {',
+        '  if (x instanceof Map || x instanceof Set) return x.size;',
+        '  return x.length;',
         '}',
         'function _dhvClone(x) {',
         '  return Array.isArray(x) ? [...x] : x;',

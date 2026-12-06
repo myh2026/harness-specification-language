@@ -13,11 +13,16 @@ use crate::codegen::{CodegenBackend, CodegenContext};
 pub struct CppBackend;
 
 impl CodegenBackend for CppBackend {
-    fn lang(&self) -> &'static str { "cpp" }
+    fn lang(&self) -> &'static str {
+        "cpp"
+    }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
-        out.push_str(&format!("// {}\n", crate::sourcemap::generated_header("cpp")));
+        out.push_str(&format!(
+            "// {}\n",
+            crate::sourcemap::generated_header("cpp")
+        ));
         out.push_str("#include <string>\n");
         out.push_str("#include <vector>\n");
         out.push_str("#include <unordered_map>\n");
@@ -38,7 +43,12 @@ impl CodegenBackend for CppBackend {
             Item::Impl(imp) => out.push_str(&cpp_impl(imp)),
             Item::Const(c) => out.push_str(&cpp_const(c)),
             Item::TypeAlias(a) => out.push_str(&cpp_typealias(a)),
-            _ => return Err(format!("cpp 后端暂不支持 {}", crate::ast::item_kind_name(item))),
+            _ => {
+                return Err(format!(
+                    "cpp 后端暂不支持 {}",
+                    crate::ast::item_kind_name(item)
+                ))
+            }
         }
         Ok(out)
     }
@@ -56,13 +66,20 @@ fn cpp_struct(s: &StructDef) -> String {
     match &s.kind {
         StructKind::Named(fields) => {
             for f in fields {
-                let name = f.name.as_ref().map(|n| cpp_ident(&n.name)).unwrap_or_else(|| "_".into());
+                let name = f
+                    .name
+                    .as_ref()
+                    .map(|n| cpp_ident(&n.name))
+                    .unwrap_or_else(|| "_".into());
                 out.push_str(&format!("    {} {};\n", cpp_type(&f.ty), name));
             }
         }
         StructKind::Tuple(fields) => {
             for (i, _f) in fields.iter().enumerate() {
-                out.push_str(&format!("    std::tuple_element_t<{}, decltype(_tuple_)> _{};\n", i, i));
+                out.push_str(&format!(
+                    "    std::tuple_element_t<{}, decltype(_tuple_)> _{};\n",
+                    i, i
+                ));
             }
         }
         StructKind::Unit => {}
@@ -74,7 +91,10 @@ fn cpp_struct(s: &StructDef) -> String {
 /// enum → unit: enum class X : int; data: struct variants + std::variant
 fn cpp_enum(e: &EnumDef) -> String {
     let mut out = String::new();
-    let has_data = e.variants.iter().any(|v| !matches!(&v.fields, StructKind::Unit));
+    let has_data = e
+        .variants
+        .iter()
+        .any(|v| !matches!(&v.fields, StructKind::Unit));
     let name = cpp_ident(&e.name.name);
     if !has_data {
         out.push_str(&format!("enum class {} : int {{\n", name));
@@ -94,7 +114,11 @@ fn cpp_enum(e: &EnumDef) -> String {
                 StructKind::Named(fields) => {
                     out.push_str(&format!("struct {} {{\n", vname));
                     for f in fields {
-                        let fname = f.name.as_ref().map(|n| cpp_ident(&n.name)).unwrap_or_else(|| "_".into());
+                        let fname = f
+                            .name
+                            .as_ref()
+                            .map(|n| cpp_ident(&n.name))
+                            .unwrap_or_else(|| "_".into());
                         out.push_str(&format!("    {} {};\n", cpp_type(&f.ty), fname));
                     }
                     out.push_str("};\n");
@@ -108,8 +132,16 @@ fn cpp_enum(e: &EnumDef) -> String {
                 }
             }
         }
-        let variant_types = e.variants.iter().map(|v| cpp_ident(&v.name.name)).collect::<Vec<_>>();
-        out.push_str(&format!("using {} = std::variant<{}>;\n\n", name, variant_types.join(", ")));
+        let variant_types = e
+            .variants
+            .iter()
+            .map(|v| cpp_ident(&v.name.name))
+            .collect::<Vec<_>>();
+        out.push_str(&format!(
+            "using {} = std::variant<{}>;\n\n",
+            name,
+            variant_types.join(", ")
+        ));
     }
     out
 }
@@ -121,8 +153,17 @@ fn cpp_trait(t: &TraitDef) -> String {
     out.push_str("public:\n");
     for ti in &t.items {
         if let TraitItem::FnSig(sig) = ti {
-            let params = sig.params.iter().filter_map(cpp_param).collect::<Vec<_>>().join(", ");
-            let ret = sig.ret.as_ref().map(|t| cpp_type(t)).unwrap_or_else(|| "void".into());
+            let params = sig
+                .params
+                .iter()
+                .filter_map(cpp_param)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let ret = sig
+                .ret
+                .as_ref()
+                .map(|t| cpp_type(t))
+                .unwrap_or_else(|| "void".into());
             out.push_str(&format!(
                 "    virtual {} {}({}) = 0;\n",
                 ret,
@@ -131,7 +172,10 @@ fn cpp_trait(t: &TraitDef) -> String {
             ));
         }
     }
-    out.push_str(&format!("    virtual ~{}() = default;\n", cpp_ident(&t.name.name)));
+    out.push_str(&format!(
+        "    virtual ~{}() = default;\n",
+        cpp_ident(&t.name.name)
+    ));
     out.push_str("};\n\n");
     out
 }
@@ -139,9 +183,23 @@ fn cpp_trait(t: &TraitDef) -> String {
 /// fn → free function
 fn cpp_fn(f: &FnDef) -> String {
     let mut out = String::new();
-    let params = f.params.iter().filter_map(cpp_param).collect::<Vec<_>>().join(", ");
-    let ret = f.ret.as_ref().map(|t| cpp_type(t)).unwrap_or_else(|| "void".into());
-    out.push_str(&format!("{} {}({}) {{\n", ret, cpp_ident(&f.name.name), params));
+    let params = f
+        .params
+        .iter()
+        .filter_map(cpp_param)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ret = f
+        .ret
+        .as_ref()
+        .map(|t| cpp_type(t))
+        .unwrap_or_else(|| "void".into());
+    out.push_str(&format!(
+        "{} {}({}) {{\n",
+        ret,
+        cpp_ident(&f.name.name),
+        params
+    ));
     if let Some(body) = &f.body {
         out.push_str(&emit_block_cpp(body, 1));
     } else {
@@ -154,7 +212,10 @@ fn cpp_fn(f: &FnDef) -> String {
 /// graph → int main() entry
 fn cpp_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
     let mut out = String::new();
-    out.push_str(&format!("// graph {} — scale: {:?}\n", g.name.name, ctx.scale));
+    out.push_str(&format!(
+        "// graph {} — scale: {:?}\n",
+        g.name.name, ctx.scale
+    ));
     out.push_str("int main() {\n");
     if !g.body.is_empty() {
         out.push_str("    // TODO: graph body GraphStmt translation\n");
@@ -171,15 +232,28 @@ fn cpp_impl(imp: &ImplDef) -> String {
     let mut out = String::new();
     let self_type = cpp_type(&imp.self_ty);
     if let Some(trait_ty) = &imp.trait_ty {
-        out.push_str(&format!("// impl {} for {}\n", cpp_type(trait_ty), self_type));
+        out.push_str(&format!(
+            "// impl {} for {}\n",
+            cpp_type(trait_ty),
+            self_type
+        ));
     } else {
         out.push_str(&format!("// impl for {}\n", self_type));
     }
     for ii in &imp.items {
         if let ImplItem::Fn(f) = ii {
             let is_override = imp.trait_ty.is_some();
-            let params = f.params.iter().filter_map(cpp_param).collect::<Vec<_>>().join(", ");
-            let ret = f.ret.as_ref().map(|t| cpp_type(t)).unwrap_or_else(|| "void".into());
+            let params = f
+                .params
+                .iter()
+                .filter_map(cpp_param)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let ret = f
+                .ret
+                .as_ref()
+                .map(|t| cpp_type(t))
+                .unwrap_or_else(|| "void".into());
             out.push_str(&format!(
                 "{} {} {}::{}({}) {{\n",
                 if is_override { "" } else { "" }, // virtual handled by trait
@@ -201,12 +275,21 @@ fn cpp_impl(imp: &ImplDef) -> String {
 
 /// const → constexpr
 fn cpp_const(c: &ConstDef) -> String {
-    format!("constexpr {} {} = {};\n\n", cpp_type(&c.ty), cpp_ident(&c.name.name), emit_expr_cpp(&c.value))
+    format!(
+        "constexpr {} {} = {};\n\n",
+        cpp_type(&c.ty),
+        cpp_ident(&c.name.name),
+        emit_expr_cpp(&c.value)
+    )
 }
 
 /// typealias → using alias
 fn cpp_typealias(a: &TypeAliasDef) -> String {
-    format!("using {} = {};\n\n", cpp_ident(&a.name.name), cpp_type(&a.ty))
+    format!(
+        "using {} = {};\n\n",
+        cpp_ident(&a.name.name),
+        cpp_type(&a.ty)
+    )
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -217,7 +300,12 @@ fn cpp_typealias(a: &TypeAliasDef) -> String {
 fn cpp_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Path(p) => {
-            let name = p.path.segments.last().map(|s| s.name.clone()).unwrap_or_default();
+            let name = p
+                .path
+                .segments
+                .last()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             match name.as_str() {
                 "bool" => "bool".into(),
                 "String" | "str" => "std::string".into(),
@@ -235,7 +323,12 @@ fn cpp_type(ty: &Type) -> String {
                 "f32" => "float".into(),
                 "f64" => "double".into(),
                 "Vec" => {
-                    let elem = p.generic_args.iter().next().map(cpp_generic).unwrap_or_else(|| "int".into());
+                    let elem = p
+                        .generic_args
+                        .iter()
+                        .next()
+                        .map(cpp_generic)
+                        .unwrap_or_else(|| "int".into());
                     format!("std::vector<{}>", elem)
                 }
                 "HashMap" => {
@@ -243,11 +336,21 @@ fn cpp_type(ty: &Type) -> String {
                     format!("std::unordered_map<{}, {}>", k, v)
                 }
                 "HashSet" => {
-                    let elem = p.generic_args.iter().next().map(cpp_generic).unwrap_or_else(|| "int".into());
+                    let elem = p
+                        .generic_args
+                        .iter()
+                        .next()
+                        .map(cpp_generic)
+                        .unwrap_or_else(|| "int".into());
                     format!("std::unordered_set<{}>", elem)
                 }
                 "Option" => {
-                    let elem = p.generic_args.iter().next().map(cpp_generic).unwrap_or_else(|| "int".into());
+                    let elem = p
+                        .generic_args
+                        .iter()
+                        .next()
+                        .map(cpp_generic)
+                        .unwrap_or_else(|| "int".into());
                     format!("std::optional<{}>", elem)
                 }
                 "Result" => {
@@ -255,15 +358,25 @@ fn cpp_type(ty: &Type) -> String {
                     ok // C++ doesn't have Result; emit Ok type
                 }
                 "Box" => {
-                    let elem = p.generic_args.iter().next().map(cpp_generic).unwrap_or_else(|| "int".into());
+                    let elem = p
+                        .generic_args
+                        .iter()
+                        .next()
+                        .map(cpp_generic)
+                        .unwrap_or_else(|| "int".into());
                     format!("std::unique_ptr<{}>", elem)
                 }
                 other => cpp_ident(other),
             }
         }
-        TypeKind::Ref { inner, mutable: _, .. } => cpp_type(inner), // C++ uses references implicitly
+        TypeKind::Ref {
+            inner, mutable: _, ..
+        } => cpp_type(inner), // C++ uses references implicitly
         TypeKind::Tuple(elems) => {
-            format!("std::tuple<{}>", elems.iter().map(cpp_type).collect::<Vec<_>>().join(", "))
+            format!(
+                "std::tuple<{}>",
+                elems.iter().map(cpp_type).collect::<Vec<_>>().join(", ")
+            )
         }
         TypeKind::Array { elem, len } => {
             let sz = match &len.kind {
@@ -281,7 +394,10 @@ fn cpp_type(ty: &Type) -> String {
         }
         TypeKind::FnPtr { params, ret } => {
             let ps: Vec<String> = params.iter().map(cpp_type).collect();
-            let r = ret.as_ref().map(|t| cpp_type(t)).unwrap_or_else(|| String::from("void"));
+            let r = ret
+                .as_ref()
+                .map(|t| cpp_type(t))
+                .unwrap_or_else(|| String::from("void"));
             format!("std::function<{}({})>", r, ps.join(", "))
         }
         TypeKind::DynTrait(_) | TypeKind::ImplTrait(_) | TypeKind::Infer => "auto".into(),
@@ -325,21 +441,105 @@ fn cpp_param(p: &Param) -> Option<String> {
 // ────────────────────────────────────────────────────────────────
 
 const CPP_KW: &[&str] = &[
-    "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
-    "bool", "break", "case", "catch", "char", "char8_t", "char16_t", "char32_t",
-    "class", "compl", "concept", "const", "consteval", "constexpr", "constinit",
-    "const_cast", "continue", "co_await", "co_return", "co_yield", "decltype",
-    "default", "delete", "do", "double", "dynamic_cast", "else", "enum",
-    "explicit", "export", "extern", "false", "float", "for", "friend", "goto",
-    "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept",
-    "not", "not_eq", "nullptr", "operator", "or", "or_eq", "private",
-    "protected", "public", "register", "reinterpret_cast", "requires", "return",
-    "short", "signed", "sizeof", "static", "static_assert", "static_cast",
-    "struct", "switch", "template", "this", "thread_local", "throw", "true",
-    "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
-    "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
+    "alignas",
+    "alignof",
+    "and",
+    "and_eq",
+    "asm",
+    "auto",
+    "bitand",
+    "bitor",
+    "bool",
+    "break",
+    "case",
+    "catch",
+    "char",
+    "char8_t",
+    "char16_t",
+    "char32_t",
+    "class",
+    "compl",
+    "concept",
+    "const",
+    "consteval",
+    "constexpr",
+    "constinit",
+    "const_cast",
+    "continue",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "decltype",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "dynamic_cast",
+    "else",
+    "enum",
+    "explicit",
+    "export",
+    "extern",
+    "false",
+    "float",
+    "for",
+    "friend",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "not_eq",
+    "nullptr",
+    "operator",
+    "or",
+    "or_eq",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "static_assert",
+    "static_cast",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "thread_local",
+    "throw",
+    "true",
+    "try",
+    "typedef",
+    "typeid",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "wchar_t",
+    "while",
+    "xor",
+    "xor_eq",
     // C++20 additions
-    "char8_t", "concept", "co_await", "co_return", "co_yield", "requires",
+    "char8_t",
+    "concept",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "requires",
 ];
 
 /// Suffix C++ keywords with underscore to avoid conflicts
@@ -370,14 +570,23 @@ fn emit_block_cpp(block: &BlockExpr, indent: usize) -> String {
 
 fn emit_stmt_cpp(stmt: &Stmt, pad: &str, out: &mut String) {
     match stmt {
-        Stmt::Item(_) | Stmt::Empty(_) => {},
+        Stmt::Item(_) | Stmt::Empty(_) => {}
         Stmt::Let(l) => {
             let mut_kw = if l.mutable { "auto" } else { "const auto" };
             let name = match &l.pattern.kind {
                 PatternKind::Ident { name, .. } => cpp_ident(&name.name),
                 _ => "_v".into(),
             };
-            out.push_str(&format!("{}{} {} = {};\n", pad, mut_kw, name, l.init.as_ref().map(|e| emit_expr_cpp(e)).unwrap_or_else(|| "0".into())));
+            out.push_str(&format!(
+                "{}{} {} = {};\n",
+                pad,
+                mut_kw,
+                name,
+                l.init
+                    .as_ref()
+                    .map(|e| emit_expr_cpp(e))
+                    .unwrap_or_else(|| "0".into())
+            ));
         }
         Stmt::Expr { expr, has_semi: _ } => {
             let e = emit_expr_cpp(expr);
@@ -418,7 +627,12 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             let a: Vec<String> = args.iter().map(emit_expr_cpp).collect();
             format!("{}({})", f, a.join(", "))
         }
-        ExprKind::MethodCall { receiver, method, args, .. } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
             let recv = emit_expr_cpp(receiver);
             let name = &method.name;
             let a: Vec<String> = args.iter().map(emit_expr_cpp).collect();
@@ -438,9 +652,7 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             // C++ slice: just reference the vector (no built-in slicing)
             format!("{}", emit_expr_cpp(base))
         }
-        ExprKind::Range(_re) => {
-            String::from("/* range */")
-        }
+        ExprKind::Range(_re) => String::from("/* range */"),
         ExprKind::Assign { lhs, rhs } => {
             format!("{} = {}", emit_expr_cpp(lhs), emit_expr_cpp(rhs))
         }
@@ -448,10 +660,16 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             let t = emit_expr_cpp(lhs);
             let v = emit_expr_cpp(rhs);
             let op_str = match op {
-                BinaryOp::Add => "+=", BinaryOp::Sub => "-=", BinaryOp::Mul => "*=",
-                BinaryOp::Div => "/=", BinaryOp::Rem => "%=",
-                BinaryOp::BitAnd => "&=", BinaryOp::BitOr => "|=", BinaryOp::BitXor => "^=",
-                BinaryOp::Shl => "<<=", BinaryOp::Shr => ">>=",
+                BinaryOp::Add => "+=",
+                BinaryOp::Sub => "-=",
+                BinaryOp::Mul => "*=",
+                BinaryOp::Div => "/=",
+                BinaryOp::Rem => "%=",
+                BinaryOp::BitAnd => "&=",
+                BinaryOp::BitOr => "|=",
+                BinaryOp::BitXor => "^=",
+                BinaryOp::Shl => "<<=",
+                BinaryOp::Shr => ">>=",
                 _ => "=", // fallback
             };
             format!("{} {} {}", t, op_str, v)
@@ -481,19 +699,37 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             let inner_pad = "    ";
             for (i, arm) in arms.iter().enumerate() {
                 if i == 0 {
-                    out.push_str(&format!("{}if ({}) {{\n", inner_pad, cpp_match_condition(&arm.pattern, "_scrut")));
-                } else if arm.guard.is_some() || !matches!(&arm.pattern.kind, PatternKind::Wildcard { .. }) {
-                    out.push_str(&format!("{}else if ({}) {{\n", inner_pad, cpp_match_condition(&arm.pattern, "_scrut")));
+                    out.push_str(&format!(
+                        "{}if ({}) {{\n",
+                        inner_pad,
+                        cpp_match_condition(&arm.pattern, "_scrut")
+                    ));
+                } else if arm.guard.is_some()
+                    || !matches!(&arm.pattern.kind, PatternKind::Wildcard { .. })
+                {
+                    out.push_str(&format!(
+                        "{}else if ({}) {{\n",
+                        inner_pad,
+                        cpp_match_condition(&arm.pattern, "_scrut")
+                    ));
                 } else {
                     out.push_str(&format!("{}else {{\n", inner_pad));
                 }
                 // Add guard
                 if let Some(guard) = &arm.guard {
                     out.push_str(&format!("{}if ({}) {{\n", inner_pad, emit_expr_cpp(guard)));
-                    out.push_str(&format!("{}    return {};\n", inner_pad, emit_expr_cpp(&arm.body)));
+                    out.push_str(&format!(
+                        "{}    return {};\n",
+                        inner_pad,
+                        emit_expr_cpp(&arm.body)
+                    ));
                     out.push_str(&format!("{}}}\n", inner_pad));
                 } else {
-                    out.push_str(&format!("{}    return {};\n", inner_pad, emit_expr_cpp(&arm.body)));
+                    out.push_str(&format!(
+                        "{}    return {};\n",
+                        inner_pad,
+                        emit_expr_cpp(&arm.body)
+                    ));
                 }
                 out.push_str(&format!("{}}}\n", inner_pad));
             }
@@ -501,11 +737,19 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             out.push_str("}}\n})();");
             out
         }
-        ExprKind::For { pattern, iter, body, .. } => {
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
             // C++ range-for
             let iter_expr = emit_expr_cpp(iter);
             let (pat_decl, pat_name) = cpp_pattern_binding(pattern);
-            let mut out = format!("([&]() {{ for ({} {} : {}) {{\n", pat_decl, pat_name, iter_expr);
+            let mut out = format!(
+                "([&]() {{ for ({} {} : {}) {{\n",
+                pat_decl, pat_name, iter_expr
+            );
             out.push_str(&emit_block_cpp(body, 2));
             out.push_str("}}\n})();");
             out
@@ -517,7 +761,12 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             out.push_str("}}\n})();");
             out
         }
-        ExprKind::WhileLet { pattern, expr: scrut, body, .. } => {
+        ExprKind::WhileLet {
+            pattern,
+            expr: scrut,
+            body,
+            ..
+        } => {
             let scrut_e = emit_expr_cpp(scrut);
             let (cond, binds) = cpp_let_condition(pattern, &scrut_e);
             let mut out = format!("([&]() {{ while({}) {{\n", cond);
@@ -534,7 +783,13 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             out.push_str("}\n})();");
             out
         }
-        ExprKind::IfLet { pattern, expr: scrut, then, else_, .. } => {
+        ExprKind::IfLet {
+            pattern,
+            expr: scrut,
+            then,
+            else_,
+            ..
+        } => {
             let scrut_e = emit_expr_cpp(scrut);
             let (cond, binds) = cpp_let_condition(pattern, &scrut_e);
             let mut out = format!("({} ? ([&]() {{ ", cond);
@@ -553,15 +808,18 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             out
         }
         ExprKind::Closure { params, body, .. } => {
-            let ps: Vec<String> = params.iter().map(|p| {
-                match &p.kind {
+            let ps: Vec<String> = params
+                .iter()
+                .map(|p| match &p.kind {
                     ParamKind::Pattern(pat) => match &pat.kind {
-                        PatternKind::Ident { name, .. } => format!("auto {}", cpp_ident(&name.name)),
+                        PatternKind::Ident { name, .. } => {
+                            format!("auto {}", cpp_ident(&name.name))
+                        }
                         _ => "auto _arg".into(),
                     },
                     ParamKind::Self_(_) => "auto _self".into(),
-                }
-            }).collect();
+                })
+                .collect();
             let body_expr = emit_expr_cpp(&body);
             format!("[&]({}) {{ {} }}", ps.join(", "), body_expr)
         }
@@ -574,7 +832,10 @@ fn emit_expr_cpp(expr: &Expr) -> String {
         }
         ExprKind::Break { label: _, value } => {
             if let Some(v) = value {
-                format!("/* break with value not supported in C++ */ return {}", emit_expr_cpp(v))
+                format!(
+                    "/* break with value not supported in C++ */ return {}",
+                    emit_expr_cpp(v)
+                )
             } else {
                 "break".into()
             }
@@ -586,20 +847,31 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             format!("std::vector{{{}}}", items.join(", "))
         }
         ExprKind::ArrayRepeat { elem, count } => {
-            format!("std::vector({}, {})", emit_expr_cpp(elem), emit_expr_cpp(count))
+            format!(
+                "std::vector({}, {})",
+                emit_expr_cpp(elem),
+                emit_expr_cpp(count)
+            )
         }
         ExprKind::Struct { fields, .. } => {
-            let items: Vec<String> = fields.iter().map(|f| {
-                match &f.name {
+            let items: Vec<String> = fields
+                .iter()
+                .map(|f| match &f.name {
                     FieldIndex::Named(id) => {
-                        let val = f.value.as_ref().map(emit_expr_cpp).unwrap_or_else(|| cpp_ident(&id.name).clone());
+                        let val = f
+                            .value
+                            .as_ref()
+                            .map(emit_expr_cpp)
+                            .unwrap_or_else(|| cpp_ident(&id.name).clone());
                         format!(".{} = {}", cpp_ident(&id.name), val)
                     }
-                    FieldIndex::Index(_, _) => {
-                        f.value.as_ref().map(emit_expr_cpp).unwrap_or_else(|| String::from("0"))
-                    }
-                }
-            }).collect();
+                    FieldIndex::Index(_, _) => f
+                        .value
+                        .as_ref()
+                        .map(emit_expr_cpp)
+                        .unwrap_or_else(|| String::from("0")),
+                })
+                .collect();
             format!("{{{}}}", items.join(", "))
         }
         ExprKind::Tuple(elems) => {
@@ -607,14 +879,26 @@ fn emit_expr_cpp(expr: &Expr) -> String {
             format!("std::make_tuple({})", items.join(", "))
         }
         ExprKind::Block(b) => {
-            format!("([&]() {{ {} return {}; }})()", emit_block_cpp(b, 1),
-                b.tail.as_ref().map(|t| emit_expr_cpp(t)).unwrap_or_else(|| "void".into()))
+            format!(
+                "([&]() {{ {} return {}; }})()",
+                emit_block_cpp(b, 1),
+                b.tail
+                    .as_ref()
+                    .map(|t| emit_expr_cpp(t))
+                    .unwrap_or_else(|| "void".into())
+            )
         }
         ExprKind::AsyncBlock { body, .. } => {
-            format!("/* async block */ ([&]() {{ {} }})()", emit_block_cpp(body, 1))
+            format!(
+                "/* async block */ ([&]() {{ {} }})()",
+                emit_block_cpp(body, 1)
+            )
         }
         ExprKind::Try(inner) => {
-            format!("try {{ {} }} catch (...) {{ throw; }}", emit_expr_cpp(inner))
+            format!(
+                "try {{ {} }} catch (...) {{ throw; }}",
+                emit_expr_cpp(inner)
+            )
         }
         ExprKind::Await(inner) => {
             format!("/* await */ ({})", emit_expr_cpp(inner))
@@ -631,7 +915,7 @@ fn emit_expr_cpp(expr: &Expr) -> String {
                 other => format!("/* macro {} */ {}({})", other, other, a.join(", ")),
             }
         }
-                // Fallback for unhandled expressions
+        // Fallback for unhandled expressions
         _ => format!("/* unhandled expr: {:?} */", expr.kind),
     }
 }
@@ -645,7 +929,13 @@ fn cpp_literal(lit: &Literal) -> String {
         LiteralKind::Str { value, .. } => format!("\"{}\"", value),
         LiteralKind::Int { value, .. } => value.to_string(),
         LiteralKind::Float { value, suffix: _ } => value.to_string(),
-        LiteralKind::Bool(b) => if *b { "true".into() } else { "false".into() },
+        LiteralKind::Bool(b) => {
+            if *b {
+                "true".into()
+            } else {
+                "false".into()
+            }
+        }
         LiteralKind::Char(c) => format!("'{}'", c),
     }
 }
@@ -670,7 +960,7 @@ fn cpp_binop(op: &BinaryOp, l: &str, r: &str) -> String {
         BinaryOp::BitXor => format!("{} ^ {}", l, r),
         BinaryOp::Shl => format!("{} << {}", l, r),
         BinaryOp::Shr => format!("{} >> {}", l, r),
-                    }
+    }
 }
 
 /// C++ std method dispatch (aligns with dhv-ts body.ts cpp branches)
@@ -684,7 +974,13 @@ fn cpp_std_method(recv: &str, name: &str, args: &[String]) -> String {
         "len" | "size" => format!("{}.size()", recv),
         "is_empty" | "empty" => format!("{}.empty()", recv),
         "clear" => format!("{}.clear()", recv),
-        "contains" => format!("(std::find({}.begin(), {}.end(), {}) != {}.end())", recv, recv, a0(), recv),
+        "contains" => format!(
+            "(std::find({}.begin(), {}.end(), {}) != {}.end())",
+            recv,
+            recv,
+            a0(),
+            recv
+        ),
         "sort" => format!("std::sort({}.begin(), {}.end())", recv, recv),
         "reverse" => format!("std::reverse({}.begin(), {}.end())", recv, recv),
         "first" => format!("_dhvFirst({})", recv),
@@ -741,23 +1037,27 @@ fn cpp_match_condition(pat: &Pattern, scrut: &str) -> String {
             String::from("true") // ident pattern always matches
         }
         PatternKind::Path(p) => {
-            let path_name = p.segments.last().map(|s| s.name.clone()).unwrap_or_default();
+            let path_name = p
+                .segments
+                .last()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             format!("{} == {}", scrut, cpp_ident(&path_name))
         }
         PatternKind::TupleStruct { path, .. } => {
-            let vname = path.segments.last().map(|s| cpp_ident(&s.name)).unwrap_or_default();
+            let vname = path
+                .segments
+                .last()
+                .map(|s| cpp_ident(&s.name))
+                .unwrap_or_default();
             format!("std::holds_alternative<{}>({})", vname, scrut)
         }
-        PatternKind::Struct { .. } => {
-            "/* struct pattern */ true".into()
-        }
+        PatternKind::Struct { .. } => "/* struct pattern */ true".into(),
         PatternKind::Tuple { .. } => {
             format!("/* tuple pattern */ true")
         }
         PatternKind::Or(pats) => {
-            let conds: Vec<String> = pats.iter()
-                .map(|p| cpp_match_condition(p, scrut))
-                .collect();
+            let conds: Vec<String> = pats.iter().map(|p| cpp_match_condition(p, scrut)).collect();
             format!("({})", conds.join(" || "))
         }
         PatternKind::Range { .. } | PatternKind::Rest => "/* range/rest pattern */ true".into(),
@@ -770,7 +1070,11 @@ fn cpp_pattern_binding(pat: &Pattern) -> (String, String) {
         PatternKind::Ident { name, .. } => ("const auto&".into(), cpp_ident(&name.name)),
         PatternKind::Wildcard { .. } => ("const auto&".into(), "_".into()),
         PatternKind::TupleStruct { path, .. } => {
-            let vname = path.segments.last().map(|s| cpp_ident(&s.name)).unwrap_or_default();
+            let vname = path
+                .segments
+                .last()
+                .map(|s| cpp_ident(&s.name))
+                .unwrap_or_default();
             (format!("const {}&", vname), "_v".into())
         }
         _ => ("const auto&".into(), "_v".into()),
@@ -787,18 +1091,27 @@ fn cpp_let_condition(pat: &Pattern, scrut: &str) -> (String, Vec<String>) {
         }
         PatternKind::Wildcard { .. } => "true".into(),
         PatternKind::TupleStruct { path, .. } => {
-            let vname = path.segments.last().map(|s| cpp_ident(&s.name)).unwrap_or_default();
+            let vname = path
+                .segments
+                .last()
+                .map(|s| cpp_ident(&s.name))
+                .unwrap_or_default();
             format!("std::holds_alternative<{}>({})", vname, scrut)
         }
         PatternKind::Path(p) => {
-            let path_name = p.segments.last().map(|s| s.name.clone()).unwrap_or_default();
+            let path_name = p
+                .segments
+                .last()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             format!("({} == {})", scrut, cpp_ident(&path_name))
         }
         PatternKind::Literal(lit) => {
             format!("({} == {})", scrut, cpp_literal(lit))
         }
         PatternKind::Or(pats) => {
-            let conds: Vec<String> = pats.iter()
+            let conds: Vec<String> = pats
+                .iter()
                 .map(|p| {
                     let (c, b) = cpp_let_condition(p, scrut);
                     binds.extend(b);
@@ -819,15 +1132,21 @@ fn cpp_pattern(pat: &Pattern) -> String {
         PatternKind::Ident { name, .. } => cpp_ident(&name.name),
         PatternKind::Wildcard { .. } => "_".into(),
         PatternKind::Literal(lit) => cpp_literal(lit),
-        PatternKind::Path(p) => {
-            p.segments.last().map(|s| cpp_ident(&s.name)).unwrap_or_default()
-        }
+        PatternKind::Path(p) => p
+            .segments
+            .last()
+            .map(|s| cpp_ident(&s.name))
+            .unwrap_or_default(),
         PatternKind::Tuple { elems, .. } => {
             let items: Vec<String> = elems.iter().map(cpp_pattern).collect();
             format!("std::tie({})", items.join(", "))
         }
         PatternKind::TupleStruct { path, elems, .. } => {
-            let vname = path.segments.last().map(|s| cpp_ident(&s.name)).unwrap_or_default();
+            let vname = path
+                .segments
+                .last()
+                .map(|s| cpp_ident(&s.name))
+                .unwrap_or_default();
             if elems.is_empty() {
                 format!("{}{{}}", vname)
             } else if elems.len() == 1 {
@@ -838,10 +1157,24 @@ fn cpp_pattern(pat: &Pattern) -> String {
             }
         }
         PatternKind::Struct { path, fields, .. } => {
-            let sname = path.segments.last().map(|s| cpp_ident(&s.name)).unwrap_or_default();
-            let items: Vec<String> = fields.iter().map(|f| {
-                format!(".{} = {}", cpp_ident(&f.name.name), f.pattern.as_ref().map(|p| cpp_pattern(p)).unwrap_or_else(|| "_".into()))
-            }).collect();
+            let sname = path
+                .segments
+                .last()
+                .map(|s| cpp_ident(&s.name))
+                .unwrap_or_default();
+            let items: Vec<String> = fields
+                .iter()
+                .map(|f| {
+                    format!(
+                        ".{} = {}",
+                        cpp_ident(&f.name.name),
+                        f.pattern
+                            .as_ref()
+                            .map(|p| cpp_pattern(p))
+                            .unwrap_or_else(|| "_".into())
+                    )
+                })
+                .collect();
             format!("{}{{ {} }}", sname, items.join(", "))
         }
         PatternKind::Or(pats) => {

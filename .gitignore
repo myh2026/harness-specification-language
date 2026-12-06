@@ -17,6 +17,10 @@ gen/
 .ruff_cache/
 __pycache__/
 *.pyc
+# uv 管理的虚拟环境与覆盖率产物（pyproject.toml + uv.lock 入库，环境本身不入库）
+.venv/
+.coverage
+coverage.xml
 
 # IDE / OS
 .vscode/settings.json

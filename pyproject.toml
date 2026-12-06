@@ -1,0 +1,157 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+
+[project]
+name = "hsl-hq-toolchain"
+version = "0.0.0"
+description = "HSL/DHV 仓库的质量校验工具链（uv 管理）。仓库自身的 Python 源码只有 scripts/hq（生成物矩阵驱动）与其测试 —— 本文件为 `uv run <tool>` 提供锁定版本的工具，并同时承载 python 生成物的 ruff / mypy / pylint / flake8 / bandit / pyright 基线配置。"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "bandit>=1.9.4",
+    "black>=26.10.1",
+    "checkov>=3.4.14",
+    "clang-format>=23.1.5",
+    "cpplint>=2.0.2",
+    "flake8>=7.5.0",
+    "isort>=9.0.2",
+    "mypy>=2.4.1",
+    "pip-audit>=2.10.1",
+    "pre-commit>=4.7.0",
+    "pylint>=4.1.5",
+    "pyright>=1.1.414",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "pyyaml>=6.0.4",
+    "reuse>=4.0",
+    "ruff>=0.17.6",
+    "taplo>=0.9.3",
+    "yamllint>=1.38.0",
+]
+
+[tool.uv]
+package = false
+# `uv run <tool>` 默认带 dev 组；`uv sync --frozen` / `uv lock --check` 与 CI 模板同口径
+default-groups = ["dev"]
+
+# ----------------------------------------------------------------------------
+# pytest + coverage（口径 = 用户 Python CI 模板：分支覆盖、fail_under = 100）
+# ----------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+pythonpath = ["scripts"]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    "--cov=hq",
+    "--cov-branch",
+    "--cov-report=term-missing",
+    "--cov-fail-under=100",
+]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["hq"]
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 100
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]
+
+# ----------------------------------------------------------------------------
+# ruff 基线（仓库自身代码与 python 生成物共用）
+# 口径 = 用户 Python CI 模板（E,F,I,UP,B,SIM,D,ANN · Google docstring · 行宽 100）
+#      ∪ MegaLinter python 矩阵里 ruff 的默认规则集（0.17 的 407 条默认规则）
+#      ∪ 参考仓库增量（httpx / click：W）。
+# 例外必须写在这里并注明原因 —— 不靠散落的 noqa。
+# ----------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["scripts", "tests/python"]
+
+[tool.ruff.lint]
+extend-select = [
+    "E",    # pycodestyle 错误（默认集只有 E4/E7/E9）
+    "W",    # pycodestyle 警告
+    "D",    # pydocstyle —— Google 约定（见下）
+    "I",    # isort（显式钉住，跨 ruff 版本可复现）
+    "ANN",  # 类型注解完整性（模板同款）
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+# E501 判定上限 140 = 镜像围栏里最长 HSL 源行（131 列）+ 注释前缀。
+# 围栏内容必须逐行与 .hsl 源码一致（dhv sync 的回写依据），格式化器不能折行；
+# 排版本身仍按 line-length = 100（ruff format / black 口径）。
+[tool.ruff.lint.pycodestyle]
+max-line-length = 140
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
+[tool.ruff.lint.per-file-ignores]
+# 测试代码：断言即文档，不强制 docstring / 注解（与模板一致）
+"tests/**/*.py" = ["D", "ANN"]
+
+# mypy 基线：五个参考仓库（black / httpx / click / hypothesis / pytest）全部 strict = true
+[tool.mypy]
+strict = true
+python_version = "3.11"
+show_error_codes = true
+pretty = false
+files = ["scripts", "tests/python"]
+
+[tool.pyright]
+typeCheckingMode = "standard"
+pythonVersion = "3.11"
+include = ["scripts", "tests/python"]
+
+# black / isort：跟随 ruff format 的行宽（两者必须同时是格式化不动点）
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+combine_as_imports = true
+
+# bandit：与 ruff 的 S（bandit）规则互补；显式最低报告级别 = 低（最严）
+[tool.bandit]
+exclude_dirs = [".venv", "node_modules", ".git", ".mimosa", "toolchain/dhv/target"]
+
+# ----------------------------------------------------------------------------
+# pylint 基线：默认规则集，仅关闭与 ruff / pydocstyle / 行宽完全重复的检查
+# （同一问题两个工具报两遍没有增量信息；语义类规则一条不少）。
+# ----------------------------------------------------------------------------
+[tool.pylint.main]
+py-version = "3.11"
+ignore-paths = ["^.venv/"]
+
+[tool.pylint."messages control"]
+disable = [
+    "line-too-long",                # ruff E501（上限见 pycodestyle.max-line-length）
+    "missing-docstring",            # ruff D（pydocstyle，Google 约定）
+    "too-many-return-statements",   # 翻译后的 match / 早返回函数天然多 return（生成物形态）
+    "too-many-branches",            # 同上：match 展开为 if/elif 链
+    "too-many-statements",          # 同上：单函数即一个 HSL 逻辑块
+    "too-many-locals",              # 同上
+    "too-few-public-methods",       # 生成的数据类 / 协议类只有字段
+    "duplicate-code",               # 跨文件运行期助手是同构的（每文件自带一份）
+    "no-else-return",               # 翻译产物：HSL if/else-if 链逐字映射为 if/elif（镜像需可回写）
+    "no-else-raise",                # 同上（else 分支翻译为 raise/continue 时）
+]

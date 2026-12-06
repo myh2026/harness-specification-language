@@ -23,7 +23,10 @@ impl CodegenBackend for HaskellBackend {
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
-        out.push_str(&format!("-- {}\n", crate::sourcemap::generated_header("haskell")));
+        out.push_str(&format!(
+            "-- {}\n",
+            crate::sourcemap::generated_header("haskell")
+        ));
         out.push_str("-- HSL-generated Haskell code -- do not edit manually\n\n");
 
         // Module header with common imports
@@ -75,10 +78,33 @@ import Text.Read (readMaybe)\n\
 // ──────────────────────────────────────────────────────
 
 const HS_KW: &[&str] = &[
-    "case", "class", "data", "default", "deriving", "do", "else", "if",
-    "import", "in", "infixl", "infixr", "infix", "instance", "let",
-    "module", "newtype", "of", "then", "type", "where", "qualified",
-    "as", "hiding", "forall", "family", "pattern",
+    "case",
+    "class",
+    "data",
+    "default",
+    "deriving",
+    "do",
+    "else",
+    "if",
+    "import",
+    "in",
+    "infixl",
+    "infixr",
+    "infix",
+    "instance",
+    "let",
+    "module",
+    "newtype",
+    "of",
+    "then",
+    "type",
+    "where",
+    "qualified",
+    "as",
+    "hiding",
+    "forall",
+    "family",
+    "pattern",
 ];
 
 fn hs_ident(s: &str) -> String {
@@ -106,12 +132,8 @@ fn hs_generic_arg(arg: &GenericArg) -> String {
 fn hs_two_generic_args(args: &[GenericArg]) -> (String, String) {
     let mut it = args.iter();
     (
-        it.next()
-            .map(hs_generic_arg)
-            .unwrap_or_else(|| "k".into()),
-        it.next()
-            .map(hs_generic_arg)
-            .unwrap_or_else(|| "v".into()),
+        it.next().map(hs_generic_arg).unwrap_or_else(|| "k".into()),
+        it.next().map(hs_generic_arg).unwrap_or_else(|| "v".into()),
     )
 }
 
@@ -210,9 +232,7 @@ fn hs_type(ty: &Type) -> String {
                 )
             }
         }
-        TypeKind::DynTrait(_) | TypeKind::ImplTrait(_) | TypeKind::Infer => {
-            "a".into()
-        }
+        TypeKind::DynTrait(_) | TypeKind::ImplTrait(_) | TypeKind::Infer => "a".into(),
     }
 }
 
@@ -254,7 +274,10 @@ fn hs_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         }
         "fold" => {
             if args_str.len() == 2 {
-                Some(format!("foldl ({}) {} {}", args_str[1], args_str[0], receiver))
+                Some(format!(
+                    "foldl ({}) {} {}",
+                    args_str[1], args_str[0], receiver
+                ))
             } else {
                 None
             }
@@ -346,10 +369,7 @@ fn hs_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         "unwrap" | "get" => Some(format!("fromJust {}", receiver)),
         "expect" => {
             if args_str.len() == 1 {
-                Some(format!(
-                    "fromMaybe (error {}) {}",
-                    args_str[0], receiver
-                ))
+                Some(format!("fromMaybe (error {}) {}", args_str[0], receiver))
             } else {
                 Some(format!("fromJust {}", receiver))
             }
@@ -372,11 +392,17 @@ fn hs_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         // Result/Either methods
         "is_ok" => Some(format!("isRight {}", receiver)),
         "is_err" => Some(format!("isLeft {}", receiver)),
-        "err" => Some(format!("fromLeft (error \"fromLeft on Right\") {}", receiver)),
+        "err" => Some(format!(
+            "fromLeft (error \"fromLeft on Right\") {}",
+            receiver
+        )),
         // Map methods
         "insert" | "updated" => {
             if args_str.len() == 2 {
-                Some(format!("Map.insert {} {} {}", args_str[0], args_str[1], receiver))
+                Some(format!(
+                    "Map.insert {} {} {}",
+                    args_str[0], args_str[1], receiver
+                ))
             } else {
                 None
             }
@@ -440,17 +466,10 @@ fn hs_struct(s: &StructDef) -> String {
         }
         StructKind::Tuple(fields) => {
             let fs: Vec<String> = fields.iter().map(|f| hs_type(&f.ty)).collect();
-            format!(
-                "type {} = ({})\n\n",
-                name,
-                fs.join(", ")
-            )
+            format!("type {} = ({})\n\n", name, fs.join(", "))
         }
         StructKind::Unit => {
-            format!(
-                "data {} = {}\n    deriving (Show, Eq)\n\n",
-                name, name
-            )
+            format!("data {} = {}\n    deriving (Show, Eq)\n\n", name, name)
         }
     }
 }
@@ -463,11 +482,7 @@ fn hs_enum(e: &EnumDef) -> String {
         .any(|v| !matches!(&v.fields, StructKind::Unit));
     if !has_data {
         // Simple enum -> data with Bounded, Enum
-        let vs: Vec<String> = e
-            .variants
-            .iter()
-            .map(|v| hs_ident(&v.name.name))
-            .collect();
+        let vs: Vec<String> = e.variants.iter().map(|v| hs_ident(&v.name.name)).collect();
         format!(
             "data {} = {}\n    deriving (Show, Eq, Bounded, Enum)\n\n",
             name,
@@ -522,11 +537,7 @@ fn hs_trait(t: &TraitDef) -> String {
         match ti {
             TraitItem::FnSig(sig) => {
                 // Type class method signature with type variable for self
-                let ps: Vec<String> = sig
-                    .params
-                    .iter()
-                    .filter_map(hs_param)
-                    .collect();
+                let ps: Vec<String> = sig.params.iter().filter_map(hs_param).collect();
                 let all_params = if ps.is_empty() {
                     "a".into()
                 } else {
@@ -607,7 +618,11 @@ fn hs_fn(f: &FnDef) -> String {
     o.push_str(&format!(
         "{} :: {}{}\n",
         name,
-        if ps.is_empty() { "()".into() } else { ps.join(" -> ") },
+        if ps.is_empty() {
+            "()".into()
+        } else {
+            ps.join(" -> ")
+        },
         ret
     ));
     // Function definition
@@ -631,10 +646,7 @@ fn hs_fn(f: &FnDef) -> String {
 
 fn hs_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
     let _gn = hs_ident(&g.name.name);
-    let mut o = format!(
-        "-- graph {} -- scale: {:?}\n",
-        g.name.name, ctx.scale
-    );
+    let mut o = format!("-- graph {} -- scale: {:?}\n", g.name.name, ctx.scale);
     o.push_str("main :: IO ()\n");
     o.push_str("main = do\n");
     for gs in &g.body {
@@ -645,20 +657,10 @@ fn hs_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
                 hs_type(&n.ty)
             )),
             GraphStmt::Edge(e) => {
-                let ep: Vec<String> = e
-                    .endpoints
-                    .iter()
-                    .map(|p| p.last().name.clone())
-                    .collect();
-                o.push_str(&format!(
-                    "  -- edge: {}\n",
-                    ep.join(" -> ")
-                ));
+                let ep: Vec<String> = e.endpoints.iter().map(|p| p.last().name.clone()).collect();
+                o.push_str(&format!("  -- edge: {}\n", ep.join(" -> ")));
             }
-            GraphStmt::Let(l) => o.push_str(&format!(
-                "  {}",
-                hs_emit_let(l, 0)
-            )),
+            GraphStmt::Let(l) => o.push_str(&format!("  {}", hs_emit_let(l, 0))),
             GraphStmt::Stmt(s) => o.push_str(&hs_emit_stmt(s, 2)),
             GraphStmt::Item(_) => {}
         }
@@ -717,7 +719,11 @@ fn hs_impl(imp: &ImplDef) -> String {
                 o.push_str(&format!(
                     "    {} :: {}{}\n",
                     fn_,
-                    if ps.is_empty() { sn.clone() } else { format!("{} -> {}", sn, ps.join(" -> ")) },
+                    if ps.is_empty() {
+                        sn.clone()
+                    } else {
+                        format!("{} -> {}", sn, ps.join(" -> "))
+                    },
                     r
                 ));
                 o.push_str(&format!(
@@ -766,11 +772,7 @@ fn hs_const(c: &ConstDef) -> String {
 }
 
 fn hs_typealias(a: &TypeAliasDef) -> String {
-    format!(
-        "type {} = {}\n\n",
-        hs_ident(&a.name.name),
-        hs_type(&a.ty)
-    )
+    format!("type {} = {}\n\n", hs_ident(&a.name.name), hs_type(&a.ty))
 }
 
 fn hs_macro_rules(m: &MacroRulesDefinition) -> String {
@@ -929,7 +931,12 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                 }
             }
         }
-        ExprKind::MethodCall { receiver, method, generic_args: _, args } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            generic_args: _,
+            args,
+        } => {
             let mn = &method.name;
             let recv_str = hs_emit_expr(receiver, 0);
             // Check std method mapping first
@@ -990,16 +997,14 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             }
         }
         ExprKind::Range(r) => {
-            let l = r
-                .lo
-                .as_ref()
-                .map(|e| hs_emit_expr(e, 0))
-                .unwrap_or_else(|| "0".into());
-            let hi = r
-                .hi
-                .as_ref()
-                .map(|e| hs_emit_expr(e, 0))
-                .unwrap_or_else(|| "undefined".into());
+            let l =
+                r.lo.as_ref()
+                    .map(|e| hs_emit_expr(e, 0))
+                    .unwrap_or_else(|| "0".into());
+            let hi =
+                r.hi.as_ref()
+                    .map(|e| hs_emit_expr(e, 0))
+                    .unwrap_or_else(|| "undefined".into());
             if r.inclusive {
                 format!("[{}..{}]", l, hi)
             } else {
@@ -1032,7 +1037,11 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                         base_s, idx_s, rhs_s, base_s, idx_s
                     )
                 }
-                _ => format!("-- assignment: {} = {}  (Haskell uses let bindings)", hs_emit_expr(lhs, 0), rhs_s),
+                _ => format!(
+                    "-- assignment: {} = {}  (Haskell uses let bindings)",
+                    hs_emit_expr(lhs, 0),
+                    rhs_s
+                ),
             }
         }
         ExprKind::CompoundAssign { op, lhs, rhs } => {
@@ -1077,35 +1086,29 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                 let arm_ind = "  ".repeat(indent + 1);
                 match &arm.body.kind {
                     ExprKind::Block(b) => {
-                        o.push_str(&format!(
-                            "{}  {}{} ->\n",
-                            ind, p, g
-                        ));
+                        o.push_str(&format!("{}  {}{} ->\n", ind, p, g));
                         o.push_str(&hs_emit_block(b, indent + 2));
                     }
                     ExprKind::If { .. } | ExprKind::Match { .. } => {
-                        o.push_str(&format!(
-                            "{}  {}{} ->\n",
-                            ind, p, g
-                        ));
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            arm_ind,
-                            hs_emit_expr(&arm.body, 0)
-                        ));
+                        o.push_str(&format!("{}  {}{} ->\n", ind, p, g));
+                        o.push_str(&format!("{}{}\n", arm_ind, hs_emit_expr(&arm.body, 0)));
                     }
                     _ => {
                         let is_last = i == arms.len() - 1;
                         if is_last {
                             o.push_str(&format!(
                                 "{}  {}{} -> {}\n",
-                                ind, p, g,
+                                ind,
+                                p,
+                                g,
                                 hs_emit_expr(&arm.body, 0)
                             ));
                         } else {
                             o.push_str(&format!(
                                 "{}  {}{} -> {}\n",
-                                ind, p, g,
+                                ind,
+                                p,
+                                g,
                                 hs_emit_expr(&arm.body, 0)
                             ));
                         }
@@ -1114,7 +1117,12 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             }
             o
         }
-        ExprKind::For { label: _, pattern, iter, body } => {
+        ExprKind::For {
+            label: _,
+            pattern,
+            iter,
+            body,
+        } => {
             let iter_s = hs_emit_expr(iter, 0);
             // for pat in iter { body } -> mapM_ (\pat -> body) iter
             let mut o = String::new();
@@ -1127,15 +1135,17 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             };
             o.push_str(&format!(
                 "{}mapM_ (\\{}{} -> \n",
-                ind,
-                lambda_params,
-                lambda_prefix_str
+                ind, lambda_params, lambda_prefix_str
             ));
             o.push_str(&hs_emit_block(body, indent + 2));
             o.push_str(&format!("{}) {}\n", ind, iter_s));
             o
         }
-        ExprKind::While { label: _, cond, body } => {
+        ExprKind::While {
+            label: _,
+            cond,
+            body,
+        } => {
             // while -> recursive helper function
             let mut o = format!("{}let loop = do\n", ind);
             let cond_s = hs_emit_expr(cond, 0);
@@ -1146,19 +1156,18 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}loop\n", ind));
             o
         }
-        ExprKind::WhileLet { label: _, pattern, expr: scrut, body } => {
+        ExprKind::WhileLet {
+            label: _,
+            pattern,
+            expr: scrut,
+            body,
+        } => {
             // while let pat = expr -> recursive helper
             let scrut_s = hs_emit_expr(scrut, 0);
             let pat_s = hs_pattern(pattern);
             let mut o = format!("{}let loop = do\n", ind);
-            o.push_str(&format!(
-                "{}  case {} of\n",
-                ind, scrut_s
-            ));
-            o.push_str(&format!(
-                "{}    {} -> do\n",
-                ind, pat_s
-            ));
+            o.push_str(&format!("{}  case {} of\n", ind, scrut_s));
+            o.push_str(&format!("{}    {} -> do\n", ind, pat_s));
             o.push_str(&hs_emit_block(body, indent + 3));
             o.push_str(&format!("{}    loop\n", ind));
             o.push_str(&format!("{}    _ -> return ()\n", ind));
@@ -1175,7 +1184,12 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             o.push_str(&hs_emit_block(body, indent + 1));
             o
         }
-        ExprKind::Closure { params, body, ret: _, .. } => {
+        ExprKind::Closure {
+            params,
+            body,
+            ret: _,
+            ..
+        } => {
             let ps: Vec<String> = params
                 .iter()
                 .filter_map(|p| match &p.kind {
@@ -1195,7 +1209,7 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                             return format!("(\\_ -> {})", hs_emit_expr(tail, 0));
                         }
                     }
-                    let mut o = format!("(\\_ ->\n", );
+                    let mut o = format!("(\\_ ->\n",);
                     o.push_str(&hs_emit_block(be, indent + 1));
                     o.push_str(&format!("{} )", ind));
                     return o;
@@ -1205,11 +1219,7 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             if let ExprKind::Block(be) = &body.kind {
                 if be.stmts.is_empty() {
                     if let Some(tail) = &be.tail {
-                        return format!(
-                            "(\\{} -> {})",
-                            ps.join(" "),
-                            hs_emit_expr(tail, 0)
-                        );
+                        return format!("(\\{} -> {})", ps.join(" "), hs_emit_expr(tail, 0));
                     }
                 }
                 let mut o = format!("(\\{} ->\n", ps.join(" "));
@@ -1217,11 +1227,7 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                 o.push_str(&format!("{} )", ind));
                 o
             } else {
-                format!(
-                    "(\\{} -> {})",
-                    ps.join(" "),
-                    hs_emit_expr(body, 0)
-                )
+                format!("(\\{} -> {})", ps.join(" "), hs_emit_expr(body, 0))
             }
         }
         ExprKind::Return(value) => {
@@ -1261,7 +1267,11 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                 hs_emit_expr(elem, 0)
             )
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let name = hs_ident(&path.last().name);
             let fs: Vec<String> = fields
                 .iter()
@@ -1325,8 +1335,19 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
                     let name = pt.path.last().name.as_str();
                     if matches!(
                         name,
-                        "Int" | "Int64" | "Word32" | "Word64" | "Float" | "Double"
-                        | "Integer" | "i32" | "i64" | "u32" | "u64" | "f32" | "f64"
+                        "Int"
+                            | "Int64"
+                            | "Word32"
+                            | "Word64"
+                            | "Float"
+                            | "Double"
+                            | "Integer"
+                            | "i32"
+                            | "i64"
+                            | "u32"
+                            | "u64"
+                            | "f32"
+                            | "f64"
                     ) {
                         return format!("(fromIntegral {} :: {})", inner_s, type_s);
                     }
@@ -1335,32 +1356,27 @@ pub fn hs_emit_expr(expr: &Expr, indent: usize) -> String {
             }
             format!("({} :: {})", inner_s, type_s)
         }
-        ExprKind::IfLet { pattern, expr: scrut, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr: scrut,
+            then,
+            else_,
+        } => {
             // if let pat = expr -> case expr of { pat -> ... ; _ -> ... }
             let scrut_s = hs_emit_expr(scrut, 0);
             let pat_s = hs_pattern(pattern);
             let mut o = format!("{}case {} of\n", ind, scrut_s);
-            o.push_str(&format!(
-                "{}  {} ->\n",
-                ind, pat_s
-            ));
+            o.push_str(&format!("{}  {} ->\n", ind, pat_s));
             o.push_str(&hs_emit_block(then, indent + 2));
             if let Some(els) = else_ {
-                o.push_str(&format!(
-                    "{}  _ ->\n",
-                    ind
-                ));
+                o.push_str(&format!("{}  _ ->\n", ind));
                 match &els.kind {
                     ExprKind::Block(b) => {
                         o.push_str(&hs_emit_block(b, indent + 2));
                     }
                     _ => {
                         let els_ind = "  ".repeat(indent + 2);
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            els_ind,
-                            hs_emit_expr(els, 0)
-                        ));
+                        o.push_str(&format!("{}{}\n", els_ind, hs_emit_expr(els, 0)));
                     }
                 }
             }
@@ -1396,7 +1412,11 @@ fn hs_literal(lit: &Literal) -> String {
             )
         }
         LiteralKind::Bool(b) => {
-            if *b { "True".into() } else { "False".into() }
+            if *b {
+                "True".into()
+            } else {
+                "False".into()
+            }
         }
         LiteralKind::Int { value, .. } => {
             let s = value.to_string();
@@ -1453,7 +1473,10 @@ fn hs_format_string(fmt: &str, args: &[Expr]) -> String {
             }
             // Flush current text
             if !current.is_empty() {
-                parts.push(format!("\"{}\"", current.replace('\\', "\\\\").replace('"', "\\\"")));
+                parts.push(format!(
+                    "\"{}\"",
+                    current.replace('\\', "\\\\").replace('"', "\\\"")
+                ));
                 current.clear();
             }
             // Add argument
@@ -1527,8 +1550,14 @@ fn hs_binop(op: &BinaryOp) -> &'static str {
 fn hs_pattern(pat: &Pattern) -> String {
     match &pat.kind {
         PatternKind::Wildcard => "_".into(),
-        PatternKind::Ident { name, sub: None, .. } => hs_ident(&name.name),
-        PatternKind::Ident { name, sub: Some(sub), .. } => {
+        PatternKind::Ident {
+            name, sub: None, ..
+        } => hs_ident(&name.name),
+        PatternKind::Ident {
+            name,
+            sub: Some(sub),
+            ..
+        } => {
             format!("{}@{}", hs_ident(&name.name), hs_pattern(sub))
         }
         PatternKind::Literal(lit) => hs_literal(lit),
@@ -1662,51 +1691,35 @@ pub fn hs_emit_block(be: &BlockExpr, indent: usize) -> String {
         match stmt {
             Stmt::Let(l) => o.push_str(&format!("{}{}", ind, hs_emit_let(l, 0))),
             Stmt::Item(_) | Stmt::Empty(_) => {}
-            Stmt::Expr { expr, has_semi: _ } => {
-                match &expr.kind {
-                    ExprKind::If { .. }
-                    | ExprKind::Match { .. }
-                    | ExprKind::For { .. }
-                    | ExprKind::While { .. }
-                    | ExprKind::WhileLet { .. }
-                    | ExprKind::Loop { .. }
-                    | ExprKind::Block(_)
-                    | ExprKind::Try(_)
-                    | ExprKind::AsyncBlock { .. }
-                    | ExprKind::IfLet { .. } => {
-                        o.push_str(&format!("{}\n", hs_emit_expr(expr, indent)));
-                    }
-                    ExprKind::Return(_) => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            hs_emit_expr(expr, 0)
-                        ));
-                    }
-                    _ => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            hs_emit_expr(expr, 0)
-                        ));
-                    }
+            Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+                ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::For { .. }
+                | ExprKind::While { .. }
+                | ExprKind::WhileLet { .. }
+                | ExprKind::Loop { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Try(_)
+                | ExprKind::AsyncBlock { .. }
+                | ExprKind::IfLet { .. } => {
+                    o.push_str(&format!("{}\n", hs_emit_expr(expr, indent)));
                 }
-            }
+                ExprKind::Return(_) => {
+                    o.push_str(&format!("{}{}\n", ind, hs_emit_expr(expr, 0)));
+                }
+                _ => {
+                    o.push_str(&format!("{}{}\n", ind, hs_emit_expr(expr, 0)));
+                }
+            },
         }
     }
     if let Some(tail) = &be.tail {
         match &tail.kind {
-            ExprKind::If { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Block(_) => {
+            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
                 o.push_str(&format!("{}{}\n", ind, hs_emit_expr(tail, indent)));
             }
             _ => {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    hs_emit_expr(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, hs_emit_expr(tail, 0)));
             }
         }
     }
@@ -1721,19 +1734,9 @@ fn hs_emit_let(l: &LetStmt, _indent: usize) -> String {
         .map(|e| hs_emit_expr(e, 0))
         .unwrap_or_else(|| "undefined".into());
     if let Some(ty) = &l.ty {
-        format!(
-            "let {} :: {}\n  {} = {}\n",
-            pat,
-            hs_type(ty),
-            pat,
-            init_s
-        )
+        format!("let {} :: {}\n  {} = {}\n", pat, hs_type(ty), pat, init_s)
     } else {
-        format!(
-            "let {} = {}\n",
-            pat,
-            init_s
-        )
+        format!("let {} = {}\n", pat, init_s)
     }
 }
 
@@ -1744,24 +1747,22 @@ pub fn hs_emit_stmt(stmt: &Stmt, indent: usize) -> String {
             format!("{}{}", ind, hs_emit_let(l, 0))
         }
         Stmt::Item(_) | Stmt::Empty(_) => String::new(),
-        Stmt::Expr { expr, has_semi: _ } => {
-            match &expr.kind {
-                ExprKind::If { .. }
-                | ExprKind::Match { .. }
-                | ExprKind::For { .. }
-                | ExprKind::While { .. }
-                | ExprKind::WhileLet { .. }
-                | ExprKind::Loop { .. }
-                | ExprKind::Block(_)
-                | ExprKind::Try(_)
-                | ExprKind::AsyncBlock { .. }
-                | ExprKind::IfLet { .. } => hs_emit_expr(expr, indent) + "\n",
-                _ => {
-                    let ind = "  ".repeat(indent);
-                    format!("{}{}\n", ind, hs_emit_expr(expr, 0))
-                }
+        Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+            ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::For { .. }
+            | ExprKind::While { .. }
+            | ExprKind::WhileLet { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Try(_)
+            | ExprKind::AsyncBlock { .. }
+            | ExprKind::IfLet { .. } => hs_emit_expr(expr, indent) + "\n",
+            _ => {
+                let ind = "  ".repeat(indent);
+                format!("{}{}\n", ind, hs_emit_expr(expr, 0))
             }
-        }
+        },
     }
 }
 

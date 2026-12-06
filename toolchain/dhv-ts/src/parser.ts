@@ -368,13 +368,15 @@ export class Parser {
         fields = { named };
       }
       let discr: number | bigint | undefined;
+      let discrTok: Token | undefined;
       if (this.atP('=')) {
         this.next();
         const t = this.next();
         discr = t.value as number | bigint;
+        discrTok = t;
       }
       this.eatP(',');
-      variants.push({ name: vname, fields, discr, attrs: vattrs });
+      variants.push({ name: vname, fields, discr, discrTok, attrs: vattrs });
     }
     this.expectP('}');
     return { kind: 'enum', name, variants, attrs, exported, span: this.sp(kw) };
@@ -438,6 +440,7 @@ export class Parser {
     this.skipWhere();
     this.expectP('{');
     const methods: A.FnDef[] = [];
+    const consts: A.ImplConst[] = [];
     while (!this.atP('}')) {
       const mattrs = this.parseOuterAttrs();
       if (this.atKw('fn') || this.atKw('async')) {
@@ -445,15 +448,18 @@ export class Parser {
         fn.fn.attrs = mattrs;
         methods.push(fn.fn);
       } else if (this.atKw('const')) {
-        this.parseConst(mattrs, false); // impl 内 const：解析并忽略
+        // impl 内 const：v0.2.73 起保留在 AST（此前「解析并忽略」—— 关联常量在
+        // dhv-ts 侧被静默丢弃，值级对拍与后端都看不见；dhv 的 ImplItem::Const 一直保留）
+        const c = this.parseConst(mattrs, false);
+        if (c.kind === 'const') consts.push({ name: c.name, ty: c.ty, value: c.value, attrs: c.attrs, span: c.span });
       } else if (this.atKw('type')) {
-        this.parseTypeAlias(false);
+        this.parseTypeAlias(false); // impl 内类型别名：解析并忽略
       } else {
         this.err(`impl 内不支持 ${this.describe()}`);
       }
     }
     this.expectP('}');
-    return { kind: 'impl', traitSegs, traitArgs, typeName, methods, attrs, exported, span: this.sp(kw) };
+    return { kind: 'impl', traitSegs, traitArgs, typeName, methods, consts, attrs, exported, span: this.sp(kw) };
   }
 
   private parseFn(attrs: A.Attribute[], exported: boolean): A.Item {
@@ -700,17 +706,19 @@ export class Parser {
         guardExpr = this.parseExpr();
       }
     }
-    const attrs: { name: string; value?: string | number | boolean }[] = [];
+    const attrs: A.EdgeDecl['attrs'] = [];
     if (this.atIdent('with')) {
       this.next();
       for (;;) {
         const name = this.expectIdent().text;
         let value: string | number | boolean | undefined;
+        let tok: Token | undefined;
         if (this.eatP('=')) {
           const t = this.next();
           value = t.value as string | number | boolean;
+          tok = t; // v0.2.73：值级对拍需要原文 / 后缀 / float 位模式（value 本身丢失这些）
         }
-        attrs.push({ name, value });
+        attrs.push({ name, value, tok });
         if (!this.eatP(',')) break;
       }
     }
@@ -1246,19 +1254,29 @@ export class Parser {
       return { kind: 'block', stmts, span: sp };
     }
 
-    // async 块
+    // async 块：仅当 `async` 后面直接是块（`async {` / `async move {`）。
+    // v0.2.73 修复：此前 `async` 后一律按块解析 —— `async || { .. }` / `async |x| { .. }`
+    // （BNF §2.11.5 的无 move 前缀 async 闭包）被误报「期望 "{"」（dhv 正常，单侧拒收）。
     if (this.atKw('async')) {
-      this.next();
-      this.eatKw('move');
-      const stmts = this.parseBlockStmts();
-      return { kind: 'asyncblock', stmts, span: sp };
+      const n1 = this.peek(1).text;
+      const n2 = this.peek(2).text;
+      if (n1 === '{' || (n1 === 'move' && n2 === '{')) {
+        this.next();
+        this.eatKw('move');
+        const stmts = this.parseBlockStmts();
+        return { kind: 'asyncblock', stmts, span: sp };
+      }
     }
 
-    // 闭包
-    if (this.atKw('move') || this.atP('||') || (this.atP('|'))) {
+    // 闭包（BNF §2.11.5，v0.2.73 补 `"async" "move"` 习惯序 —— 与 Rust 2024 的
+    // `async move || {}` 同形；`move async ||` 旧序继续接受）
+    if (this.atKw('move') || this.atKw('async') || this.atP('||') || (this.atP('|'))) {
       let isAsync = false;
       if (this.eatKw('move')) { /* move 标记：捕获语义与 JS 一致 */ }
-      if (this.atKw('async')) { this.next(); isAsync = true; }
+      if (this.atKw('async')) {
+        this.next(); isAsync = true;
+        if (this.eatKw('move')) { /* `async move ||` */ }
+      }
       const params: { pat: A.Pattern; ty?: A.HType }[] = [];
       if (this.eatP('||')) {
         // 无参闭包
@@ -1458,7 +1476,6 @@ export class Parser {
   // ---- 类型 ----
   parseType(): A.HType {
     const t = this.peek();
-    const sp = this.sp(t);
     if (this.atP('(')) {
       this.next();
       if (this.atP(')')) { this.next(); return { kind: 'tuple', items: [] }; }
@@ -1630,9 +1647,9 @@ export class Parser {
       if (this.atP('..') || this.atP('..=')) {
         const inclusive = this.next().text === '..=';
         const hi = this.parseRangeBound();
-        return { kind: 'range', lo: { kind: 'literal', value, span: sp }, hi, inclusive, span: sp };
+        return { kind: 'range', lo: { kind: 'literal', value, tok: lit, span: sp }, hi, inclusive, span: sp };
       }
-      return { kind: 'literal', value, span: sp };
+      return { kind: 'literal', value, tok: lit, span: sp };
     }
     if (this.atP('-') && (this.peek(1).kind === 'int' || this.peek(1).kind === 'float')) {
       this.next();
@@ -1641,9 +1658,9 @@ export class Parser {
       if (this.atP('..') || this.atP('..=')) {
         const inclusive = this.next().text === '..=';
         const hi = this.parseRangeBound();
-        return { kind: 'range', lo: { kind: 'literal', value, span: sp }, hi, inclusive, span: sp };
+        return { kind: 'range', lo: { kind: 'literal', value, tok: lit, neg: true, span: sp }, hi, inclusive, span: sp };
       }
-      return { kind: 'literal', value, span: sp };
+      return { kind: 'literal', value, tok: lit, neg: true, span: sp };
     }
     if (this.atKw('mut')) {
       this.next();

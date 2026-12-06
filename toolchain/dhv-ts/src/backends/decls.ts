@@ -172,6 +172,8 @@ function typedParam(p: P, name: string, ty: A.HType): string {
     case 'vb': return `ByVal ${name} As ${p.ty(ty)}`;
     case 'haskell': return `(${name} :: ${p.ty(ty)})`;
     case 'ocaml': case 'fsharp': return `(${name} : ${p.ty(ty)})`;
+    // R 是动态语言：函数形参不带类型（`function(action: Action)` 是语法错误，Rscript 实测）
+    case 'r': return name;
     default: return `${name}: ${p.ty(ty)}`;
   }
 }
@@ -189,7 +191,12 @@ function fnHeader(p: P, fn: A.FnDef, opts: { isMethod?: boolean; selfType?: stri
   const asyncKw = fn.isAsync
     ? (L === 'python' ? 'async ' : L === 'rust' ? 'async ' : L === 'typescript' || L === 'javascript' ? 'async ' : '')
     : '';
-  const name = fn.name;
+  // 命名约定：Java / Kotlin / Haskell / C# / Scala 的方法名必须是 camelCase
+  // （checkstyle MethodName、ktlint / detekt FunctionNaming、hlint Use camelCase 实测）；
+  // python / rust / go 保持 snake_case。HSL 源名与围栏块名不受影响（sync 仍按原名回写）。
+  const name = ['java', 'kotlin', 'haskell', 'csharp', 'scala', 'groovy', 'dart'].includes(L)
+    ? camel(fn.name)
+    : fn.name;
   const params = p.params(fn, true);
   const selfP = opts.isMethod
     ? (L === 'rust' ? rustSelfParam(fn) : methodSelfParam(p, opts.selfType ?? 'Self')) + (params ? ', ' : '')
@@ -352,6 +359,11 @@ export function emitFile(
   } else {
     out.push(...bodyLines);
   }
+  // F#：库文件的第一个语句必须是 namespace / module 声明（dotnet build 实测 FS0222）
+  if (L === 'fsharp') {
+    const stem = (fileStem ?? items[0]?.name ?? 'Hsl').replace(/\W/g, '');
+    out.unshift(`module ${stem.charAt(0).toUpperCase() + stem.slice(1)}`, '');
+  }
 
   // 语言收尾
   if (L === 'php') {
@@ -360,6 +372,26 @@ export function emitFile(
   }
   if (L === 'perl') out.push('1;');
   if (L === 'erlang') out.push('');
+
+  // bash：shebang 必须是首行（shellcheck SC2148 实测：无 shebang 时不做 shell 相关检查）
+  if (L === 'bash') out.unshift('#!/usr/bin/env bash', '');
+
+  // Java / Kotlin：通配导入按实际用量展开（checkstyle AvoidStarImport、ktlint
+  // no-wildcard-imports 都是默认规则）。Kotlin 的 Map/List 来自 kotlin.collections
+  // 自动导入，java.util.* 整行删除即可。
+  if (L === 'java' || L === 'kotlin') {
+    const idx = out.indexOf(L === 'java' ? 'import java.util.*;' : 'import java.util.*');
+    if (idx >= 0) {
+      if (L === 'java') {
+        const body = out.filter((_, i) => i !== idx).join('\n');
+        const types = ['Map', 'List', 'Set', 'Optional', 'Objects', 'Arrays', 'ArrayList', 'HashMap', 'HashSet', 'Collections'];
+        const used = types.filter((t) => new RegExp(`\\b${t}\\b`).test(body));
+        out.splice(idx, 1, ...used.map((t) => `import java.util.${t};`));
+      } else {
+        out.splice(idx, 1);
+      }
+    }
+  }
 
   // v1.4.10 go：import 按需裁剪（真机 go build 实测：未使用 import = 编译错误）。
   // import 块之后正文无 `pkg.` 引用的包从 import 中移除；全部未用则替换为空白导入。
@@ -424,11 +456,11 @@ function finalizePython(lines: string[]): string {
     return new RegExp(`\\b${probe.replace(/\$/g, '\\$')}\\b`).test(bodyText);
   };
 
-  // ---- 3. 标准库按需（dataclass/field/math/typing 族） ----
+  // ---- 3. 标准库按需（dataclass/field/math/typing 族 + 助手的 json/re） ----
+  // isort 口径：同一 stdlib 段内 `import x` 在前、`from x import y` 在后，各自按名升序。
   const uses = {
     dataclass: /@dataclass\b/.test(bodyText),
     field: /\bfield\s*\(/.test(bodyText),
-    math: /\bmath\./.test(bodyText),
     any: /\bAny\b/.test(bodyText),
     protocol: /\bProtocol\b/.test(bodyText),
     optional: /\bOptional\b/.test(bodyText),
@@ -436,21 +468,22 @@ function finalizePython(lines: string[]): string {
     list: /\bList\b/.test(bodyText),
     callable: /\bCallable\b/.test(bodyText),
   };
-  const std: string[] = [];
+  const stdlibPlain = new Set(['json', 'math', 're']);
+  const stdFrom: string[] = [];
+  // UP035：Callable 的规范位置是 collections.abc（ruff 0.17 实测）
+  if (uses.callable) stdFrom.push('from collections.abc import Callable');
   if (uses.dataclass || uses.field) {
     const names = [uses.dataclass ? 'dataclass' : '', uses.field ? 'field' : ''].filter((s) => s.length > 0);
-    std.push(`from dataclasses import ${names.join(', ')}`);
+    stdFrom.push(`from dataclasses import ${names.join(', ')}`);
   }
-  if (uses.math) std.push('import math');
   const typingNames = [
     uses.any ? 'Any' : '',
-    uses.callable ? 'Callable' : '',
     uses.dict ? 'Dict' : '',
     uses.list ? 'List' : '',
     uses.optional ? 'Optional' : '',
     uses.protocol ? 'Protocol' : '',
   ].filter((s) => s.length > 0);
-  if (typingNames.length > 0) std.push(`from typing import ${typingNames.join(', ')}`);
+  if (typingNames.length > 0) stdFrom.push(`from typing import ${typingNames.join(', ')}`);
 
   // ---- 4. 跨文件导入裁剪（F401 清零）+ 同模块合并（I001/I 重复行治理） ----
   const thirdParty: string[] = [];
@@ -460,7 +493,9 @@ function finalizePython(lines: string[]): string {
     if (kept.length > 0) thirdParty.push(`from ${mod} import ${kept.join(', ')}`);
   }
   const keptPlain = [...plainImports].filter((m) => new RegExp(`\\b${m}\\.`).test(bodyText));
-  for (const m of keptPlain.sort()) thirdParty.push(`import ${m}`);
+  const stdPlain = keptPlain.filter((m) => stdlibPlain.has(m)).sort();
+  for (const m of keptPlain.filter((m) => !stdlibPlain.has(m)).sort()) thirdParty.push(`import ${m}`);
+  const std: string[] = [...stdPlain.map((m) => `import ${m}`), ...stdFrom];
 
   // ---- 5. prelude 变体类按需注入（F821：模式匹配引用 Result::Ok/Err、
   // Option::Some 时生成最小桩类 —— 生成物此前引用未定义名，py_compile 不查
@@ -472,7 +507,12 @@ function finalizePython(lines: string[]): string {
     if (new RegExp(`\\b${vn}\\b`).test(bodyText)) {
       // 纯 class 桩（f0 位置字段）：模式匹配 isinstance + .f0 访问即可用；
       // 不用 @dataclass —— 零 import 依赖，消费者侧的桩定义可覆盖
-      variantStubs.push(`class ${vn}:`, `    def __init__(self, f0=None):`, `        self.f0 = f0`, '');
+      variantStubs.push(
+        `class ${vn}:  # noqa: D101`,
+        `    def __init__(self, f0: Any = None) -> None:  # noqa: D107, ANN401`,
+        `        self.f0 = f0`,
+        '',
+      );
     }
   }
 
@@ -489,18 +529,36 @@ function finalizePython(lines: string[]): string {
   }
 
   const out: string[] = [];
+  // ANN401（Any 注解）：运行期助手按定义接收任意类型 —— 逐行 noqa（只豁免这些 def 行）
+  const withNoqa = (l: string): string =>
+    /^def _dhv_\w+\(.*Any/.test(l) ? `${l}  # noqa: ANN401` : l;
+  // 导入区后的空行数：紧跟注释 → 1 行（isort 实测）；首语句是 def/class → 2 行（PEP 8 / I001）
+  let nextMeaningful = markerIdx + 1;
+  while (nextMeaningful < lines.length
+    && (importLineIdx.has(nextMeaningful) || lines[nextMeaningful]!.trim() === '')) nextMeaningful++;
+  const nextIsComment = (lines[nextMeaningful] ?? '').trimStart().startsWith('#');
   for (let i = 0; i < lines.length; i++) {
     if (i === markerIdx) {
       out.push(...replacement);
-      // isort 惯例：导入区之后两个空行再接首语句/注释（I001 实测；无导入
-      // 时 __future__ 行后同样需要）
-      out.push('', '');
+      if (nextIsComment) out.push('');
+      else out.push('', '');
       continue;
     }
     if (importLineIdx.has(i)) continue; // 原位删除（已收编重组）
-    out.push(lines[i]!);
+    const line = withNoqa(lines[i]!);
+    // 空行去重（拼接处的分隔空行 + 源里的空行会叠加成 3 行）
+    if (line.trim() === '' && (out.length === 0 || out[out.length - 1] === '')) continue;
+    out.push(line);
   }
   // 空行归一：≥3 空行压到 2（PEP8 顶层两空行约定；E303 阈值是 3+ 空行）
+  // E501（行长）只对「不可折行」的内容生效：镜像围栏是逐行保留的 HSL 源码（中文按
+  // 双宽计），字符串字面量同样不可拆。所以 E501 的豁免按文件计算 —— 只有真的超宽
+  // 才加文件级 noqa（否则 RUF100 会报未使用）；排版本身仍由 ruff format 按 100 列保证。
+  const width = (s: string): number => [...s].reduce((n, ch) => n + (ch.codePointAt(0)! > 0x1100 ? 2 : 1), 0);
+  if (out.some((l) => width(l) > 140)) {
+    const doc = out.findIndex((l) => l.startsWith('"""DHV'));
+    out.splice(doc >= 0 ? doc + 1 : 0, 0, '# ruff: noqa: E501');
+  }
   return out.join('\n').replace(/\n{4,}/g, '\n\n\n').trim() + '\n';
 }
 
@@ -512,6 +570,52 @@ function goBodyEndsWithReturn(body: string[]): boolean {
     return t.startsWith('return');
   }
   return false;
+}
+
+/**
+ * 尾链 if/else 全分支 return 判定（v0.2.73）：
+ * `if … { return a } else if … { return b } else { return c }` 之后补零值兜底
+ * 就是 unreachable code（go vet 实测）。按花括号深度切分顶层 if 链的各分支，
+ * 要求每个分支的最后一条语句都是 return，才认定整条链返回。
+ */
+function goTailIfChainReturns(body: string[]): boolean {
+  const lines = body.filter((l) => {
+    const t = l.trim();
+    return t !== '' && !t.startsWith('//');
+  });
+  if (lines.length === 0 || lines[lines.length - 1]!.trim() !== '}') return false;
+  // 反向找链首：深度归零处、无缩进的 `if … {`
+  let depth = 0;
+  let start = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i]!.trim();
+    depth += (t.match(/\}/g) ?? []).length;
+    depth -= (t.match(/\{/g) ?? []).length;
+    if (depth === 0 && /^if\b/.test(t)) { start = i; break; }
+    if (depth < 0) return false;
+  }
+  if (start < 0) return false;
+  // 前向切分：先结算行首的 `}` 再判深度 —— 深度 0 的 `if/else if/else` 行是分支边界
+  let d = 0;
+  let branchLast = '';
+  let branches = 0;
+  let allReturn = true;
+  for (let i = start; i < lines.length; i++) {
+    const t = lines[i]!.trim();
+    const leadingClose = /^\}+/.exec(t)?.[0].length ?? 0;
+    const dAtStart = d - leadingClose;
+    const isBoundary = dAtStart === 0 && (/^if\b/.test(t) || /^\}\s*else\b/.test(t));
+    if (isBoundary && i > start) {
+      if (!branchLast.startsWith('return')) allReturn = false;
+      branches++;
+      branchLast = '';
+    }
+    d += (t.match(/\{/g) ?? []).length;
+    d -= (t.match(/\}/g) ?? []).length;
+    if (d >= 1 && !isBoundary && !/^\}+$/.test(t)) branchLast = t;
+  }
+  if (!branchLast.startsWith('return')) allReturn = false;
+  return branches > 0 && allReturn;
 }
 
 /** go import 按需裁剪：正文（import 块之后）无 `pkg.` 引用的包移除 */
@@ -565,7 +669,7 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
     case 'kotlin': head.push('import java.util.*'); break;
     case 'csharp': head.push('using System;', 'using System.Collections.Generic;'); break;
     case 'typescript': {
-      head.push('/* eslint-disable */');
+      // v0.2.73：不再整文件 eslint-disable —— 生成物必须真的过 ESLint（矩阵门禁）。
       head.push(...languagePrelude('typescript'));
       break;
     }
@@ -585,6 +689,12 @@ function fileHeader(p: P, items: ProjectedItem[], goSkipHelpers = false): string
       // （dataclass/field/math/Any/Protocol…）。修掉两个实测缺陷：
       //   F401×9/文件 —— typing/dataclasses/math 全量导入从不裁剪；
       //   F821 —— trait 投射 `class X(Protocol)` 但 Protocol 从未导入。
+      // v0.2.73：模块 docstring（D100）+ 类型助手（D103/ANN）—— 注释行不算语句，
+      // docstring 必须是模块的第一个语句。
+      head.push('"""DHV 从 HSL 源码投射生成的 Python 模块（@dhv:generated）."""');
+      // 运行期助手在「类型擦除点」工作（variant 载荷、Option/Result 解包都是 Any），
+      // 返回 Any 是边界事实而非疏漏 —— 只关这一条，其余 strict 规则原样生效。
+      head.push('# mypy: disable-error-code="no-any-return"');
       head.push('from __future__ import annotations');
       head.push('# __DHV_PY_IMPORTS__');
       head.push(...languagePrelude('python'));
@@ -647,8 +757,9 @@ function emitItem(p: P, pi: ProjectedItem, fileItems: ProjectedItem[]): string[]
     case 'enum': return enumDecl(p, item, pi);
     case 'trait': return traitDecl(p, item, pi);
     case 'impl': {
-      // python：固有 impl 的方法已并入同文件 struct 的类体（见 structDecl），不再另出自由函数
-      if (p.lang.id === 'python' && !item.traitSegs?.length
+      // python：impl 的方法已并入同文件 struct 的类体（见 structDecl），不再另出自由函数。
+      // 固有 impl 与 trait impl 同规则（v0.2.73：trait impl 此前漏并 → 方法丢失）。
+      if (p.lang.id === 'python'
         && fileItems.some((f) => f.item.kind === 'struct' && f.item.name === item.typeName)) return [];
       return implDecl(p, item, pi, fileItems);
     }
@@ -670,26 +781,30 @@ function structDecl(p: P, d: A.Item & { kind: 'struct' }, pi: ProjectedItem, fil
   switch (p.lang.id) {
     case 'python': {
       out.push('@dataclass');
-      out.push(`class ${name}:`);
+      out.push(`class ${name}:  # noqa: D101`);
       if (fields.length === 0) out.push('    pass');
       for (const f of fields) out.push(`    ${f.name}: ${p.ty(f.ty)}`);
       // v0.2.55 L-19：interp display 规范 — struct 显示 Pt { x: 1, y: 2 }（dataclass 默认 repr 是 Pt(x=1, y=2)）
       // （f-string 字面大括号必须 {{ }} 转义）
       if (fields.length > 0) {
-        out.push('    def __str__(self):');
+        out.push('    def __str__(self) -> str:  # noqa: D105');
         const parts = fields.map((f) => `${f.name}: {_dhv_str(self.${f.name})}`).join(', ');
         out.push(`        return f"${name} {{ ${parts} }}"`);
       }
       // impl 方法并入类体：emit 按类型名把固有 impl 随 struct 一起投出 —— 此前按名查找只命中
       // struct，impl 选不中，方法静默丢失。无 self 的 fn 是关联函数 → @staticmethod；
       // 调用点约定见 body.ts（`x.m()` 直通 / `T::f()` → `T.f()`）。镜像取整个 impl 块（回写单元）。
+      // v0.2.73：trait impl（impl Trait for T）的方法同样并入类体 —— 此前只并固有 impl，
+      // 生成物调用 `card.summary()` 时类上根本没有该方法（pyright 实测 reportAttributeAccessIssue）
       for (const fi of fileItems) {
         const impl = fi.item;
-        if (impl.kind !== 'impl' || impl.typeName !== name || impl.traitSegs?.length) continue;
+        if (impl.kind !== 'impl' || impl.typeName !== name) continue;
         for (const m of impl.methods) {
           const isStatic = !m.params.some((x) => x.self);
           if (isStatic) out.push('    @staticmethod');
-          out.push(...fnDecl(p, m, fi, !isStatic, name).map((l) => (l.length ? `    ${l}` : l)));
+          // 类体内一律 D102（方法）；fnDecl 对无 self 的关联函数按顶层函数判成 D103 —— 改回。
+          out.push(...fnDecl(p, m, fi, !isStatic, name)
+            .map((l) => (l.length ? `    ${l.replace('# noqa: D103', '# noqa: D102')}` : l)));
         }
       }
       break;
@@ -909,27 +1024,28 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
   const vs = d.variants;
   switch (p.lang.id) {
     case 'python': {
-      out.push(`class ${name}:  # sealed — HSL enum 和类型`);
+      out.push(`class ${name}:  # noqa: D101`);
+      out.push('    # sealed — HSL enum 和类型');
       out.push('    __slots__ = ()');
       out.push('');
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) {
-          out.push(`class ${v.name}(${name}):`);
+          out.push(`class ${v.name}(${name}):  # noqa: D101`);
           out.push('    __slots__ = ()');
           // v0.2.55 L-19：interp display 规范（Rust-Debug 风格）— 无负载变体 → 'Low'
-          out.push(`    def __str__(self):`);
+          out.push(`    def __str__(self) -> str:  # noqa: D105`);
           out.push(`        return '${v.name}'`);
           out.push(`${snakeUpper(v.name)} = ${v.name}()  # 无负载单例`);
           out.push('');
         } else {
           const tupleForm = v.fields && 'tuple' in v.fields;
           out.push('@dataclass');
-          out.push(`class ${v.name}(${name}):`);
+          out.push(`class ${v.name}(${name}):  # noqa: D101`);
           for (const f of vfields) out.push(`    ${f.name}: ${p.ty(f.ty)}`);
           // v0.2.55 L-19：interp display 规范 — South(5) / Rect { w: 3, h: 4 }
           // （f-string 字面大括号必须 {{ }} 转义，插值处不转义）
-          out.push('    def __str__(self):');
+          out.push('    def __str__(self) -> str:  # noqa: D105');
           if (tupleForm) {
             const parts = vfields.map((f) => `{_dhv_str(self.${f.name})}`).join(', ');
             out.push(`        return f"${v.name}(${parts})"`);
@@ -1181,7 +1297,9 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
           out.push(`${snakeUpper(v.name)} = ${v.name}.instance`);
         } else {
           out.push(`class ${v.name} < ${name}`);
-          out.push(`  ${vfields.map((f) => `attr_accessor :${f.name}`).join(', ')}`);
+          // 多个访问器必须写在同一个 attr_accessor 调用里（`attr_accessor :a, attr_accessor :b`
+          // 是语法错误：ruby -c 实测）
+          out.push(`  attr_accessor ${vfields.map((f) => `:${f.name}`).join(', ')}`);
           out.push(`  def initialize(${vfields.map((f) => f.name).join(', ')})`);
           for (const f of vfields) out.push(`    @${f.name} = ${f.name}`);
           out.push('  end');
@@ -1191,8 +1309,10 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       break;
     }
     case 'php': {
+      // 基类不声明构造器：`final private function __construct() {}` 既非法（final+private）
+      // 又会让子类的构造器覆盖失败（php -l 实测 Fatal error: Cannot override final method）
       out.push(`abstract class ${name} {`);
-      out.push(`    final private function __construct() {}`);
+      out.push(`    protected function __construct() {}`);
       out.push('}');
       for (const v of vs) {
         const vfields = variantFields(v);
@@ -1219,13 +1339,16 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, pi: ProjectedItem): string
       break;
     }
     case 'dart': {
-      out.push(`sealed class ${name} {}`);
+      // 基类必须有 const 构造器：子类的 `const X(...)` 会调用 super()，否则
+      // dart analyze 报 "A constant constructor can't call a non-constant super constructor"
+      out.push(`sealed class ${name} { const ${name}(); }`);
       for (const v of vs) {
         const vfields = variantFields(v);
         if (vfields.length === 0) out.push(`class ${v.name} extends ${name} { const ${v.name}(); }`);
         else {
           out.push(`class ${v.name} extends ${name} {`);
-          out.push(`  final ${vfields.map((f) => `${p.ty(f.ty)} ${camel(f.name)}`).join('; final ')}`);
+          // 字段声明行必须以 `;` 结尾（dart format / analyze 实测：Expected to find ';'）
+          out.push(`  final ${vfields.map((f) => `${p.ty(f.ty)} ${camel(f.name)}`).join('; final ')};`);
           out.push(`  const ${v.name}({${vfields.map((f) => `required this.${camel(f.name)}`).join(', ')}});`);
           out.push('}');
         }
@@ -1319,12 +1442,12 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
   const methods = d.items.filter((it): it is A.TraitItem & { fn: A.FnDef } => it.kind === 'fn' || (it.kind === 'sig' && !!it.fn));
   switch (p.lang.id) {
     case 'python': {
-      out.push(`class ${name}(Protocol):  # HSL trait`);
+      out.push(`class ${name}(Protocol):  # noqa: D101 — HSL trait`);
       if (methods.length === 0) out.push('    pass');
       for (const m of methods) {
         const params = m.fn.params.filter((x) => !x.self).map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'Any'}`).join(', ');
         const ret = m.fn.ret ? p.ty(m.fn.ret) : 'None';
-        out.push(`    def ${m.fn.name}(self${params ? ', ' + params : ''}) -> ${ret}: ...`);
+        out.push(`    def ${m.fn.name}(self${params ? ', ' + params : ''}) -> ${ret}: ...  # noqa: D102`);
       }
       break;
     }
@@ -1610,7 +1733,9 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
 
   switch (L) {
     case 'python': {
-      out.push(`${head}${ret}:`);
+      // D102/D103：文档的权威位置是 HSL 源码（镜像围栏即源码本身），生成物不另写 docstring
+      // —— 逐 def 行 noqa（只豁免这一行，其余 D 规则照常）。
+      out.push(`${head}${ret}:  # noqa: ${isMethod ? 'D102' : 'D103'}`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
       if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
       else if (fn.ret && !/None|->\s*$/.test(ret)) { /* python 隐式返回尾表达式 */ }
@@ -1619,7 +1744,14 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
         out.push('# @dhv:generated — 入口守卫（L-15）：直接运行本文件 = 执行 main()，退出码 = 返回值；');
         out.push('# 被 import / exec 消费时不触发（globals().get 防 exec 命名空间缺 __name__ 锭）。');
         out.push("if globals().get('__name__') == '__main__':");
-        out.push(`    raise SystemExit(${fn.name}())`);
+        // 无返回值的入口：先调用再以 0 退出 —— `SystemExit(main())` 把 None 当值用，
+        // mypy strict 报 func-returns-value（生成物实测）。
+        if (!fn.ret || /^None\b/.test(p.ty(fn.ret))) {
+          out.push(`    ${fn.name}()`);
+          out.push('    raise SystemExit(0)');
+        } else {
+          out.push(`    raise SystemExit(${fn.name}())`);
+        }
       }
       break;
     }
@@ -1691,12 +1823,11 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
       if (body === null) {
         out.push(p.unimpl(p.ind, `${fenceName} 未翻译`));
-      } else if (fn.ret && !goBodyEndsWithReturn(body)) {
+      } else if (fn.ret && !goBodyEndsWithReturn(body) && !goTailIfChainReturns(body)) {
         // v1.4.10（真机 go vet 实测）：body 尾已是 return 时再补零值兜底 = unreachable code。
-        // 仅当尾不是 return（如尾表达式为 if 链翻译为分支 return 之外的场景）才补兜底。
-        // 注：if/else 全分支 return 的尾链场景仍会补（go 编译器接受，vet 警告为已知限制）
+        // v0.2.73：尾链 if/else 全分支 return 同样算「已返回」（此前漏判 → vet unreachable）。
         out.push('\treturn' + ` ${goZero(p.ty(fn.ret))}`);
-      } else if (!fn.ret && !goBodyEndsWithReturn(body)) {
+      } else if (!fn.ret && !goBodyEndsWithReturn(body) && !goTailIfChainReturns(body)) {
         out.push('\treturn');
       }
       out.push('}');
@@ -1774,7 +1905,8 @@ export function fnDecl(p: P, fn: A.FnDef, pi: ProjectedItem, isMethod: boolean, 
     }
     case 'powershell': {
       out.push(head);
-      out.push(`    param(${fn.params.filter((x) => !x.self).map((x) => `[${x.ty ? p.ty(x.ty) : 'object'}]$${patternName(x.pat) ?? 'arg'}`).join(', ')})`);
+      // p.ty 对 PowerShell 已返回 `[long]` 形式 —— 外面再套一层就是 `[[long]]`（Parser 实测报错）
+      out.push(`    param(${fn.params.filter((x) => !x.self).map((x) => `${x.ty ? p.ty(x.ty) : '[object]'}$${patternName(x.pat) ?? 'arg'}`).join(', ')})`);
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('}');
@@ -2005,7 +2137,7 @@ function monolithScaffold(p: P, name: string, nodes: A.NodeDecl[]): string[] {
   const L = p.lang.id;
   const fnName = `${snakeLower(name)}_run`;
   if (L === 'python') {
-    out.push(`def ${fnName}():`);
+    out.push(`def ${fnName}() -> None:  # noqa: D103`);
     out.push(`    ${cline(p.lang, '节点实例化（monolith：局部变量）')}`);
     for (const n of nodes) out.push(`    ${n.name} = None  # ${p.ty(n.ty)}`);
     out.push(`    while True:`);
@@ -2054,9 +2186,9 @@ function microkernelScaffold(p: P, name: string, nodes: A.NodeDecl[]): string[] 
   const L = p.lang.id;
   const regName = `${snakeLower(name)}_plugins`;
   if (L === 'python') {
-    out.push(`${regName} = {}  # 事件总线注册表`);
+    out.push(`${regName}: dict[str, Any] = {}  # 事件总线注册表`);
     for (const n of nodes) out.push(`${regName}['${n.name}'] = None  # Plugin 注入位`);
-    out.push(`def ${snakeLower(name)}_run():`);
+    out.push(`def ${snakeLower(name)}_run() -> None:  # noqa: D103`);
     out.push(`    while True:`);
     out.push(`        ${cline(p.lang, '事件总线驱动 AgentLoop（边 = 订阅）')}`);
     out.push(`        break`);

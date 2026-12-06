@@ -19,9 +19,9 @@ import { Interp } from './interp';
 import { Host } from './host';
 import { checkProgram, formatDiags } from './checker';
 import { isEnum, display, debug } from './values';
-import * as A from './ast';
-import { listLangs, LANGS, STATIC_LANGS } from './backends/registry';
+import { LANGS, STATIC_LANGS } from './backends/registry';
 import { emitProgram, type EmittedFile } from './backends/emit';
+import { type FormatMode, type FormatOutcome, formatFailed } from './backends/format';
 import { syncFile } from './backends/sync';
 import { VERSION } from './version';
 
@@ -43,7 +43,10 @@ interface CliArgs {
   quiet: boolean;
   root?: string;
   noValidate?: boolean;
+  format?: FormatMode;
 }
+
+const FORMAT_MODES: readonly FormatMode[] = ['auto', 'off', 'required'];
 
 function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
@@ -81,6 +84,13 @@ function parseArgs(argv: string[]): CliArgs {
       case '--root': args.root = path.resolve(argv[++i]!); break;
       case '--quiet': args.quiet = true; break;
       case '--no-validate': args.noValidate = true; break;
+      case '--format': {
+        const v = argv[++i] as FormatMode;
+        if (!FORMAT_MODES.includes(v)) throw new Error(`--format 只接受 ${FORMAT_MODES.join(' | ')}，收到 "${v}"`);
+        args.format = v;
+        break;
+      }
+      case '--no-format': args.format = 'off'; break;
       case '--help': case '-h': args.cmd = 'help'; break;
       default:
         if (a.startsWith('--')) {
@@ -115,11 +125,16 @@ function usage(): void {
   bun dhv-ts/src/main.ts run <entry.hsl> [options]
       解释执行（入口 = 入口文件中名为 main 的 export fn）
 
-  bun dhv-ts/src/main.ts emit <entry.hsl> --out DIR [--scale MODE] [--no-validate]
+  bun dhv-ts/src/main.ts emit <entry.hsl> --out DIR [--scale MODE] [--no-validate] [--format auto|off|required]
       投射工程仓库：38 后端代码生成 + 静态资源 + manifest.json
       代码目标：struct/enum/trait/impl/fn/graph → 真实目标语言声明 + @dhv:source-map 围栏
       静态目标：block/static → yaml/md/json/toml/ini/xml（{{}} 插值渲染）
       --no-validate：跳过目标语言交叉语法校验
+      --format：生成后调用各语言的官方格式化器（ruff format / prettier / rustfmt / gofmt …，
+                表见 src/backends/formatters.tsv）
+          auto      默认：PATH 上找得到就格式化，找不到在 manifest 如实记 missing
+          required  找不到 = 失败（exit 1）—— CI / 矩阵门禁用
+          off       不格式化（--no-format 同义）
 
   bun dhv-ts/src/main.ts targets
       列出全部 38 个后端语言（tier / 能力级 / 扩展名）
@@ -182,16 +197,20 @@ async function cmdEmit(args: CliArgs): Promise<number> {
   const report = await emitProgram(program, args.out, {
     scale: args.scaleExplicit ? args.scale : undefined,
     validate: !args.noValidate,
+    format: args.format ?? 'auto',
   });
   const entryScale = program.files.get(program.entry)?.scale?.mode;
   const scale = report.scale;
   console.log(`\n投射模式：scale = ${scale}${entryScale ? '' : '（未声明，默认）'} · 入口 ${path.basename(program.entry)}`);
   const tally = { tool: 0, heuristic: 0, none: 0, fail: 0 };
+  // 格式化计数（auto 下 missing 不是失败；required 下由 formatFailed 决定退出码）
+  const fmt: Record<FormatOutcome['status'], number> = { formatted: 0, unchanged: 0, missing: 0, error: 0, none: 0, off: 0 };
   for (const f of report.files) {
     const v = validationLabel(f.validation);
     tally[v.kind]++;
+    fmt[f.format.status]++;
     const fb = f.contract_fallbacks ? `（${f.contract_fallbacks.join(', ')} 回退 contract）` : '';
-    console.log(`  ${f.path.padEnd(34)} ${f.lang.padEnd(12)} ${f.tier.padEnd(9)} ${String(f.bytes).padStart(7)} B  ← ${f.items.join(', ')}${fb}${v.text}`);
+    console.log(`  ${f.path.padEnd(34)} ${f.lang.padEnd(12)} ${f.tier.padEnd(9)} ${String(f.bytes).padStart(7)} B  ← ${f.items.join(', ')}${fb}${v.text}${formatLabel(f.format)}`);
   }
   for (const w of report.warnings) console.log(`  ⚠ ${w}`);
   // 非告警提示（如未投射到该后端的 impl 块）：如实可见，不计入退出码
@@ -200,10 +219,37 @@ async function cmdEmit(args: CliArgs): Promise<number> {
   if (tally.heuristic > 0) parts.push(`${tally.heuristic} 个仅括号平衡检查`);
   if (tally.none > 0) parts.push(`${tally.none} 个未校验`);
   if (tally.fail > 0) parts.push(`${tally.fail} 个语法失败`);
-  const mark = report.files.some((f) => !f.validation.ok) || report.warnings.length > 0 ? '✗' : '✓';
-  console.log(`\n${mark} emit 完成：${report.files.length} 个文件（${parts.join(' · ')}）+ manifest.json → ${args.out}（${Date.now() - t0} ms）`);
+  const formatMode = args.format ?? 'auto';
+  if (formatMode !== 'off') {
+    const done = fmt.formatted + fmt.unchanged;
+    const fps: string[] = [`${done} 个经官方格式化器`];
+    if (fmt.formatted > 0) fps.push(`其中 ${fmt.formatted} 个被改写`);
+    if (fmt.missing > 0) fps.push(`${fmt.missing} 个格式化器缺席`);
+    if (fmt.none > 0) fps.push(`${fmt.none} 个无单文件格式化器`);
+    if (fmt.error > 0) fps.push(`${fmt.error} 个格式化出错`);
+    parts.push(fps.join(' · '));
+  }
+  const formatBad = report.files.filter((f) => formatFailed(f.format));
+  const mark = report.files.some((f) => !f.validation.ok) || report.warnings.length > 0 || (formatMode === 'required' && formatBad.length > 0) ? '✗' : '✓';
+  console.log(`\n${mark} emit 完成（--format ${formatMode}）：${report.files.length} 个文件（${parts.join(' · ')}）+ manifest.json → ${args.out}（${Date.now() - t0} ms）`);
+  if (formatMode === 'required' && formatBad.length > 0) {
+    for (const f of formatBad) console.error(`  ✗ 格式化 ${f.format.status}：${f.path} · ${f.format.tool}${f.format.detail ? `：${f.format.detail}` : ''}`);
+    return 1;
+  }
   if (report.warnings.length > 0) return 1;
   return report.files.some((f) => !f.validation.ok) ? 1 : 0;
+}
+
+/** 格式化结果标签（与 validationLabel 同风格：工具真跑过 / 如实标注，不冒充） */
+function formatLabel(f: FormatOutcome): string {
+  switch (f.status) {
+    case 'formatted': return ` · 格式✓ ${f.tool}（已改写）`;
+    case 'unchanged': return ` · 格式✓ ${f.tool}`;
+    case 'missing': return ` · 未格式化（缺 ${f.tool}${f.detail && !f.detail.startsWith('PATH') ? `：${f.detail}` : ''}）`;
+    case 'error': return ` · 格式✗ ${f.tool}${f.detail ? `：${f.detail.slice(0, 100)}` : ''}`;
+    case 'none': return '';
+    case 'off': return '';
+  }
 }
 
 async function cmdTargets(): Promise<number> {

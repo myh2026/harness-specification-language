@@ -11,8 +11,9 @@ import * as A from '../ast';
 import { LoadedProgram } from '../linker';
 import { Interp } from '../interp';
 import { getLang, isStaticLangId, codegenTier } from './registry';
-import { emitFile, emitTypeDeclOnly, ProjectedItem, EmitCtx, javaWrapperOf, camel } from './decls';
+import { emitFile, emitTypeDeclOnly, ProjectedItem, EmitCtx, camel } from './decls';
 import { validateGeneratedFile, validateStaticGeneratedFile } from './validate';
+import { FormatMode, FormatOutcome, formatAll } from './format';
 import { VERSION } from '../version';
 
 // ---------------------------------------------------------------------------
@@ -361,12 +362,31 @@ function snakeUpperLocal(s: string): string {
   return s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
 }
 
-/** rust 模块路径约定：crate::<目录链>::<stem>（要求各段为合法 rust 标识符） */
-function rustModulePath(targetFile: string): string | null {
-  const parts = targetFile.replace(/\.rs$/, '').split('/').filter(Boolean);
+/**
+ * rust 模块路径约定：crate::<相对 crate 根的目录链>::<stem>。
+ * v0.2.73：base = 该语言全部产物的最深公共目录（= 脚手架 crate 根），
+ * 此前用相对产物根的全路径（`gen/rust/x.rs` → `crate::gen::rust::x`），
+ * 脚手架的 crate 根在 `gen/rust/`，`crate::gen` 不存在 —— 真机 rustc E0433。
+ */
+function rustModulePath(targetFile: string, base = ''): string | null {
+  const rel = base && targetFile.startsWith(base + '/') ? targetFile.slice(base.length + 1) : targetFile;
+  const parts = rel.replace(/\.rs$/, '').split('/').filter(Boolean);
   if (parts.length === 0) return null;
   for (const p of parts) if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(p)) return null;
   return parts.join('::');
+}
+
+/** 该语言全部产物的最深公共目录（rust 脚手架的 crate 根） */
+function commonDirOf(files: string[]): string {
+  const dirs = files.map((f) => f.split('/').slice(0, -1));
+  if (dirs.length === 0) return '';
+  let common = dirs[0]!;
+  for (const d of dirs.slice(1)) {
+    let i = 0;
+    while (i < common.length && i < d.length && common[i] === d[i]) i++;
+    common = common.slice(0, i);
+  }
+  return common.join('/');
 }
 
 /**
@@ -383,6 +403,7 @@ function rustModulePath(targetFile: string): string | null {
 function importHeaderForFnDeps(
   agg: { lang: string; items: ProjectedItem[] },
   relPath: string,
+  rustBase: string,
   fnLoc: Map<string, Map<string, { path: string }>>,
   variantLoc: Map<string, Map<string, { path: string }>>,
   programCallables: Set<string>,
@@ -402,7 +423,9 @@ function importHeaderForFnDeps(
   // 本文件枚举项的变体是本地可见的（变体类/工厂生成在同一文件）
   const localVariants = new Set<string>();
   for (const pi of agg.items) {
-    if (pi.kind === 'enum') for (const v of pi.item.variants) localVariants.add(v.name);
+    // ProjectedItem 的 kind 是投射侧标签，TS 无法据此窄化 item 联合；此处按
+    // kind === 'enum' 的语义前提取变体表（运行期由投射侧保证）。
+    if (pi.kind === 'enum') for (const v of (pi.item as Extract<A.Item, { kind: 'enum' }>).variants) localVariants.add(v.name);
   }
   // 变体接线仅展平裸名的语言；fn/常量接线全活体语言适用
   const flattensVariants = langId === 'python' || langId === 'typescript' || langId === 'javascript';
@@ -470,7 +493,7 @@ function importHeaderForFnDeps(
     }
     case 'rust': {
       for (const [src, names] of srcEntries) {
-        const mod = rustModulePath(src);
+        const mod = rustModulePath(src, rustBase);
         if (mod) out.push(`use crate::${mod}::{${names.join(', ')}};`);
         else warnings.push(`X-3：${relPath} 引用函数/常量 ${names.join(', ')}（${src} 不是合法 rust 模块路径，需手动 use 接线）`);
       }
@@ -523,6 +546,7 @@ function warnTopLevelTypeRefs(
 function importHeaderForTypeDeps(
   agg: { lang: string; items: ProjectedItem[] },
   relPath: string,
+  rustBase: string,
   typeLoc: Map<string, Map<string, { path: string; pi: ProjectedItem }>>,
   allTypes: Map<string, ProjectedItem>,
   ctx: EmitCtx,
@@ -600,7 +624,7 @@ function importHeaderForTypeDeps(
     }
     case 'rust': {
       for (const [src, names] of srcEntries) {
-        const mod = rustModulePath(src);
+        const mod = rustModulePath(src, rustBase);
         if (mod) out.push(`use crate::${mod}::{${names.join(', ')}};`);
         else warnings.push(`X-3：${relPath} 引用 ${names.join(', ')}（${src} 不是合法 rust 模块路径，需手动 use 接线）`);
       }
@@ -657,6 +681,8 @@ export interface EmittedFile {
   // 本字段记录该文件内未活体翻译的项 —— CI 可断言 !contract_fallbacks）
   contract_fallbacks?: string[];
   validation: { ok: boolean; tool: string; detail?: string };
+  // v0.2.73：官方格式化器结果（auto 模式下工具缺席 = missing，如实进 manifest）
+  format: FormatOutcome;
 }
 
 export interface EmitReport {
@@ -698,7 +724,7 @@ function buildItemLineMap(ast: A.File): Map<A.Item, string[]> {
 export async function emitProgram(
   program: LoadedProgram,
   outDir: string,
-  opts: { scale?: string; validate?: boolean } = {},
+  opts: { scale?: string; validate?: boolean; format?: FormatMode } = {},
 ): Promise<EmitReport> {
   const warnings: string[] = [];
   const notices: string[] = [];
@@ -725,10 +751,15 @@ export async function emitProgram(
   const byPath = new Map<string, Agg>();
   const entryDir = path.dirname(program.entry);
 
-  // 同模块内该类型的固有 impl（非 trait impl）。struct 与 `impl T` 同名 `T` —— 按名查找只能
-  // 命中其一（此前 find 永远命中 struct，impl 选不中，方法静默丢失），故随类型一起带出。
-  const inherentImplsOf = (ast: A.File, typeName: string, exclude: A.Item): A.Item[] =>
-    ast.items.filter((it) => it !== exclude && it.kind === 'impl' && !it.traitSegs?.length && it.typeName === typeName);
+  // 同模块内该类型的全部 impl（固有 impl 在前，trait impl 在后）。struct 与 `impl T` 同名 `T` ——
+  // 按名查找只能命中其一（此前 find 永远命中 struct，impl 选不中，方法静默丢失），故随类型一起带出。
+  // v0.2.73：trait impl（`impl Summary for TaskCard`）同样随类型带出 —— 此前被过滤掉，
+  // 生成物里 `card.summary()` 直接 AttributeError（pyright reportAttributeAccessIssue 实测）。
+  const implsOf = (ast: A.File, typeName: string, exclude: A.Item): A.Item[] =>
+    ast.items
+      .filter((it) => it !== exclude && it.kind === 'impl' && it.typeName === typeName)
+      .sort((a, b) => Number(Boolean((a as A.Item & { kind: 'impl' }).traitSegs?.length))
+        - Number(Boolean((b as A.Item & { kind: 'impl' }).traitSegs?.length)));
 
   const resolveTarget = (name: string, fromAst: A.File): { item: A.Item; module: string; impls: A.Item[] } | null => {
     // 本文件
@@ -737,7 +768,7 @@ export async function emitProgram(
         : it.kind === 'graph' ? it.graph.name
         : it.kind === 'impl' ? it.typeName
         : (it as { name?: string }).name) === name);
-    if (local) return { item: local, module: fromAst.file, impls: inherentImplsOf(fromAst, name, local) };
+    if (local) return { item: local, module: fromAst.file, impls: implsOf(fromAst, name, local) };
     // import 链跨模块（P3 允许经 import 投射）
     for (const [mf, mAst] of program.files) {
       if (mf === fromAst.file) continue;
@@ -745,7 +776,7 @@ export async function emitProgram(
         ((it.kind === 'fn' || it.kind === 'graph' || it.kind === 'blockres' || it.kind === 'struct' || it.kind === 'enum' || it.kind === 'trait' || it.kind === 'impl' || it.kind === 'const' || it.kind === 'typealias')
           && (it.kind === 'fn' ? it.fn.name : it.kind === 'graph' ? it.graph.name : it.kind === 'impl' ? it.typeName : (it as { name: string }).name) === name)
           && it.exported);
-      if (found) return { item: found, module: mf, impls: inherentImplsOf(mAst, name, found) };
+      if (found) return { item: found, module: mf, impls: implsOf(mAst, name, found) };
     }
     return null;
   };
@@ -767,6 +798,7 @@ export async function emitProgram(
     if (resolved.item.kind !== 'struct') return;
     const langSpec = getLang(langId);
     for (const impl of resolved.impls) {
+      if (impl.kind !== 'impl') continue; // resolved.impls 为 A.Item[]，按 impl 项语义使用
       if (langSpec?.projectsImpl) {
         items.push({ item: impl, module: resolved.module, kind: 'impl', name: resolved.item.name });
       } else if ((langSpec?.body === 'full' || langSpec?.body === 'logic') && impl.methods.length > 0) {
@@ -849,7 +881,7 @@ export async function emitProgram(
             continue;
           }
           const ruleItems: ProjectedItem[] = [{ item: it, module: ast.file, kind: it.kind, name }];
-          attachImpls(ruleItems, { item: it, module: ast.file, impls: inherentImplsOf(ast, name, it) }, rule.lang);
+          attachImpls(ruleItems, { item: it, module: ast.file, impls: implsOf(ast, name, it) }, rule.lang);
           byPath.set(outPath, { lang: rule.lang, items: ruleItems, span: rule.span });
         }
       }
@@ -917,7 +949,7 @@ export async function emitProgram(
     for (const pi of agg.items) {
       if (pi.kind === 'enum') {
         if (!variantLoc.has(agg.lang)) variantLoc.set(agg.lang, new Map());
-        for (const v of pi.item.variants) {
+        for (const v of (pi.item as Extract<A.Item, { kind: 'enum' }>).variants) {
           variantLoc.get(agg.lang)!.set(v.name, { path: relPath });
           const unit = !v.fields || ('named' in v.fields ? v.fields.named.length === 0 : v.fields.tuple.length === 0);
           if (unit) variantLoc.get(agg.lang)!.set(snakeUpperLocal(v.name), { path: relPath });
@@ -926,9 +958,21 @@ export async function emitProgram(
     }
   }
 
+  // 每种语言的 crate / 产物根：全部产物的最深公共目录（rust 跨文件 use 的模块根）
+  const langBases = new Map<string, string>();
+  {
+    const byLang = new Map<string, string[]>();
+    for (const [rel, a] of byPath) {
+      if (isStaticLangId(a.lang)) continue;
+      byLang.set(a.lang, [...(byLang.get(a.lang) ?? []), rel]);
+    }
+    for (const [lang, files] of byLang) langBases.set(lang, commonDirOf(files));
+  }
+
   for (const [relPath, agg] of byPath) {
     const abs = path.resolve(outDir, relPath);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
+    const langBase = langBases.get(agg.lang) ?? '';
     let text: string;
     if (isStaticLangId(agg.lang)) {
       // 静态资源：blockres 渲染（{{}} 插值已固化）
@@ -941,12 +985,19 @@ export async function emitProgram(
       text = typeof hit?.value === 'string'
         ? hit.value
         : await interp.renderBlockres(hit?.value as { __blockres: true; item: A.Item; module: string });
+      // markdown：块内容在 HSL 里按代码缩进书写，投射后去公共缩进（否则标题行带 4 空格
+      // 变成代码块 —— markdownlint MD041 实测「首行必须是 h1」）
+      if (agg.lang === 'markdown') {
+        const lines = text.split('\n');
+        const indents = lines.filter((l) => l.trim().length > 0).map((l) => /^\s*/.exec(l)![0].length);
+        const cut = indents.length > 0 ? Math.min(...indents) : 0;
+        text = lines.map((l) => (l.trim().length > 0 ? l.slice(cut) : l)).join('\n');
+      }
     } else {
       // 代码目标：decls 打印器
       const lang = getLang(agg.lang)!;
       const ctxModule = path.relative(entryDir, agg.items[0]!.module);
       const firstModuleAst = program.files.get(agg.items[0]!.module)!;
-      const lineMap = lineMaps.get(agg.items[0]!.module)!;
       // hslLinesOf：跨模块项按各自源文件切片
       const perItemLines = new Map<A.Item, string[]>();
       for (const pi of agg.items) {
@@ -977,11 +1028,11 @@ export async function emitProgram(
       };
       // ---- 跨文件依赖接线：类型（v0.2.4）+ 函数/常量/枚举变体（v0.2.51）----
       const fnDepHeader = importHeaderForFnDeps(
-        agg, relPath, fnLoc, variantLoc, programCallables, knownEnums, ctx, warnings,
+        agg, relPath, langBase, fnLoc, variantLoc, programCallables, knownEnums, ctx, warnings,
       );
       const extraHeader = [
         ...importHeaderForTypeDeps(
-          agg, relPath, typeLoc, allTypes, ctx, warnings,
+          agg, relPath, langBase, typeLoc, allTypes, ctx, warnings,
         ),
         ...fnDepHeader.lines,
       ];
@@ -1004,7 +1055,21 @@ export async function emitProgram(
         ? { contract_fallbacks: contractFallbacksOf(text) }
         : {}),
       validation: { ok: true, tool: 'none' },
+      format: { status: 'off', tool: '—' },
     });
+  }
+
+  // 官方格式化（Lint 第 1 层）：写盘之后、交叉语法校验之前 —— 校验看到的必须是
+  // 最终落盘的内容。auto（默认）找不到工具如实记 missing；required 缺席 = 失败。
+  const formatMode: FormatMode = opts.format ?? 'auto';
+  const formatResults = await formatAll(
+    files.map((f) => ({ abs: path.resolve(outDir, f.path), lang: f.lang })),
+    formatMode,
+  );
+  for (const file of files) {
+    const abs = path.resolve(outDir, file.path);
+    file.format = formatResults.get(abs) ?? { status: 'off', tool: '—' };
+    file.bytes = fs.statSync(abs).size;
   }
 
   // 交叉语法校验（Lint 第 2 层：目标语言真实工具链）
@@ -1034,6 +1099,9 @@ export async function emitProgram(
       syntax_check: f.validation.ok ? 'pass' : 'fail',
       syntax_tool: f.validation.tool,
       syntax_detail: f.validation.detail,
+      format_status: f.format.status,
+      format_tool: f.format.tool,
+      format_detail: f.format.detail,
     })),
     warnings,
     ...(notices.length > 0 ? { notices } : {}),

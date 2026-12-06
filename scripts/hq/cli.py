@@ -1,0 +1,330 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+"""命令行：``uv run python -m hq [选项]``.
+
+默认跑四份门禁语料 × 两个引擎车道（dhv-ts / dhv）× 全部后端语言。
+退出码：0 = 棘轮通过；1 = 有基线外的失败（``--strict`` 下任一失败或缺席）；
+2 = 用法或环境错误。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+from . import report
+from .engine import FAIL, MISSING, PASS, Runner, tool_env
+from .table import KINDS, LANGS, REPO
+
+DEFAULT_CORPORA: tuple[tuple[str, str], ...] = (
+    ("kernel-tour", "toolchain/dhv-ts/examples/kernel-tour.hsl"),
+    ("pattern-tour", "toolchain/dhv-ts/examples/pattern-tour.hsl"),
+    ("agent", "toolchain/examples/backends-demo/agent.hsl"),
+    ("dsh", "toolchain/examples/dsh/dsh.hsl"),
+)
+DEFAULT_BASELINE = REPO / "tests" / "hq-baseline.json"
+# 工具链根下的已知可执行目录（相对路径；存在的才并入 PATH）。顺序 = 优先级。
+TOOLCHAIN_SUBDIRS: tuple[str, ...] = (
+    "hq/bin",
+    "hq/dotnet-tools",
+    "hq/gems/bin",
+    "hq/npm/node_modules/.bin",
+    "go/go/bin",
+    "dotnet",
+    "llvm/clang+llvm-*/bin",
+    "dart/dart-sdk/bin",
+    "kotlinc/kotlinc/bin",
+    "zig/zig-*-windows-*",
+    "dmd/dmd2/windows/bin",
+    "scala-cli",
+    "scalafmt",
+    "hlint/hlint-*",
+    "julia/julia-*/bin",
+    "nickel",
+    "mm/shell/bin",
+    "mm/ruby/bin",
+    "mm/ruby/Library/bin",
+    "mm/php/Library/bin",
+    "mm/lua/Library/bin",
+    "mm/r/Scripts",
+    "mm/r/bin",
+    "mm/r/Library/bin",
+    "mm/ocaml/Library/bin",
+    "mm/erlang/bin",
+)
+
+
+def toolchain_dirs(root: Path) -> list[Path]:
+    """工具链根下实际存在的可执行目录（通配段展开，保持声明顺序）.
+
+    Args:
+        root: 工具链根目录（如 D:/cccp/hsl-build）。
+
+    Returns:
+        目录列表（只含有存在的）。
+    """
+    out: list[Path] = []
+    for pattern in TOOLCHAIN_SUBDIRS:
+        if "*" in pattern:
+            out += sorted(p for p in root.glob(pattern) if p.is_dir())
+        else:
+            candidate = root / pattern
+            if candidate.is_dir():
+                out.append(candidate)
+    return out
+
+
+CACHE_SUBDIRS = (
+    "go-build",
+    "gopath",
+    "gotmp",
+    "dotnet-home",
+    "nuget/packages",
+    "julia",
+    "coursier",
+)
+
+
+def dhv_path() -> Path:
+    """Rust 引擎 dhv 可执行文件的默认位置（随平台取扩展名）.
+
+    Returns:
+        release 构建的 dhv 路径。
+    """
+    exe = REPO / "toolchain" / "dhv" / "target" / "release" / "dhv"
+    return exe.with_suffix(".exe") if os.name == "nt" else exe  # pragma: no branch
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """构造参数解析器.
+
+    Returns:
+        配置完成的 ``ArgumentParser``。
+    """
+    ap = argparse.ArgumentParser(prog="python -m hq", description="HSL 生成物 38 语言质量矩阵")
+    ap.add_argument(
+        "--corpus", action="append", metavar="NAME=ENTRY", help="语料（可重复；默认四份门禁语料）"
+    )
+    ap.add_argument("--lane", action="append", choices=("ts", "rust"), help="引擎车道（可重复）")
+    ap.add_argument("--lang", action="append", choices=LANGS, help="只跑这些语言（可重复）")
+    ap.add_argument("--work", type=Path, help="工作目录（默认 <repo>/.hsl-runs/hq-matrix）")
+    ap.add_argument(
+        "--cache-root", type=Path, help="工具链缓存根目录（cargo / go / dotnet / julia … 全落这里）"
+    )
+    ap.add_argument("--tools", type=Path, help="jar / phar 工具根目录（HSL_HQ_TOOLS）")
+    ap.add_argument("--path", type=Path, action="append", help="追加到 PATH 前面的目录（可重复）")
+    ap.add_argument(
+        "--tools-root",
+        type=Path,
+        default=Path(os.environ.get("HSL_HQ_TOOLS_ROOT", ""))
+        if os.environ.get("HSL_HQ_TOOLS_ROOT")
+        else None,
+        help="工具链根目录（自动把其中已知的 bin 目录并入 PATH；默认 $HSL_HQ_TOOLS_ROOT）",
+    )
+    ap.add_argument(
+        "--baseline",
+        type=Path,
+        default=DEFAULT_BASELINE,
+        help="基线文件（默认 tests/hq-baseline.json）",
+    )
+    ap.add_argument("--update-baseline", action="store_true", help="把当前未通过集合写回基线文件")
+    ap.add_argument("--json", type=Path, help="机读报告输出位置（默认 <work>/report.json）")
+    ap.add_argument("--dhv", type=Path, default=dhv_path(), help="dhv 可执行文件")
+    ap.add_argument("--strict", action="store_true", help="任一失败或缺席即判定失败")
+    ap.add_argument("--verbose", action="store_true", help="打印每条失败的输出摘要")
+    return ap
+
+
+def parse_corpora(spec: Sequence[str] | None) -> list[tuple[str, str]]:
+    """解析 ``--corpus NAME=ENTRY``；未给出时用默认四份.
+
+    Args:
+        spec: ``--corpus`` 的原始取值列表。
+
+    Returns:
+        ``(语料名, 入口路径)`` 列表。
+
+    Raises:
+        ValueError: 条目缺 ``=``。
+    """
+    if not spec:
+        return list(DEFAULT_CORPORA)
+    out = []
+    for item in spec:
+        name, sep, entry = item.partition("=")
+        if not sep or not name or not entry:
+            raise ValueError(f"--corpus 需要 NAME=ENTRY 形式，收到 {item!r}")
+        out.append((name, entry))
+    return out
+
+
+def load_baseline(path: Path) -> report.Baseline:
+    """读取基线文件（不存在 = 空基线）.
+
+    Args:
+        path: 基线文件路径。
+
+    Returns:
+        已知未通过集合（键 → ``fail`` / ``missing``）。
+    """
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {str(k): str(v) for k, v in data.items()}
+
+
+def dump_baseline(summary: Mapping[str, Mapping[str, str]]) -> str:
+    """把当前未通过集合序列化成基线文本（按键排序，便于 diff）.
+
+    Args:
+        summary: ``report.aggregate`` 的输出。
+
+    Returns:
+        JSON 文本。
+    """
+    current = {
+        report.key(lang, check): status
+        for lang, cells in summary.items()
+        for check, status in cells.items()
+        if status != PASS
+    }
+    return json.dumps(dict(sorted(current.items())), ensure_ascii=False, indent=1) + "\n"
+
+
+def build_runner(args: argparse.Namespace) -> Runner:
+    """按命令行参数构造默认执行器（PATH、缓存目录、``HSL_HQ_TOOLS``）.
+
+    Args:
+        args: 解析后的参数。
+
+    Returns:
+        就绪的执行器。
+    """
+    base = dict(os.environ)
+    # 仓库自带的工具目录（uv 管理的 Python 工具 + bun 管理的 node 工具）
+    prefix: list[Path] = [
+        p
+        for p in (REPO / ".venv" / "Scripts", REPO / "toolchain" / "node_modules" / ".bin")
+        if p.is_dir()
+    ]
+    prefix += list(args.path or [])
+    if args.tools_root:  # 工具链根：把已知的 bin 目录并入 PATH（shell 不必手工拼一长串）
+        prefix += toolchain_dirs(args.tools_root)
+    # 前缀为空也成立：join 后等价于原 PATH
+    base["PATH"] = os.pathsep.join([str(p) for p in [*prefix, base.get("PATH", "")]])
+    if args.cache_root:
+        for sub in CACHE_SUBDIRS:
+            (args.cache_root / sub).mkdir(parents=True, exist_ok=True)
+    tools = args.tools.as_posix() if args.tools else None
+    env = {**base, **tool_env(args.cache_root, tools)}
+    # dotnet 工具（csharpier / fantomas 的 apphost）按 DOTNET_ROOT 找运行时，不查 PATH
+    if dotnet := shutil.which("dotnet", path=env.get("PATH")):  # pragma: no branch
+        env.setdefault("DOTNET_ROOT", str(Path(dotnet).parent))
+    return Runner(env=env)
+
+
+def run(args: argparse.Namespace, runner: Runner, lines: list[str] | None = None) -> int:
+    """矩阵主流程：emit → 检查 → 聚合 → 棘轮判定 → 输出.
+
+    Args:
+        args: 解析后的参数。
+        runner: 执行器。
+        lines: 文本输出收集列表（``None`` = 打印到标准输出；测试注入）。
+
+    Returns:
+        进程退出码（0 / 1 / 2）。
+
+    Raises:
+        ValueError: ``--corpus`` 格式不对。
+    """
+    emit: Callable[[str], object] = print if lines is None else lines.append
+    corpora = parse_corpora(args.corpus)
+    lanes = args.lane or ["ts", "rust"]
+    langs = set(args.lang or LANGS)
+    work = args.work or REPO / ".hsl-runs" / "hq-matrix"
+    scratch = work / "scratch"
+
+    groups, errors, results = [], [], []
+    for name, entry in corpora:
+        for lane in lanes:
+            try:
+                emitted = runner.emit(work, name, (REPO / entry).resolve(), lane, args.dhv)
+            except (RuntimeError, ValueError, TypeError, OSError, KeyError) as err:
+                errors.append(f"{name} / {lane}：{err}")
+                continue
+            # 检查表与后端注册表不一致（manifest 里出现表外语言）如实报错，不静默跳过
+            unknown = {g.lang for g in emitted} - set(LANGS)
+            errors += [f"{name} / {lane}：语言 {lang} 不在检查表里" for lang in sorted(unknown)]
+            groups += [g for g in emitted if g.lang in langs]
+    for group in groups:
+        results += runner.check_group(group, scratch)
+
+    summary = report.aggregate(results)
+    baseline = {} if args.update_baseline else load_baseline(args.baseline)
+    problems = errors + report.ratchet(summary, baseline, strict=args.strict)
+    if args.update_baseline:
+        dumped = dump_baseline(summary)
+        args.baseline.parent.mkdir(parents=True, exist_ok=True)
+        args.baseline.write_text(dumped, encoding="utf-8")
+        emit(f"基线已更新：{args.baseline}（{len(dumped.splitlines()) - 1} 条）")
+
+    for row in report.render(summary, KINDS).splitlines():
+        emit(row)
+    tally = [sum(1 for r in results if r.status == t) for t in (PASS, MISSING, FAIL)]
+    emit("")
+    emit(
+        f"共 {len(groups)} 组产物 · {len(results)} 条检查："
+        f"{tally[0]} 通过 · {tally[1]} 工具缺席 · {tally[2]} 失败"
+    )
+    for name in report.stale(summary, baseline):
+        emit(f"ℹ 基线过期（已不再成立，可收紧）：{name}")
+    if args.verbose:
+        for name, items in report.failures(results).items():
+            head = items[0]
+            emit("")
+            emit(
+                f"--- {name}（{len(items)} 组未通过，{head.status}）"
+                f"{head.corpus}/{head.lane}/{head.group}"
+            )
+            if head.detail:
+                emit(head.detail)
+    report_path = args.json or work / "report.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(
+        report.to_json(summary, results, problems, strict=args.strict), encoding="utf-8"
+    )
+    emit("")
+    emit(f"报告：{report_path}")
+    if problems:
+        emit("✗ 矩阵门禁未通过：")
+        for problem in problems:
+            emit(f"  - {problem}")
+        return 1
+    emit("✓ 矩阵门禁通过")
+    return 0
+
+
+def main(
+    argv: Sequence[str] | None = None, runner_factory: Callable[[Runner], Runner] | None = None
+) -> int:
+    """命令行入口.
+
+    Args:
+        argv: 参数列表（默认取 ``sys.argv[1:]``）。
+        runner_factory: 替换默认执行器的工厂（测试注入）。
+
+    Returns:
+        进程退出码（0 / 1 / 2）。
+    """
+    args = build_parser().parse_args(argv)
+    default = build_runner(args)
+    try:
+        return run(args, runner_factory(default) if runner_factory else default)
+    except (ValueError, OSError, json.JSONDecodeError) as err:
+        print(f"错误：{err}", file=sys.stderr)
+        return 2

@@ -571,7 +571,14 @@ export const RESULT_METHODS: Record<string, BuiltinMethod> = {
   // v0.2.58（B-6）：unwrap_or_else / unwrap_err 缺失 —— Option 侧早有
   // unwrap_or_else 而 Result 侧没有（同族不对称）；unwrap_err 是测试与错误
   // 检视路径的常用写法，Ok 时报运行期错误（Rust panic 的对应物）。
-  unwrap_or_else: { fn: async (r, a, ctx) => (isResult(r) && r.variant === 'Ok' ? enumPayload(r) : await ctx.call(a[0]!, [enumPayload(r)])) },
+  // unwrap_or_else：Err(e) → 以 e 调用闭包。分派入口（builtinMethodFor）保证接收者
+  // 是 Result；此处显式窄化，非 Result 不可能到达（到达即明确报错而非取垃圾载荷）。
+  unwrap_or_else: {
+    fn: async (r, a, ctx) => {
+      if (!isResult(r)) throwRuntime(`unwrap_or_else：接收者不是 Result（${display(r)}）`);
+      return r.variant === 'Ok' ? enumPayload(r) : await ctx.call(a[0]!, [enumPayload(r)]);
+    },
+  },
   unwrap_err: { fn: (r) => (isResult(r) && r.variant === 'Err' ? enumPayload(r) : throwRuntime(`unwrap_err：Ok(${display(isResult(r) ? enumPayload(r) : r)})`)) },
 };
 

@@ -14,8 +14,12 @@ use crate::codegen::{CodegenBackend, CodegenContext};
 pub struct YamlBackend;
 
 impl CodegenBackend for YamlBackend {
-    fn lang(&self) -> &'static str { "yaml" }
-    fn is_static_backend(&self) -> bool { true }
+    fn lang(&self) -> &'static str {
+        "yaml"
+    }
+    fn is_static_backend(&self) -> bool {
+        true
+    }
     // 插值走 trait 默认实现（const 表编译期求值 + 运行期占位符，N4/N5）
 }
 
@@ -26,8 +30,12 @@ impl CodegenBackend for YamlBackend {
 pub struct MarkdownBackend;
 
 impl CodegenBackend for MarkdownBackend {
-    fn lang(&self) -> &'static str { "markdown" }
-    fn is_static_backend(&self) -> bool { true }
+    fn lang(&self) -> &'static str {
+        "markdown"
+    }
+    fn is_static_backend(&self) -> bool {
+        true
+    }
     // 插值走 trait 默认实现（const 表编译期求值 + 运行期占位符，N4/N5）
 }
 
@@ -38,10 +46,18 @@ impl CodegenBackend for MarkdownBackend {
 pub struct JsonBackend;
 
 impl CodegenBackend for JsonBackend {
-    fn lang(&self) -> &'static str { "json" }
-    fn is_static_backend(&self) -> bool { true }
+    fn lang(&self) -> &'static str {
+        "json"
+    }
+    fn is_static_backend(&self) -> bool {
+        true
+    }
 
-    fn emit_static_resource(&self, ctx: &CodegenContext, res: &StaticResourceDef) -> Result<String, String> {
+    fn emit_static_resource(
+        &self,
+        ctx: &CodegenContext,
+        res: &StaticResourceDef,
+    ) -> Result<String, String> {
         // JSON 后端：验证体是合法 JSON（插值后）并规范化缩进
         let mut raw = String::new();
         for part in &res.content {

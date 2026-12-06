@@ -1,0 +1,33 @@
+// 值域语料 13（v0.2.73）：控制流位 —— if/else 链、if-let + else、while 条件、
+// while-let、for 范围（含 ..= 与带后缀上界）、loop + break 带值、块尾表达式、
+// return 带值、match 守卫、try / await 操作数
+// （dhv 侧 `while` 条件此前不进 dump；dhv-ts 侧 `if` 分支遍历器会直接 TypeError ——
+//   两侧各自的盲区被这组语料同时关上）
+fn classify(n: i64) -> i64 {
+  if n < 10 { 1 } else if n < 20 { 2 } else if n < 30 { 3 } else { 4 }
+}
+
+fn early(n: i64) -> i64 {
+  if n == 7 { return 70; }
+  71
+}
+
+fn main() {
+  let opt: Option<i64> = Some(35);
+  if let Some(v) = opt { let a = v + 100; } else { let b = 200; }
+  let mut i = 0;
+  while i < 250 { i = i + 1; }
+  while let Some(x) = opt { let c = x * 2; break; }
+  for j in 0..12 { let d = j + 300; }
+  for k in 0..=40u8 { let e = k; }
+  for (p, q) in pairs { let f = p + q + 400; }
+  let r = loop { break 77; };
+  let t = { 111; 222 };
+  let m = match opt { Some(v) if v > 300 => 500, _ => 600 };
+  let ab = async { let q = 31; 32 };
+  let tr = fetch(5)?;
+  let aw = fetch(6).await;
+  let mut buf = Vec::new();
+  for ch in "abc".chars() { buf.push(ch); }
+  println!("{} {} {} {} {} {} {} {}", r, t, m, tr, aw, i, ab);
+}

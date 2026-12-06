@@ -6,10 +6,10 @@
 // 类型映射对齐 dhv-ts backends/registry.ts types: TypeMap（32 语言全覆盖）。
 // ============================================================================
 
-use crate::ast::*;
-use crate::langs::{LangFamily, LangSpec};
-use crate::langs::type_map_for;
 use super::CodegenBackend;
+use crate::ast::*;
+use crate::langs::type_map_for;
+use crate::langs::{LangFamily, LangSpec};
 
 pub struct ContractBackend {
     spec: LangSpec,
@@ -46,13 +46,15 @@ impl ContractBackend {
     // -----------------------------------------------------------------------
 
     fn map_primitive(&self, name: &str) -> Option<&'static str> {
-        self.type_map.iter()
+        self.type_map
+            .iter()
             .find(|(k, _)| *k == name && !k.contains('%'))
             .map(|(_, v)| *v)
     }
 
     fn map_generic(&self, name: &str) -> Option<&'static str> {
-        self.type_map.iter()
+        self.type_map
+            .iter()
             .find(|(k, _)| *k == name && k.contains('%'))
             .map(|(_, v)| *v)
     }
@@ -60,8 +62,15 @@ impl ContractBackend {
     fn ty_text(&self, ty: &Type) -> String {
         match &ty.kind {
             TypeKind::Path(p) => {
-                let base = p.path.segments.last().map(|s| s.name.as_str()).unwrap_or("?");
-                let args: Vec<String> = p.generic_args.iter()
+                let base = p
+                    .path
+                    .segments
+                    .last()
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("?");
+                let args: Vec<String> = p
+                    .generic_args
+                    .iter()
                     .map(|a| match a {
                         GenericArg::Type(t) => self.ty_text(t),
                         GenericArg::Const(_) => "_".into(),
@@ -80,7 +89,10 @@ impl ContractBackend {
                     }
                 }
                 // 无映射：保留 HSL 原名
-                let mut text = p.path.segments.iter()
+                let mut text = p
+                    .path
+                    .segments
+                    .iter()
                     .map(|s| s.name.as_str())
                     .collect::<Vec<_>>()
                     .join("::");
@@ -95,21 +107,20 @@ impl ContractBackend {
                 format!("({})", parts.join(", "))
             }
             TypeKind::Paren(inner) => self.ty_text(inner),
-            TypeKind::Array { elem, .. } => {
-                match self.family {
-                    LangFamily::CFamily => format!("std::array<{}>", self.ty_text(elem)),
-                    _ => format!("{}[]", self.ty_text(elem)),
-                }
-            }
-            TypeKind::Slice { 0: base, .. } => {
-                match self.family {
-                    LangFamily::CFamily => format!("std::span<{}>", self.ty_text(base)),
-                    _ => format!("{}[]", self.ty_text(base)),
-                }
-            }
+            TypeKind::Array { elem, .. } => match self.family {
+                LangFamily::CFamily => format!("std::array<{}>", self.ty_text(elem)),
+                _ => format!("{}[]", self.ty_text(elem)),
+            },
+            TypeKind::Slice { 0: base, .. } => match self.family {
+                LangFamily::CFamily => format!("std::span<{}>", self.ty_text(base)),
+                _ => format!("{}[]", self.ty_text(base)),
+            },
             TypeKind::FnPtr { params, ret } => {
                 let ps: Vec<String> = params.iter().map(|t| self.ty_text(t)).collect();
-                let r = ret.as_ref().map(|t| self.ty_text(t)).unwrap_or_else(|| self.void_type().to_string());
+                let r = ret
+                    .as_ref()
+                    .map(|t| self.ty_text(t))
+                    .unwrap_or_else(|| self.void_type().to_string());
                 format!("fn({}) -> {}", ps.join(", "), r)
             }
             TypeKind::Never => "!".into(),
@@ -120,7 +131,7 @@ impl ContractBackend {
     /// 替换泛型模板中的占位符：%K, %V, %E, %T
     fn substitute_placeholders(&self, template: &str, args: &[String]) -> String {
         let mut result = template.to_string();
- let placeholders = [("%K", 0usize), ("%V", 1), ("%E", 2), ("%T", 3)];
+        let placeholders = [("%K", 0usize), ("%V", 1), ("%E", 2), ("%T", 3)];
         for (ph, idx) in &placeholders {
             if let Some(mapped) = args.get(*idx) {
                 result = result.replace(ph, mapped);
@@ -182,7 +193,8 @@ impl ContractBackend {
         let name = &s.name.name;
         match (self.family, &s.kind) {
             (LangFamily::OOClass, StructKind::Named(fields)) => {
-                let body = fields.iter()
+                let body = fields
+                    .iter()
                     .map(|f| {
                         let n = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
                         format!("    public {} {};", self.ty_text(&f.ty), n)
@@ -193,13 +205,18 @@ impl ContractBackend {
             }
             (LangFamily::OOClass, StructKind::Tuple(fields)) => {
                 let types: Vec<String> = fields.iter().map(|f| self.ty_text(&f.ty)).collect();
-                format!("// HSL tuple struct {}({}) — 目标语言无原生元组结构体", name, types.join(", "))
+                format!(
+                    "// HSL tuple struct {}({}) — 目标语言无原生元组结构体",
+                    name,
+                    types.join(", ")
+                )
             }
             (LangFamily::OOClass, StructKind::Unit) => {
                 format!("public class {} {{}}", name)
             }
             (LangFamily::CFamily, StructKind::Named(fields)) => {
-                let body = fields.iter()
+                let body = fields
+                    .iter()
                     .map(|f| {
                         let n = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
                         format!("    {} {};", self.ty_text(&f.ty), n)
@@ -212,16 +229,27 @@ impl ContractBackend {
                 format!("// HSL struct {} — 见 HSL 源码", name)
             }
             (LangFamily::Script, StructKind::Named(fields)) => {
-                let attrs: Vec<String> = fields.iter()
-                    .map(|f| f.name.as_ref().map(|n| format!(":{}", n.name)).unwrap_or(":_".into()))
+                let attrs: Vec<String> = fields
+                    .iter()
+                    .map(|f| {
+                        f.name
+                            .as_ref()
+                            .map(|n| format!(":{}", n.name))
+                            .unwrap_or(":_".into())
+                    })
                     .collect();
-                format!("class {}\n    attr_accessor {}\nend", name, attrs.join(", "))
+                format!(
+                    "class {}\n    attr_accessor {}\nend",
+                    name,
+                    attrs.join(", ")
+                )
             }
             (LangFamily::Script, _) => {
                 format!("# HSL struct {} — 见 HSL 源码", name)
             }
             (LangFamily::Functional, StructKind::Named(fields)) => {
-                let fs: Vec<String> = fields.iter()
+                let fs: Vec<String> = fields
+                    .iter()
                     .map(|f| {
                         let n = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
                         format!("    {} :: {}", n, self.ty_text(&f.ty))
@@ -256,31 +284,62 @@ impl ContractBackend {
 
     fn emit_fn(&self, f: &FnDef) -> String {
         let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
-        let ret = f.ret.as_ref()
+        let ret = f
+            .ret
+            .as_ref()
             .map(|t| self.ty_text(t))
             .unwrap_or_else(|| self.void_type().to_string());
         let name = &f.name.name;
         match self.family {
             LangFamily::OOClass => {
-                let throws = if self.spec.id == "java" || self.spec.id == "scala" { " throws Exception" } else { "" };
+                let throws = if self.spec.id == "java" || self.spec.id == "scala" {
+                    " throws Exception"
+                } else {
+                    ""
+                };
                 if self.spec.id == "kotlin" {
-                    let ret_ann = if f.ret.is_some() { format!(": {}", ret) } else { String::new() };
+                    let ret_ann = if f.ret.is_some() {
+                        format!(": {}", ret)
+                    } else {
+                        String::new()
+                    };
                     let suspend = if f.is_async { "suspend " } else { "" };
                     format!("{}fun {}({}){} {{\n    TODO(\"contract 级后端：函数体需 dhv-ts 或升级\")\n}}",
                         suspend, name, params.join(", "), ret_ann)
                 } else if self.spec.id == "swift" {
-                    let ret_ann = if f.ret.is_some() { format!(" -> {}", ret) } else { String::new() };
+                    let ret_ann = if f.ret.is_some() {
+                        format!(" -> {}", ret)
+                    } else {
+                        String::new()
+                    };
                     let async_kw = if f.is_async { " async" } else { "" };
-                    format!("func {}({}){}{} {{\n    fatalError(\"contract 级后端\")\n}}",
-                        name, params.join(", "), ret_ann, async_kw)
+                    format!(
+                        "func {}({}){}{} {{\n    fatalError(\"contract 级后端\")\n}}",
+                        name,
+                        params.join(", "),
+                        ret_ann,
+                        async_kw
+                    )
                 } else if self.spec.id == "csharp" {
-                    let ret_ty = if f.ret.is_some() { ret.clone() } else { "void".into() };
+                    let ret_ty = if f.ret.is_some() {
+                        ret.clone()
+                    } else {
+                        "void".into()
+                    };
                     format!("public static {} {}({}){} {{\n    throw new NotImplementedException(\"contract 级后端\");\n}}",
                         ret_ty, name, params.join(", "), throws)
                 } else if self.spec.id == "vb" {
-                    format!("Public Shared Sub {}({})\n    ' contract 级后端\nEnd Sub", name, params.join(", "))
+                    format!(
+                        "Public Shared Sub {}({})\n    ' contract 级后端\nEnd Sub",
+                        name,
+                        params.join(", ")
+                    )
                 } else {
-                    let async_kw = if f.is_async { "java.util.concurrent.CompletableFuture<".to_string() + &ret + "> " } else { format!("{} ", ret) };
+                    let async_kw = if f.is_async {
+                        "java.util.concurrent.CompletableFuture<".to_string() + &ret + "> "
+                    } else {
+                        format!("{} ", ret)
+                    };
                     format!("public static {}{}({}){} {{\n    throw new UnsupportedOperationException(\"contract 级后端\");\n}}",
                         async_kw, name, params.join(", "), throws)
                 }
@@ -290,8 +349,11 @@ impl ContractBackend {
                     name, params.join(", "), ret)
             }
             LangFamily::Script => {
-                format!("def {}({})\n    # contract 级：函数体需 dhv-ts 或升级为 full 后端\nend",
-                    name, params.join(", "))
+                format!(
+                    "def {}({})\n    # contract 级：函数体需 dhv-ts 或升级为 full 后端\nend",
+                    name,
+                    params.join(", ")
+                )
             }
             LangFamily::Functional => {
                 format!("{} :: {}", name, ret)
@@ -303,15 +365,13 @@ impl ContractBackend {
         let name = &c.name.name;
         let ty = self.ty_text(&c.ty);
         match self.family {
-            LangFamily::OOClass => {
-                match self.spec.id {
-                    "java" => format!("public static final {} {} = null;", ty, name.to_uppercase()),
-                    "csharp" => format!("internal const {} {} = null;", ty, name),
-                    "kotlin" => format!("const val {}: {} = TODO()", name.to_uppercase(), ty),
-                    "swift" => format!("let {}: {} = TODO()", name, ty),
-                    _ => format!("public static final {} {} = /* ... */;", ty, name),
-                }
-            }
+            LangFamily::OOClass => match self.spec.id {
+                "java" => format!("public static final {} {} = null;", ty, name.to_uppercase()),
+                "csharp" => format!("internal const {} {} = null;", ty, name),
+                "kotlin" => format!("const val {}: {} = TODO()", name.to_uppercase(), ty),
+                "swift" => format!("let {}: {} = TODO()", name, ty),
+                _ => format!("public static final {} {} = /* ... */;", ty, name),
+            },
             LangFamily::CFamily => {
                 format!("constexpr {} {} = /* ... */;", ty, name)
             }
@@ -328,13 +388,11 @@ impl ContractBackend {
         let name = &a.name.name;
         let ty = self.ty_text(&a.ty);
         match self.family {
-            LangFamily::OOClass => {
-                match self.spec.id {
-                    "csharp" => format!("using {} = {};", name, ty),
-                    "kotlin" | "swift" => format!("typealias {} = {}", name, ty),
-                    _ => format!("// typealias {} = {}", name, ty),
-                }
-            }
+            LangFamily::OOClass => match self.spec.id {
+                "csharp" => format!("using {} = {};", name, ty),
+                "kotlin" | "swift" => format!("typealias {} = {}", name, ty),
+                _ => format!("// typealias {} = {}", name, ty),
+            },
             LangFamily::CFamily => {
                 format!("using {} = {};", name, ty)
             }
@@ -349,18 +407,35 @@ impl ContractBackend {
 
     fn emit_impl(&self, i: &ImplDef) -> String {
         let target = self.ty_text(&i.self_ty);
-        let trait_bound = i.trait_ty.as_ref()
+        let trait_bound = i
+            .trait_ty
+            .as_ref()
             .map(|t| format!(" {}", self.ty_text(t)))
             .unwrap_or_default();
-        let methods: Vec<String> = i.items.iter().filter_map(|it| match it {
-            ImplItem::Fn(f) => Some(self.emit_fn(f)),
-            _ => None,
-        }).collect();
-        let body = methods.iter().map(|m| self.indent(m, 1)).collect::<Vec<_>>().join("\n\n");
+        let methods: Vec<String> = i
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                ImplItem::Fn(f) => Some(self.emit_fn(f)),
+                _ => None,
+            })
+            .collect();
+        let body = methods
+            .iter()
+            .map(|m| self.indent(m, 1))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         match self.family {
             LangFamily::OOClass => {
-                let vis = if self.spec.id == "csharp" { "internal " } else { "" };
-                format!("{}class {}Impl{} {{\n{}\n}}", vis, target, trait_bound, body)
+                let vis = if self.spec.id == "csharp" {
+                    "internal "
+                } else {
+                    ""
+                };
+                format!(
+                    "{}class {}Impl{} {{\n{}\n}}",
+                    vis, target, trait_bound, body
+                )
             }
             LangFamily::CFamily => {
                 format!("struct {}{} {{\n{}\n}};", target, trait_bound, body)
@@ -377,112 +452,250 @@ impl ContractBackend {
     fn emit_trait(&self, t: &TraitDef) -> String {
         let name = &t.name.name;
         match self.family {
-            LangFamily::OOClass => {
-                match self.spec.id {
-                    "java" => {
-                        let methods = t.items.iter().filter_map(|ti| match ti {
+            LangFamily::OOClass => match self.spec.id {
+                "java" => {
+                    let methods = t
+                        .items
+                        .iter()
+                        .filter_map(|ti| match ti {
                             TraitItem::FnSig(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("Object".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
-                                Some(format!("    {} {}({}) throws Exception;", ret, f.name.name, params.join(", ")))
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("Object".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                Some(format!(
+                                    "    {} {}({}) throws Exception;",
+                                    ret,
+                                    f.name.name,
+                                    params.join(", ")
+                                ))
                             }
                             TraitItem::Fn(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("Object".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
-                                Some(format!("    {} {}({}) throws Exception;", ret, f.name.name, params.join(", ")))
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("Object".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                Some(format!(
+                                    "    {} {}({}) throws Exception;",
+                                    ret,
+                                    f.name.name,
+                                    params.join(", ")
+                                ))
                             }
                             _ => None,
-                        }).collect::<Vec<_>>().join("\n");
-                        format!("public interface {} {{\n{}\n}}", name, methods)
-                    }
-                    "csharp" => {
-                        let methods = t.items.iter().filter_map(|ti| match ti {
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!("public interface {} {{\n{}\n}}", name, methods)
+                }
+                "csharp" => {
+                    let methods = t
+                        .items
+                        .iter()
+                        .filter_map(|ti| match ti {
                             TraitItem::FnSig(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("void".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
-                                Some(format!("    {} {}({});", ret, Self::capitalize(&f.name.name), params.join(", ")))
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("void".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                Some(format!(
+                                    "    {} {}({});",
+                                    ret,
+                                    Self::capitalize(&f.name.name),
+                                    params.join(", ")
+                                ))
                             }
                             TraitItem::Fn(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("void".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
-                                Some(format!("    {} {}({});", ret, Self::capitalize(&f.name.name), params.join(", ")))
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("void".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                Some(format!(
+                                    "    {} {}({});",
+                                    ret,
+                                    Self::capitalize(&f.name.name),
+                                    params.join(", ")
+                                ))
                             }
                             _ => None,
-                        }).collect::<Vec<_>>().join("\n");
-                        format!("internal interface {} {{\n{}\n}}", name, methods)
-                    }
-                    "kotlin" => {
-                        let methods = t.items.iter().filter_map(|ti| match ti {
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!("internal interface {} {{\n{}\n}}", name, methods)
+                }
+                "kotlin" => {
+                    let methods = t
+                        .items
+                        .iter()
+                        .filter_map(|ti| match ti {
                             TraitItem::FnSig(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("Any".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("Any".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
                                 let async_kw = if f.is_async { "suspend " } else { "" };
-                                let ret_ann = if f.ret.is_some() { format!(": {}", ret) } else { String::new() };
-                                Some(format!("    {}fun {}({}){}", async_kw, f.name.name, params.join(", "), ret_ann))
+                                let ret_ann = if f.ret.is_some() {
+                                    format!(": {}", ret)
+                                } else {
+                                    String::new()
+                                };
+                                Some(format!(
+                                    "    {}fun {}({}){}",
+                                    async_kw,
+                                    f.name.name,
+                                    params.join(", "),
+                                    ret_ann
+                                ))
                             }
                             TraitItem::Fn(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("Any".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("Any".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
                                 let async_kw = if f.is_async { "suspend " } else { "" };
-                                let ret_ann = if f.ret.is_some() { format!(": {}", ret) } else { String::new() };
-                                Some(format!("    {}fun {}({}){}", async_kw, f.name.name, params.join(", "), ret_ann))
+                                let ret_ann = if f.ret.is_some() {
+                                    format!(": {}", ret)
+                                } else {
+                                    String::new()
+                                };
+                                Some(format!(
+                                    "    {}fun {}({}){}",
+                                    async_kw,
+                                    f.name.name,
+                                    params.join(", "),
+                                    ret_ann
+                                ))
                             }
                             _ => None,
-                        }).collect::<Vec<_>>().join("\n");
-                        format!("interface {} {{\n{}\n}}", name, methods)
-                    }
-                    "swift" => {
-                        let methods = t.items.iter().filter_map(|ti| match ti {
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!("interface {} {{\n{}\n}}", name, methods)
+                }
+                "swift" => {
+                    let methods = t
+                        .items
+                        .iter()
+                        .filter_map(|ti| match ti {
                             TraitItem::FnSig(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("Any".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("Any".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
                                 let async_kw = if f.is_async { " async" } else { "" };
-                                let ret_ann = if f.ret.is_some() { format!(" -> {}", ret) } else { String::new() };
-                                Some(format!("    func {}({}){}{}", f.name.name, params.join(", "), ret_ann, async_kw))
+                                let ret_ann = if f.ret.is_some() {
+                                    format!(" -> {}", ret)
+                                } else {
+                                    String::new()
+                                };
+                                Some(format!(
+                                    "    func {}({}){}{}",
+                                    f.name.name,
+                                    params.join(", "),
+                                    ret_ann,
+                                    async_kw
+                                ))
                             }
                             TraitItem::Fn(f) => {
-                                let ret = f.ret.as_ref().map(|t| self.ty_text(t)).unwrap_or("Any".into());
-                                let params: Vec<String> = f.params.iter().filter_map(|p| self.param_text(p)).collect();
+                                let ret = f
+                                    .ret
+                                    .as_ref()
+                                    .map(|t| self.ty_text(t))
+                                    .unwrap_or("Any".into());
+                                let params: Vec<String> =
+                                    f.params.iter().filter_map(|p| self.param_text(p)).collect();
                                 let async_kw = if f.is_async { " async" } else { "" };
-                                let ret_ann = if f.ret.is_some() { format!(" -> {}", ret) } else { String::new() };
-                                Some(format!("    func {}({}){}{}", f.name.name, params.join(", "), ret_ann, async_kw))
+                                let ret_ann = if f.ret.is_some() {
+                                    format!(" -> {}", ret)
+                                } else {
+                                    String::new()
+                                };
+                                Some(format!(
+                                    "    func {}({}){}{}",
+                                    f.name.name,
+                                    params.join(", "),
+                                    ret_ann,
+                                    async_kw
+                                ))
                             }
                             _ => None,
-                        }).collect::<Vec<_>>().join("\n");
-                        format!("protocol {} {{\n{}\n}}", name, methods)
-                    }
-                    _ => {
-                        let body = t.items.iter().filter_map(|ti| match ti {
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!("protocol {} {{\n{}\n}}", name, methods)
+                }
+                _ => {
+                    let body = t
+                        .items
+                        .iter()
+                        .filter_map(|ti| match ti {
                             TraitItem::FnSig(f) => Some(self.indent(&self.fnsig_text(f), 1)),
                             TraitItem::Fn(f) => Some(self.indent(&self.fn_sig_text(f), 1)),
                             _ => None,
-                        }).collect::<Vec<_>>().join("\n");
-                        format!("public interface {} {{\n{}\n}}", name, body)
-                    }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    format!("public interface {} {{\n{}\n}}", name, body)
                 }
-            }
+            },
             LangFamily::CFamily => {
-                let body = t.items.iter().filter_map(|ti| match ti {
-                    TraitItem::FnSig(f) => Some(self.indent(&self.fnsig_text(f), 1)),
-                    TraitItem::Fn(f) => Some(self.indent(&self.fn_sig_text(f), 1)),
-                    _ => None,
-                }).collect::<Vec<_>>().join("\n");
+                let body = t
+                    .items
+                    .iter()
+                    .filter_map(|ti| match ti {
+                        TraitItem::FnSig(f) => Some(self.indent(&self.fnsig_text(f), 1)),
+                        TraitItem::Fn(f) => Some(self.indent(&self.fn_sig_text(f), 1)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 format!("struct {}_trait {{\n{}\n}};", name, body)
             }
             LangFamily::Script => {
-                let body = t.items.iter().filter_map(|ti| match ti {
-                    TraitItem::FnSig(f) => Some(format!("    # {}", self.fnsig_text(f))),
-                    TraitItem::Fn(f) => Some(format!("    # {}", self.fn_sig_text(f))),
-                    _ => None,
-                }).collect::<Vec<_>>().join("\n");
+                let body = t
+                    .items
+                    .iter()
+                    .filter_map(|ti| match ti {
+                        TraitItem::FnSig(f) => Some(format!("    # {}", self.fnsig_text(f))),
+                        TraitItem::Fn(f) => Some(format!("    # {}", self.fn_sig_text(f))),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 format!("module {}\n{}\nend", name, body)
             }
             LangFamily::Functional => {
-                let body = t.items.iter().filter_map(|ti| match ti {
-                    TraitItem::FnSig(f) => Some(format!("    -- {}", self.fnsig_text(f))),
-                    TraitItem::Fn(f) => Some(format!("    -- {}", self.fn_sig_text(f))),
-                    _ => None,
-                }).collect::<Vec<_>>().join("\n");
+                let body = t
+                    .items
+                    .iter()
+                    .filter_map(|ti| match ti {
+                        TraitItem::FnSig(f) => Some(format!("    -- {}", self.fnsig_text(f))),
+                        TraitItem::Fn(f) => Some(format!("    -- {}", self.fn_sig_text(f))),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 format!("class {} where\n{}", name, body)
             }
         }
@@ -493,8 +706,10 @@ impl ContractBackend {
         let stmt_count = g.body.len();
         match self.family {
             LangFamily::OOClass | LangFamily::CFamily => {
-                format!("// AgentLoop topology: {} ({} graph statements) — 见 HSL 源码",
-                    name, stmt_count)
+                format!(
+                    "// AgentLoop topology: {} ({} graph statements) — 见 HSL 源码",
+                    name, stmt_count
+                )
             }
             LangFamily::Script => {
                 format!("# AgentLoop topology: {} ({} stmts)", name, stmt_count)
@@ -546,11 +761,13 @@ impl CodegenBackend for ContractBackend {
             Item::TypeAlias(a) => self.emit_type_alias(a),
             Item::Graph(g) => self.emit_graph(g),
             Item::StaticResource(r) => self.emit_static_resource(r),
-            _ => return Err(format!(
-                "contract 后端（{}）暂不支持 {:?} 项的投射",
-                self.spec.id,
-                Self::item_kind_name(item)
-            )),
+            _ => {
+                return Err(format!(
+                    "contract 后端（{}）暂不支持 {:?} 项的投射",
+                    self.spec.id,
+                    Self::item_kind_name(item)
+                ))
+            }
         };
         let mut out: Vec<String> = Vec::new();
         out.push(self.comment(&format!(
@@ -564,9 +781,9 @@ impl CodegenBackend for ContractBackend {
             }
         )));
         out.push(code);
-        out.push(self.comment(
-            "@dhv:hsl-mirror — 完整 HSL 源镜像见本文件外层 @dhv:source-map 围栏",
-        ));
+        out.push(
+            self.comment("@dhv:hsl-mirror — 完整 HSL 源镜像见本文件外层 @dhv:source-map 围栏"),
+        );
         Ok(out.join("\n"))
     }
 }

@@ -12,15 +12,73 @@ pub struct TypeScriptBackend;
 
 /// TypeScript 关键字避让
 const TS_KW: &[&str] = &[
-    "class", "function", "typeof", "instanceof", "delete", "in", "of", "new",
-    "this", "super", "extends", "default", "switch", "case", "do", "void",
-    "var", "with", "debugger", "export", "import", "return", "if", "else",
-    "for", "while", "break", "continue", "throw", "try", "catch", "finally",
-    "async", "await", "yield", "const", "let", "null", "undefined", "true",
-    "false", "type", "interface", "enum", "implements", "static", "public",
-    "private", "protected", "readonly", "abstract", "declare", "from", "as",
-    "string", "number", "boolean", "any", "unknown", "never", "symbol",
-    "bigint", "object", "package", "module", "namespace", "require",
+    "class",
+    "function",
+    "typeof",
+    "instanceof",
+    "delete",
+    "in",
+    "of",
+    "new",
+    "this",
+    "super",
+    "extends",
+    "default",
+    "switch",
+    "case",
+    "do",
+    "void",
+    "var",
+    "with",
+    "debugger",
+    "export",
+    "import",
+    "return",
+    "if",
+    "else",
+    "for",
+    "while",
+    "break",
+    "continue",
+    "throw",
+    "try",
+    "catch",
+    "finally",
+    "async",
+    "await",
+    "yield",
+    "const",
+    "let",
+    "null",
+    "undefined",
+    "true",
+    "false",
+    "type",
+    "interface",
+    "enum",
+    "implements",
+    "static",
+    "public",
+    "private",
+    "protected",
+    "readonly",
+    "abstract",
+    "declare",
+    "from",
+    "as",
+    "string",
+    "number",
+    "boolean",
+    "any",
+    "unknown",
+    "never",
+    "symbol",
+    "bigint",
+    "object",
+    "package",
+    "module",
+    "namespace",
+    "require",
 ];
 
 fn ts_ident(name: &str) -> String {
@@ -32,14 +90,23 @@ fn ts_ident(name: &str) -> String {
 }
 
 impl CodegenBackend for TypeScriptBackend {
-    fn lang(&self) -> &'static str { "typescript" }
+    fn lang(&self) -> &'static str {
+        "typescript"
+    }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
-        out.push_str(&format!("// {}\n", crate::sourcemap::generated_header("typescript")));
+        out.push_str(&format!(
+            "// {}\n",
+            crate::sourcemap::generated_header("typescript")
+        ));
         match item {
             Item::Fn(f) => {
-                let ret = f.ret.as_ref().map(|t| format!(": {}", ts_type(t))).unwrap_or_else(|| ": void".into());
+                let ret = f
+                    .ret
+                    .as_ref()
+                    .map(|t| format!(": {}", ts_type(t)))
+                    .unwrap_or_else(|| ": void".into());
                 out.push_str(&format!(
                     "export {}function {}({}){} {{\n",
                     if f.is_async { "async " } else { "" },
@@ -75,7 +142,11 @@ impl CodegenBackend for TypeScriptBackend {
                         // 元组结构体 → 只读元组类型
                         out.push_str(&format!(
                             "  readonly [{}];\n",
-                            fields.iter().map(|f| ts_type(&f.ty)).collect::<Vec<_>>().join(", ")
+                            fields
+                                .iter()
+                                .map(|f| ts_type(&f.ty))
+                                .collect::<Vec<_>>()
+                                .join(", ")
                         ));
                     }
                     StructKind::Unit => {}
@@ -84,7 +155,10 @@ impl CodegenBackend for TypeScriptBackend {
             }
             Item::Enum(e) => {
                 // 判别联合类型
-                let has_fields = e.variants.iter().any(|v| !matches!(&v.fields, StructKind::Unit));
+                let has_fields = e
+                    .variants
+                    .iter()
+                    .any(|v| !matches!(&v.fields, StructKind::Unit));
                 if has_fields {
                     // 带字段变体 → class 继承 + kind 判别
                     out.push_str(&format!("export type {} =\n", e.name.name));
@@ -92,15 +166,30 @@ impl CodegenBackend for TypeScriptBackend {
                         let prefix = if i == 0 { "  " } else { "  | " };
                         match &v.fields {
                             StructKind::Named(fields) => {
-                                let body = fields.iter().map(|f| {
-                                    let name = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
-                                    format!("{}: {}", camel_case(name), ts_type(&f.ty))
-                                }).collect::<Vec<_>>().join("; ");
-                                out.push_str(&format!("{prefix}{{ kind: '{}', {body} }}\n", v.name.name));
+                                let body = fields
+                                    .iter()
+                                    .map(|f| {
+                                        let name =
+                                            f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
+                                        format!("{}: {}", camel_case(name), ts_type(&f.ty))
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("; ");
+                                out.push_str(&format!(
+                                    "{prefix}{{ kind: '{}', {body} }}\n",
+                                    v.name.name
+                                ));
                             }
                             StructKind::Tuple(fields) => {
-                                let body = fields.iter().map(|f| ts_type(&f.ty)).collect::<Vec<_>>().join(", ");
-                                out.push_str(&format!("{prefix}{{ kind: '{}', value: [{body}] }}\n", v.name.name));
+                                let body = fields
+                                    .iter()
+                                    .map(|f| ts_type(&f.ty))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                out.push_str(&format!(
+                                    "{prefix}{{ kind: '{}', value: [{body}] }}\n",
+                                    v.name.name
+                                ));
                             }
                             StructKind::Unit => {
                                 out.push_str(&format!("{prefix}'{}'\n", v.name.name));
@@ -113,24 +202,42 @@ impl CodegenBackend for TypeScriptBackend {
                     for v in &e.variants {
                         match &v.fields {
                             StructKind::Named(fields) => {
-                                let params = fields.iter().map(|f| {
-                                    let name = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
-                                    format!("{}: {}", camel_case(name), ts_type(&f.ty))
-                                }).collect::<Vec<_>>().join(", ");
-                                let assigns = fields.iter().map(|f| {
-                                    let name = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
-                                    format!("{}: {}", camel_case(name), camel_case(name))
-                                }).collect::<Vec<_>>().join(", ");
+                                let params = fields
+                                    .iter()
+                                    .map(|f| {
+                                        let name =
+                                            f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
+                                        format!("{}: {}", camel_case(name), ts_type(&f.ty))
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let assigns = fields
+                                    .iter()
+                                    .map(|f| {
+                                        let name =
+                                            f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
+                                        format!("{}: {}", camel_case(name), camel_case(name))
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
                                 out.push_str(&format!(
                                     "export function {}({}): {} {{ return {{ kind: '{}', {} }}; }}\n",
                                     v.name.name, params, e.name.name, v.name.name, assigns
                                 ));
                             }
                             StructKind::Tuple(fields) => {
-                                let params = fields.iter().enumerate().map(|(i, f)| {
-                                    format!("v{}: {}", i, ts_type(&f.ty))
-                                }).collect::<Vec<_>>().join(", ");
-                                let values = fields.iter().enumerate().map(|(i, _)| format!("v{}", i)).collect::<Vec<_>>().join(", ");
+                                let params = fields
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, f)| format!("v{}: {}", i, ts_type(&f.ty)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let values = fields
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, _)| format!("v{}", i))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
                                 out.push_str(&format!(
                                     "export function {}({}): {} {{ return {{ kind: '{}', value: [{}] }}; }}\n",
                                     v.name.name, params, e.name.name, v.name.name, values
@@ -163,18 +270,28 @@ impl CodegenBackend for TypeScriptBackend {
                 out.push_str(&format!("// impl {}\n", target));
                 for ii in &im.items {
                     if let ImplItem::Fn(f) = ii {
-                        let ret = f.ret.as_ref().map(|t| format!(": {}", ts_type(t))).unwrap_or_else(|| ": void".into());
-                        let params: Vec<String> = f.params.iter()
+                        let ret = f
+                            .ret
+                            .as_ref()
+                            .map(|t| format!(": {}", ts_type(t)))
+                            .unwrap_or_else(|| ": void".into());
+                        let params: Vec<String> = f
+                            .params
+                            .iter()
                             .filter(|p| !matches!(&p.kind, ParamKind::Self_(_)))
                             .filter(|p| {
                                 if let ParamKind::Pattern(pat) = &p.kind {
                                     if let PatternKind::Ident { name, .. } = &pat.kind {
-                                        return name.name != "self" && name.name != "&self" && name.name != "&mut self" && name.name != "mut self";
+                                        return name.name != "self"
+                                            && name.name != "&self"
+                                            && name.name != "&mut self"
+                                            && name.name != "mut self";
                                     }
                                 }
                                 true
                             })
-                            .map(ts_param).collect();
+                            .map(ts_param)
+                            .collect();
                         out.push_str(&format!(
                             "export {}function {}({}){} {{\n",
                             if f.is_async { "async " } else { "" },
@@ -195,10 +312,17 @@ impl CodegenBackend for TypeScriptBackend {
                 for item in &t.items {
                     match item {
                         TraitItem::Fn(f) => {
-                            let ret = f.ret.as_ref().map(|t| format!(": {}", ts_type(t))).unwrap_or_default();
-                            let params: Vec<String> = f.params.iter()
+                            let ret = f
+                                .ret
+                                .as_ref()
+                                .map(|t| format!(": {}", ts_type(t)))
+                                .unwrap_or_default();
+                            let params: Vec<String> = f
+                                .params
+                                .iter()
                                 .filter(|p| !matches!(&p.kind, ParamKind::Self_(_)))
-                                .map(ts_param).collect();
+                                .map(ts_param)
+                                .collect();
                             out.push_str(&format!(
                                 "  {}({}){};\n",
                                 ts_ident(&camel_case(&f.name.name)),
@@ -207,10 +331,17 @@ impl CodegenBackend for TypeScriptBackend {
                             ));
                         }
                         TraitItem::FnSig(sig) => {
-                            let ret = sig.ret.as_ref().map(|t| format!(": {}", ts_type(t))).unwrap_or_default();
-                            let params: Vec<String> = sig.params.iter()
+                            let ret = sig
+                                .ret
+                                .as_ref()
+                                .map(|t| format!(": {}", ts_type(t)))
+                                .unwrap_or_default();
+                            let params: Vec<String> = sig
+                                .params
+                                .iter()
                                 .filter(|p| !matches!(&p.kind, ParamKind::Self_(_)))
-                                .map(ts_param).collect();
+                                .map(ts_param)
+                                .collect();
                             out.push_str(&format!(
                                 "  {}({}){};\n",
                                 ts_ident(&camel_case(&sig.name.name)),
@@ -219,7 +350,11 @@ impl CodegenBackend for TypeScriptBackend {
                             ));
                         }
                         TraitItem::Const(c) => {
-                            out.push_str(&format!("  readonly {}: {};\n", c.name.name, ts_type(&c.ty)));
+                            out.push_str(&format!(
+                                "  readonly {}: {};\n",
+                                c.name.name,
+                                ts_type(&c.ty)
+                            ));
                         }
                         TraitItem::TypeAlias(ta) => {
                             out.push_str(&format!("  {};\n", ta.name.name));
@@ -237,19 +372,21 @@ impl CodegenBackend for TypeScriptBackend {
                 ));
             }
             Item::TypeAlias(t) => {
-                out.push_str(&format!("export type {} = {};\n", t.name.name, ts_type(&t.ty)));
+                out.push_str(&format!(
+                    "export type {} = {};\n",
+                    t.name.name,
+                    ts_type(&t.ty)
+                ));
             }
             Item::StaticResource(sr) => {
                 out.push_str(&format!(
                     "// static resource {} (format: {})\n",
-                    sr.name.name, format!("{:?}", sr.kind)
+                    sr.name.name,
+                    format!("{:?}", sr.kind)
                 ));
             }
             Item::MacroRules(mr) => {
-                out.push_str(&format!(
-                    "// macro_rules! {}\n",
-                    mr.name.name
-                ));
+                out.push_str(&format!("// macro_rules! {}\n", mr.name.name));
             }
             Item::Graph(g) => {
                 out.push_str(&format!(
@@ -259,7 +396,10 @@ impl CodegenBackend for TypeScriptBackend {
                 out.push_str("export async function main(): Promise<void> {\n  // loop + match → while(true) + switch\n}\n");
             }
             _ => {
-                return Err(format!("typescript 后端暂不支持 {}", crate::ast::item_kind_name(item)));
+                return Err(format!(
+                    "typescript 后端暂不支持 {}",
+                    crate::ast::item_kind_name(item)
+                ));
             }
         }
         Ok(out)
@@ -273,12 +413,18 @@ impl CodegenBackend for TypeScriptBackend {
 pub fn ts_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Path(p) => {
-            let name = p.path.segments.last().map(|s| s.name.clone()).unwrap_or_default();
+            let name = p
+                .path
+                .segments
+                .last()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             let inner = p.generic_args.iter().next();
             match name.as_str() {
                 "bool" => "boolean".into(),
                 "String" | "str" | "char" => "string".into(),
-                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64" => "number".into(),
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+                | "f32" | "f64" => "number".into(),
                 "Vec" => {
                     if let Some(GenericArg::Type(t)) = inner {
                         format!("{}[]", ts_type(t))
@@ -290,7 +436,11 @@ pub fn ts_type(ty: &Type) -> String {
                     if let Some(GenericArg::Type(t)) = inner {
                         if let TypeKind::Tuple(elems) = &t.kind {
                             if elems.len() >= 2 {
-                                return format!("Map<{}, {}>", ts_type(&elems[0]), ts_type(&elems[1]));
+                                return format!(
+                                    "Map<{}, {}>",
+                                    ts_type(&elems[0]),
+                                    ts_type(&elems[1])
+                                );
                             }
                         }
                     }
@@ -336,7 +486,8 @@ pub fn ts_type(ty: &Type) -> String {
                             if elems.len() >= 2 {
                                 // (params..., ret)
                                 let ret = ts_type(&elems[elems.len() - 1]);
-                                let params: Vec<String> = elems[..elems.len() - 1].iter().map(ts_type).collect();
+                                let params: Vec<String> =
+                                    elems[..elems.len() - 1].iter().map(ts_type).collect();
                                 return format!("({}) => {}", params.join(", "), ret);
                             }
                         }
@@ -359,7 +510,10 @@ pub fn ts_type(ty: &Type) -> String {
             if elems.is_empty() {
                 "void".into()
             } else {
-                format!("[{}]", elems.iter().map(ts_type).collect::<Vec<_>>().join(", "))
+                format!(
+                    "[{}]",
+                    elems.iter().map(ts_type).collect::<Vec<_>>().join(", ")
+                )
             }
         }
         TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
@@ -371,7 +525,6 @@ pub fn ts_type(ty: &Type) -> String {
         _ => "any".into(),
     }
 }
-
 
 fn ts_param(p: &Param) -> String {
     if let ParamKind::Self_(_) = &p.kind {
@@ -398,16 +551,32 @@ fn emit_block_ts(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
             Stmt::Let(l) => {
                 let const_or_let = if l.mutable { "let" } else { "const" };
                 let pat = ts_pattern(&l.pattern);
-                let ty_part = l.ty.as_ref().map(|t| format!(": {}", ts_type(t))).unwrap_or_default();
+                let ty_part =
+                    l.ty.as_ref()
+                        .map(|t| format!(": {}", ts_type(t)))
+                        .unwrap_or_default();
                 match &l.init {
-                    Some(init) => out.push_str(&format!("{}{} {}{} = {};\n", pad, const_or_let, pat, ty_part, emit_expr_ts(init))),
+                    Some(init) => out.push_str(&format!(
+                        "{}{} {}{} = {};\n",
+                        pad,
+                        const_or_let,
+                        pat,
+                        ty_part,
+                        emit_expr_ts(init)
+                    )),
                     None => out.push_str(&format!("{}let {}{}: any;\n", pad, pat, ty_part)),
                 }
                 if let Some(els) = &l.else_block {
-                    out.push_str(&format!("{} else ", emit_stmt_expr_ts(&Expr {
-                        kind: ExprKind::Block(els.clone()),
-                        span: els.span,
-                    }, &pad)));
+                    out.push_str(&format!(
+                        "{} else ",
+                        emit_stmt_expr_ts(
+                            &Expr {
+                                kind: ExprKind::Block(els.clone()),
+                                span: els.span,
+                            },
+                            &pad
+                        )
+                    ));
                 }
             }
             Stmt::Expr { expr, .. } => {
@@ -423,8 +592,12 @@ fn emit_block_ts(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
         } else {
             // 尾表达式在 TS 中需要 return（除非是控制流）
             match &tail.kind {
-                ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Loop { .. }
-                | ExprKind::While { .. } | ExprKind::For { .. } => {
+                ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Loop { .. }
+                | ExprKind::While { .. }
+                | ExprKind::For { .. } => {
                     // 控制流不需要包装，已在 emit_stmt_expr_ts 处理
                     out.push_str(&emit_stmt_expr_ts(tail, &pad));
                 }
@@ -472,7 +645,9 @@ fn emit_stmt_expr_ts(expr: &Expr, pad: &str) -> String {
             let mut out = String::new();
             out.push_str(&format!("{}switch ({}) {{\n", pad, emit_expr_ts(scrutinee)));
             for arm in arms {
-                let guard = arm.guard.as_ref()
+                let guard = arm
+                    .guard
+                    .as_ref()
                     .map(|g| format!(" if ({})", emit_expr_ts(g)))
                     .unwrap_or_default();
                 let pat_str = ts_match_pattern(&arm.pattern);
@@ -495,7 +670,12 @@ fn emit_stmt_expr_ts(expr: &Expr, pad: &str) -> String {
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::WhileLet { pattern, expr, body, .. } => {
+        ExprKind::WhileLet {
+            pattern,
+            expr,
+            body,
+            ..
+        } => {
             // while let → while + 解构赋值 + break
             let pat_str = ts_pattern(pattern);
             let scrutinee = emit_expr_ts(expr);
@@ -505,15 +685,22 @@ fn emit_stmt_expr_ts(expr: &Expr, pad: &str) -> String {
             out.push_str(&format!("{}  if (__tmp == null) break;\n", pad));
             if let PatternKind::TupleStruct { elems, .. } = &pattern.kind {
                 // 解构：const { value: [a, b] } = __tmp;
-                let bindings: Vec<String> = elems.iter().enumerate().map(|(i, e)| {
-                    match &e.kind {
+                let bindings: Vec<String> = elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| match &e.kind {
                         PatternKind::Ident { name, .. } => {
-                            format!("const {} = __tmp.value[{}];", ts_ident(&camel_case(&name.name)), i)
+                            format!(
+                                "const {} = __tmp.value[{}];",
+                                ts_ident(&camel_case(&name.name)),
+                                i
+                            )
                         }
                         PatternKind::Wildcard => String::new(),
                         _ => format!("// unsupported pattern at [{}]", i),
-                    }
-                }).filter(|s| !s.is_empty()).collect();
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 for b in &bindings {
                     out.push_str(&format!("{}  {}\n", pad, b));
                 }
@@ -524,20 +711,42 @@ fn emit_stmt_expr_ts(expr: &Expr, pad: &str) -> String {
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::For { pattern, iter, body, .. } => {
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
             let mut out = String::new();
             let pat_str = ts_pattern(pattern);
             // 检查是否是 range for（整数范围）
             if let ExprKind::Range(r) = &iter.kind {
-                let lo = r.lo.as_ref().map(|e| emit_expr_ts(e)).unwrap_or_else(|| "0".into());
-                let hi = r.hi.as_ref().map(|e| emit_expr_ts(e)).unwrap_or_else(|| "/* no upper bound */".into());
+                let lo =
+                    r.lo.as_ref()
+                        .map(|e| emit_expr_ts(e))
+                        .unwrap_or_else(|| "0".into());
+                let hi =
+                    r.hi.as_ref()
+                        .map(|e| emit_expr_ts(e))
+                        .unwrap_or_else(|| "/* no upper bound */".into());
                 if r.inclusive {
-                    out.push_str(&format!("{}for (let {} = {}; {} <= {}; {}++) {{\n", pad, pat_str, lo, pat_str, hi, pat_str));
+                    out.push_str(&format!(
+                        "{}for (let {} = {}; {} <= {}; {}++) {{\n",
+                        pad, pat_str, lo, pat_str, hi, pat_str
+                    ));
                 } else {
-                    out.push_str(&format!("{}for (let {} = {}; {} < {}; {}++) {{\n", pad, pat_str, lo, pat_str, hi, pat_str));
+                    out.push_str(&format!(
+                        "{}for (let {} = {}; {} < {}; {}++) {{\n",
+                        pad, pat_str, lo, pat_str, hi, pat_str
+                    ));
                 }
             } else {
-                out.push_str(&format!("{}for (const {} of {}) {{\n", pad, pat_str, emit_expr_ts(iter)));
+                out.push_str(&format!(
+                    "{}for (const {} of {}) {{\n",
+                    pad,
+                    pat_str,
+                    emit_expr_ts(iter)
+                ));
             }
             out.push_str(&emit_block_ts(body, pad.len() / 2 + 1, true));
             out.push_str(&format!("{}}}\n", pad));
@@ -550,7 +759,12 @@ fn emit_stmt_expr_ts(expr: &Expr, pad: &str) -> String {
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             let scrutinee = emit_expr_ts(expr);
             let (cond, bindings) = ts_match_condition(pattern, scrutinee.clone());
             let mut out = String::new();
@@ -613,14 +827,25 @@ fn ts_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Struct { path, fields, .. } => {
             let name = path.last().name.clone();
-            let fields_str = fields.iter().map(|f| {
-                let pat = f.pattern.as_ref().map(|p| ts_pattern(p)).unwrap_or_else(|| ts_ident(&camel_case(&f.name.name)));
-                format!("{}: {}", camel_case(&f.name.name), pat)
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let pat = f
+                        .pattern
+                        .as_ref()
+                        .map(|p| ts_pattern(p))
+                        .unwrap_or_else(|| ts_ident(&camel_case(&f.name.name)));
+                    format!("{}: {}", camel_case(&f.name.name), pat)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             format!("/* {} */ {{ {} }}", name, fields_str)
         }
         PatternKind::Tuple { elems, .. } => {
-            format!("[{}]", elems.iter().map(ts_pattern).collect::<Vec<_>>().join(", "))
+            format!(
+                "[{}]",
+                elems.iter().map(ts_pattern).collect::<Vec<_>>().join(", ")
+            )
         }
         PatternKind::Or(pats) => {
             // TS 无 or-pattern，用注释标记
@@ -636,12 +861,14 @@ fn ts_pattern(pat: &Pattern) -> String {
 /// match 分支的模式转译（生成 switch case 可用的形式）
 fn ts_match_pattern(pat: &Pattern) -> String {
     match &pat.kind {
-        PatternKind::Ident { name, sub, .. } => {
-            match sub {
-                Some(inner) => format!("{} /* @ {} */", ts_ident(&camel_case(&name.name)), ts_match_pattern(inner)),
-                None => ts_ident(&camel_case(&name.name)).to_string(),
-            }
-        }
+        PatternKind::Ident { name, sub, .. } => match sub {
+            Some(inner) => format!(
+                "{} /* @ {} */",
+                ts_ident(&camel_case(&name.name)),
+                ts_match_pattern(inner)
+            ),
+            None => ts_ident(&camel_case(&name.name)).to_string(),
+        },
         PatternKind::Wildcard => "default".into(),
         PatternKind::Literal(lit) => ts_literal(lit),
         PatternKind::Path(p) => {
@@ -654,7 +881,11 @@ fn ts_match_pattern(pat: &Pattern) -> String {
                 ts_ident(segs[0]).to_string()
             }
         }
-        PatternKind::TupleStruct { path, elems, rest_at } => {
+        PatternKind::TupleStruct {
+            path,
+            elems,
+            rest_at,
+        } => {
             let variant = path.last().name.clone();
             let mut inner: Vec<String> = elems.iter().map(ts_match_pattern).collect();
             if let Some(pos) = rest_at {
@@ -664,18 +895,29 @@ fn ts_match_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Struct { path, fields, .. } => {
             let variant = path.last().name.clone();
-            let fields_str = fields.iter().map(|f| {
-                let name = camel_case(&f.name.name);
-                if let Some(pat) = &f.pattern {
-                    format!("{}: {}", name, ts_match_pattern(pat))
-                } else {
-                    format!("{}: {}", name, name)
-                }
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let name = camel_case(&f.name.name);
+                    if let Some(pat) = &f.pattern {
+                        format!("{}: {}", name, ts_match_pattern(pat))
+                    } else {
+                        format!("{}: {}", name, name)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             format!("'{}' /* {{ {} }} */", variant, fields_str)
         }
         PatternKind::Tuple { elems, .. } => {
-            format!("/* tuple */ ({})", elems.iter().map(ts_match_pattern).collect::<Vec<_>>().join(", "))
+            format!(
+                "/* tuple */ ({})",
+                elems
+                    .iter()
+                    .map(ts_match_pattern)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         PatternKind::Or(pats) => {
             // TS switch 不支持 or-pattern，生成多个 case fall-through
@@ -696,17 +938,26 @@ fn ts_match_pattern(pat: &Pattern) -> String {
 /// 生成 match 分支的条件 + 绑定赋值
 fn ts_match_condition(pat: &Pattern, scrutinee: String) -> (String, String) {
     match &pat.kind {
-        PatternKind::Ident { name, .. } => {
-            ("true".into(), format!("const {} = {};", ts_ident(&camel_case(&name.name)), scrutinee))
-        }
+        PatternKind::Ident { name, .. } => (
+            "true".into(),
+            format!(
+                "const {} = {};",
+                ts_ident(&camel_case(&name.name)),
+                scrutinee
+            ),
+        ),
         PatternKind::Wildcard => ("true".into(), String::new()),
-        PatternKind::Literal(lit) => {
-            (format!("{} === {}", scrutinee, ts_literal(lit)), String::new())
-        }
+        PatternKind::Literal(lit) => (
+            format!("{} === {}", scrutinee, ts_literal(lit)),
+            String::new(),
+        ),
         PatternKind::Path(p) => {
             if p.segments.len() >= 2 {
                 let variant = p.segments.last().unwrap();
-                (format!("{}.kind === '{}'", scrutinee, variant.name), String::new())
+                (
+                    format!("{}.kind === '{}'", scrutinee, variant.name),
+                    String::new(),
+                )
             } else {
                 let name = p.last().name.as_str();
                 (format!("{} === '{}'", scrutinee, name), String::new())
@@ -719,11 +970,16 @@ fn ts_match_condition(pat: &Pattern, scrutinee: String) -> (String, String) {
                 if let PatternKind::Ident { name, .. } = &e.kind {
                     bindings.push(format!(
                         "const {} = {}.value[{}];",
-                        ts_ident(&camel_case(&name.name)), scrutinee, i
+                        ts_ident(&camel_case(&name.name)),
+                        scrutinee,
+                        i
                     ));
                 }
             }
-            (format!("{}.kind === '{}'", scrutinee, variant), bindings.join(" "))
+            (
+                format!("{}.kind === '{}'", scrutinee, variant),
+                bindings.join(" "),
+            )
         }
         PatternKind::Struct { path, fields, .. } => {
             let class_name = path.last().name.as_str();
@@ -748,7 +1004,10 @@ fn ts_match_condition(pat: &Pattern, scrutinee: String) -> (String, String) {
                     ));
                 }
             }
-            (format!("{}.kind === '{}' ", scrutinee, class_name), bindings.join(" "))
+            (
+                format!("{}.kind === '{}' ", scrutinee, class_name),
+                bindings.join(" "),
+            )
         }
         PatternKind::Tuple { elems, .. } => {
             let mut bindings: Vec<String> = Vec::new();
@@ -762,10 +1021,19 @@ fn ts_match_condition(pat: &Pattern, scrutinee: String) -> (String, String) {
                     ));
                 }
             }
-            (format!("Array.isArray({}) && {}.length === {}", scrutinee, scrutinee, elems.len()), bindings.join(" "))
+            (
+                format!(
+                    "Array.isArray({}) && {}.length === {}",
+                    scrutinee,
+                    scrutinee,
+                    elems.len()
+                ),
+                bindings.join(" "),
+            )
         }
         PatternKind::Or(pats) => {
-            let sub: Vec<String> = pats.iter()
+            let sub: Vec<String> = pats
+                .iter()
                 .map(|p| ts_match_condition(p, scrutinee.clone()).0)
                 .collect();
             (format!("({})", sub.join(" || ")), String::new())
@@ -774,7 +1042,10 @@ fn ts_match_condition(pat: &Pattern, scrutinee: String) -> (String, String) {
             let lo_s = ts_pattern(lo);
             let hi_s = ts_pattern(hi);
             let op = if *inclusive { "<=" } else { "<" };
-            (format!("{} {} {} {} {}", lo_s, "<=", scrutinee, op, hi_s), String::new())
+            (
+                format!("{} {} {} {} {}", lo_s, "<=", scrutinee, op, hi_s),
+                String::new(),
+            )
         }
         PatternKind::Rest => ("true".into(), String::new()),
     }
@@ -808,7 +1079,12 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
                 args.iter().map(emit_expr_ts).collect::<Vec<_>>().join(", ")
             )
         }
-        ExprKind::MethodCall { receiver, method, args, .. } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
             let mname = camel_case(&method.name);
             // 常用 std 方法映射
             let (mapped_receiver, mapped_method) = ts_std_method(receiver, &mname);
@@ -831,8 +1107,16 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
         }
         ExprKind::Slice { base, range } => {
             let base_str = emit_expr_ts(base);
-            let lo = range.lo.as_ref().map(|e| emit_expr_ts(e)).unwrap_or_default();
-            let hi = range.hi.as_ref().map(|e| emit_expr_ts(e)).unwrap_or_default();
+            let lo = range
+                .lo
+                .as_ref()
+                .map(|e| emit_expr_ts(e))
+                .unwrap_or_default();
+            let hi = range
+                .hi
+                .as_ref()
+                .map(|e| emit_expr_ts(e))
+                .unwrap_or_default();
             if range.inclusive {
                 if lo.is_empty() {
                     format!("{}.slice(0, {} + 1)", base_str, hi)
@@ -847,14 +1131,23 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
         }
         ExprKind::Range(r) => {
             // 值语境 range → 数组生成或迭代器
-            let lo = r.lo.as_ref().map(|e| emit_expr_ts(e)).unwrap_or_else(|| "0".into());
+            let lo =
+                r.lo.as_ref()
+                    .map(|e| emit_expr_ts(e))
+                    .unwrap_or_else(|| "0".into());
             let hi = r.hi.as_ref().map(|e| emit_expr_ts(e));
             match hi {
                 Some(hi_expr) => {
                     if r.inclusive {
-                        format!("Array.from({{ length: {} - {} + 1 }}, (_, i) => {} + i)", hi_expr, lo, lo)
+                        format!(
+                            "Array.from({{ length: {} - {} + 1 }}, (_, i) => {} + i)",
+                            hi_expr, lo, lo
+                        )
                     } else {
-                        format!("Array.from({{ length: {} - {} }}, (_, i) => {} + i)", hi_expr, lo, lo)
+                        format!(
+                            "Array.from({{ length: {} - {} }}, (_, i) => {} + i)",
+                            hi_expr, lo, lo
+                        )
                     }
                 }
                 None => {
@@ -866,7 +1159,12 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
             format!("{} = {}", emit_expr_ts(lhs), emit_expr_ts(rhs))
         }
         ExprKind::CompoundAssign { op, lhs, rhs } => {
-            format!("{} {}= {}", emit_expr_ts(lhs), ts_binop(*op), emit_expr_ts(rhs))
+            format!(
+                "{} {}= {}",
+                emit_expr_ts(lhs),
+                ts_binop(*op),
+                emit_expr_ts(rhs)
+            )
         }
         ExprKind::If { cond, then, else_ } => {
             // if 作为表达式 → 三元运算符（简单情况）或 IIFE
@@ -883,7 +1181,12 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
             };
             format!("({} ? {} : {})", cond_str, then_val, else_val)
         }
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             let (cond, bindings) = ts_match_condition(pattern, emit_expr_ts(expr));
             let then_val = ts_block_tail(then);
             let else_val = if let Some(els) = else_ {
@@ -898,96 +1201,150 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
             if bindings.is_empty() {
                 format!("(({}) ? {} : {})", cond, then_val, else_val)
             } else {
-                format!("((() => {{ if ({}) {{ {}; return {}; }} return {}; }})())", cond, bindings, then_val, else_val)
+                format!(
+                    "((() => {{ if ({}) {{ {}; return {}; }} return {}; }})())",
+                    cond, bindings, then_val, else_val
+                )
             }
         }
         ExprKind::Match { scrutinee, .. } => {
             // match 作为表达式 → IIFE + switch
-            format!("(() => {{ switch ({}) {{ /* ... */ }} return undefined; }})()", emit_expr_ts(scrutinee))
+            format!(
+                "(() => {{ switch ({}) {{ /* ... */ }} return undefined; }})()",
+                emit_expr_ts(scrutinee)
+            )
         }
         ExprKind::Loop { body, .. } => {
-            format!("(() => {{ while (true) {{ {} }} }})()", emit_block_ts(body, 0, true).trim())
+            format!(
+                "(() => {{ while (true) {{ {} }} }})()",
+                emit_block_ts(body, 0, true).trim()
+            )
         }
         ExprKind::While { cond, body, .. } => {
-            format!("(() => {{ while ({}) {{ {} }} }})()", emit_expr_ts(cond), emit_block_ts(body, 0, true).trim())
+            format!(
+                "(() => {{ while ({}) {{ {} }} }})()",
+                emit_expr_ts(cond),
+                emit_block_ts(body, 0, true).trim()
+            )
         }
-        ExprKind::WhileLet { .. } => {
-            "undefined  /* while-let expression */".into()
-        }
-        ExprKind::For { .. } => {
-            "undefined  /* for expression */".into()
-        }
-        ExprKind::Closure { params, body, is_async, .. } => {
+        ExprKind::WhileLet { .. } => "undefined  /* while-let expression */".into(),
+        ExprKind::For { .. } => "undefined  /* for expression */".into(),
+        ExprKind::Closure {
+            params,
+            body,
+            is_async,
+            ..
+        } => {
             let async_str = if *is_async { "async " } else { "" };
-            let param_names: Vec<String> = params.iter().map(|p| {
-                match &p.kind {
+            let param_names: Vec<String> = params
+                .iter()
+                .map(|p| match &p.kind {
                     ParamKind::Pattern(pat) => match &pat.kind {
                         PatternKind::Ident { name, .. } => ts_ident(&camel_case(&name.name)),
                         PatternKind::Wildcard => "_".into(),
                         _ => "arg".into(),
                     },
                     ParamKind::Self_(_) => "this".into(),
-                }
-            }).collect();
+                })
+                .collect();
             // 简单体 → 箭头函数
-            if matches!(&body.kind, ExprKind::Path(..) | ExprKind::Binary { .. } | ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::MethodCall { .. } | ExprKind::Literal(..) | ExprKind::Index { .. }) {
-                format!("{}({}) => {}", async_str, param_names.join(", "), emit_expr_ts(body))
+            if matches!(
+                &body.kind,
+                ExprKind::Path(..)
+                    | ExprKind::Binary { .. }
+                    | ExprKind::Call { .. }
+                    | ExprKind::Field { .. }
+                    | ExprKind::MethodCall { .. }
+                    | ExprKind::Literal(..)
+                    | ExprKind::Index { .. }
+            ) {
+                format!(
+                    "{}({}) => {}",
+                    async_str,
+                    param_names.join(", "),
+                    emit_expr_ts(body)
+                )
             } else {
                 // 复杂体 → 箭头函数 + 块
-                format!("{}({}) => {{\n  return {};\n}}", async_str, param_names.join(", "), emit_expr_ts(body))
+                format!(
+                    "{}({}) => {{\n  return {};\n}}",
+                    async_str,
+                    param_names.join(", "),
+                    emit_expr_ts(body)
+                )
             }
         }
-        ExprKind::Return(val) => {
-            match val {
-                Some(v) => format!("return {}", emit_expr_ts(v)),
-                None => "return".into(),
-            }
-        }
+        ExprKind::Return(val) => match val {
+            Some(v) => format!("return {}", emit_expr_ts(v)),
+            None => "return".into(),
+        },
         ExprKind::Break { label, value } => {
-            let label_str = label.as_ref().map(|l| format!("{} ", l.name)).unwrap_or_default();
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("{} ", l.name))
+                .unwrap_or_default();
             match value {
                 Some(v) => format!("break {}/* value: {} */", label_str, emit_expr_ts(v)),
                 None => format!("break {}", label_str),
             }
         }
         ExprKind::Continue { label } => {
-            let label_str = label.as_ref().map(|l| format!("{} ", l.name)).unwrap_or_default();
+            let label_str = label
+                .as_ref()
+                .map(|l| format!("{} ", l.name))
+                .unwrap_or_default();
             format!("continue {}", label_str)
         }
         ExprKind::Block(b) => {
             // 块作为表达式 → IIFE
-            let tail = b.tail.as_ref().map(|t| emit_expr_ts(t)).unwrap_or_else(|| "undefined".into());
-            format!("(() => {{ {} return {}; }})()", 
-                b.stmts.iter().map(|s| match s {
-                    Stmt::Let(l) => {
-                        let pat = ts_pattern(&l.pattern);
-                        match &l.init {
-                            Some(init) => format!("const {} = {}; ", pat, emit_expr_ts(init)),
-                            None => String::new(),
+            let tail = b
+                .tail
+                .as_ref()
+                .map(|t| emit_expr_ts(t))
+                .unwrap_or_else(|| "undefined".into());
+            format!(
+                "(() => {{ {} return {}; }})()",
+                b.stmts
+                    .iter()
+                    .map(|s| match s {
+                        Stmt::Let(l) => {
+                            let pat = ts_pattern(&l.pattern);
+                            match &l.init {
+                                Some(init) => format!("const {} = {}; ", pat, emit_expr_ts(init)),
+                                None => String::new(),
+                            }
                         }
-                    }
-                    Stmt::Expr { expr, .. } => format!("{}; ", emit_expr_ts(expr)),
-                    Stmt::Empty(_) => String::new(),
-                    Stmt::Item(_) => "// item; ".into(),
-                }).collect::<String>(),
+                        Stmt::Expr { expr, .. } => format!("{}; ", emit_expr_ts(expr)),
+                        Stmt::Empty(_) => String::new(),
+                        Stmt::Item(_) => "// item; ".into(),
+                    })
+                    .collect::<String>(),
                 tail
             )
         }
         ExprKind::AsyncBlock { body, .. } => {
-            let tail = body.tail.as_ref().map(|t| emit_expr_ts(t)).unwrap_or_else(|| "undefined".into());
-            format!("(async () => {{ {} return {}; }})()", 
-                body.stmts.iter().map(|s| match s {
-                    Stmt::Let(l) => {
-                        let pat = ts_pattern(&l.pattern);
-                        match &l.init {
-                            Some(init) => format!("const {} = {}; ", pat, emit_expr_ts(init)),
-                            None => String::new(),
+            let tail = body
+                .tail
+                .as_ref()
+                .map(|t| emit_expr_ts(t))
+                .unwrap_or_else(|| "undefined".into());
+            format!(
+                "(async () => {{ {} return {}; }})()",
+                body.stmts
+                    .iter()
+                    .map(|s| match s {
+                        Stmt::Let(l) => {
+                            let pat = ts_pattern(&l.pattern);
+                            match &l.init {
+                                Some(init) => format!("const {} = {}; ", pat, emit_expr_ts(init)),
+                                None => String::new(),
+                            }
                         }
-                    }
-                    Stmt::Expr { expr, .. } => format!("{}; ", emit_expr_ts(expr)),
-                    Stmt::Empty(_) => String::new(),
-                    Stmt::Item(_) => "// item; ".into(),
-                }).collect::<String>(),
+                        Stmt::Expr { expr, .. } => format!("{}; ", emit_expr_ts(expr)),
+                        Stmt::Empty(_) => String::new(),
+                        Stmt::Item(_) => "// item; ".into(),
+                    })
+                    .collect::<String>(),
                 tail
             )
         }
@@ -995,22 +1352,45 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
             if elems.is_empty() {
                 "[] as const".into()
             } else {
-                format!("[{}]", elems.iter().map(emit_expr_ts).collect::<Vec<_>>().join(", "))
+                format!(
+                    "[{}]",
+                    elems
+                        .iter()
+                        .map(emit_expr_ts)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
         }
         ExprKind::ArrayRepeat { elem, count } => {
-            format!("Array.from({{ length: {} }}, () => {})", emit_expr_ts(count), emit_expr_ts(elem))
+            format!(
+                "Array.from({{ length: {} }}, () => {})",
+                emit_expr_ts(count),
+                emit_expr_ts(elem)
+            )
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let class_name = path.last().name.clone();
-            let fields_str = fields.iter().map(|f| {
-                let fname = match &f.name {
-                    FieldIndex::Named(id) => camel_case(&id.name),
-                    FieldIndex::Index(i, _) => format!("_{}", i),
-                };
-                let val = f.value.as_ref().map(|v| emit_expr_ts(v)).unwrap_or_else(|| fname.clone());
-                format!("{}: {}", fname, val)
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let fname = match &f.name {
+                        FieldIndex::Named(id) => camel_case(&id.name),
+                        FieldIndex::Index(i, _) => format!("_{}", i),
+                    };
+                    let val = f
+                        .value
+                        .as_ref()
+                        .map(|v| emit_expr_ts(v))
+                        .unwrap_or_else(|| fname.clone());
+                    format!("{}: {}", fname, val)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let spread_str = if let Some(spread) = spread {
                 format!(", ...{}", emit_expr_ts(spread))
             } else {
@@ -1022,13 +1402,23 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
             if elems.len() == 1 {
                 format!("[{}] as const", emit_expr_ts(&elems[0]))
             } else {
-                format!("[{}] as const", elems.iter().map(emit_expr_ts).collect::<Vec<_>>().join(", "))
+                format!(
+                    "[{}] as const",
+                    elems
+                        .iter()
+                        .map(emit_expr_ts)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
         }
         ExprKind::Await(inner) => format!("await {}", emit_expr_ts(inner)),
         ExprKind::Try(inner) => {
             // TS: try/catch 包装
-            format!("((() => {{ try {{ return {} }} catch (_) {{ return undefined; }} }})())", emit_expr_ts(inner))
+            format!(
+                "((() => {{ try {{ return {} }} catch (_) {{ return undefined; }} }})())",
+                emit_expr_ts(inner)
+            )
         }
         ExprKind::Cast { expr, ty } => {
             let target = ts_type(ty);
@@ -1039,9 +1429,7 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
                 other => format!("{} as {}", emit_expr_ts(expr), other),
             }
         }
-        ExprKind::Native(nb) => {
-            nb.code.trim().to_string()
-        }
+        ExprKind::Native(nb) => nb.code.trim().to_string(),
         ExprKind::Macro { path, args } => {
             let name = path.last().name.clone();
             // format! → 模板字符串
@@ -1050,25 +1438,36 @@ pub fn emit_expr_ts(expr: &Expr) -> String {
             }
             // println! → console.log
             if name == "println" {
-                let inner = args.tokens.iter().map(|tt| match tt {
-                    TokenTree::Token(tok, _) => match tok {
-                        Token::Ident(s) | Token::RawIdent(s) => ts_ident(&camel_case(s)),
-                        Token::Literal(lit) => lit.raw.clone(),
-                        Token::Punct(s) => s.clone(),
-                        Token::Label(s) => s.clone(),
-                    },
-                    TokenTree::Delimited { delim: _, tokens, .. } => {
-                        tokens.iter().map(|t| match t {
-                            TokenTree::Token(tok, _) => match tok {
-                                Token::Ident(s) | Token::RawIdent(s) => ts_ident(&camel_case(s)),
-                                Token::Literal(lit) => lit.raw.clone(),
-                                Token::Punct(s) => s.clone(),
-                                Token::Label(s) => s.clone(),
-                            },
-                            _ => "...".into(),
-                        }).collect::<Vec<_>>().join("")
-                    }
-                }).collect::<Vec<_>>().join("");
+                let inner = args
+                    .tokens
+                    .iter()
+                    .map(|tt| match tt {
+                        TokenTree::Token(tok, _) => match tok {
+                            Token::Ident(s) | Token::RawIdent(s) => ts_ident(&camel_case(s)),
+                            Token::Literal(lit) => lit.raw.clone(),
+                            Token::Punct(s) => s.clone(),
+                            Token::Label(s) => s.clone(),
+                        },
+                        TokenTree::Delimited {
+                            delim: _, tokens, ..
+                        } => tokens
+                            .iter()
+                            .map(|t| match t {
+                                TokenTree::Token(tok, _) => match tok {
+                                    Token::Ident(s) | Token::RawIdent(s) => {
+                                        ts_ident(&camel_case(s))
+                                    }
+                                    Token::Literal(lit) => lit.raw.clone(),
+                                    Token::Punct(s) => s.clone(),
+                                    Token::Label(s) => s.clone(),
+                                },
+                                _ => "...".into(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(""),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
                 return format!("console.log({})", inner);
             }
             // 其他宏 → 函数调用
@@ -1145,8 +1544,17 @@ fn ts_std_method(receiver: &Expr, method: &str) -> (String, String) {
         "any" => (recv_str, "some".into()),
         "find" => (recv_str, "find".into()),
         "position" => (recv_str, "indexOf".into()),
-        "first" => (format!("({}.length > 0 ? {}[0] : null)", recv_str, recv_str), "".into()),
-        "last" => (format!("({}.length > 0 ? {}[{}.length - 1] : null)", recv_str, recv_str, recv_str), "".into()),
+        "first" => (
+            format!("({}.length > 0 ? {}[0] : null)", recv_str, recv_str),
+            "".into(),
+        ),
+        "last" => (
+            format!(
+                "({}.length > 0 ? {}[{}.length - 1] : null)",
+                recv_str, recv_str, recv_str
+            ),
+            "".into(),
+        ),
         "get" => (recv_str, "get".into()),
         "iter" | "into_iter" => (format!("{}[Symbol.iterator]()", recv_str), "".into()),
         "collect" => (format!("[...{}]", recv_str), "".into()),
@@ -1233,7 +1641,11 @@ fn ts_literal(lit: &Literal) -> String {
     match &lit.kind {
         LiteralKind::Str { value, .. } => format!("{}", value),
         LiteralKind::Bool(b) => {
-            if *b { "true".into() } else { "false".into() }
+            if *b {
+                "true".into()
+            } else {
+                "false".into()
+            }
         }
         LiteralKind::Int { value, .. } => value.to_string(),
         LiteralKind::Float { value, .. } => value.to_string(),

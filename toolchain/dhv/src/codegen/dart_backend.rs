@@ -53,13 +53,68 @@ impl CodegenBackend for DartBackend {
 // ──────────────────────────────────────────────────────
 
 const DART_KW: &[&str] = &[
-    "abstract", "as", "assert", "async", "await", "break", "case", "catch", "class",
-    "const", "continue", "covariant", "default", "deferred", "do", "dynamic", "else",
-    "enum", "extends", "export", "extension", "external", "factory", "false", "final",
-    "finally", "for", "function", "get", "hide", "if", "implements", "import", "in",
-    "interface", "is", "late", "mixin", "new", "null", "on", "operator", "part",
-    "required", "rethrow", "return", "set", "show", "static", "super", "switch", "sync",
-    "this", "throw", "true", "try", "type", "typedef", "var", "void", "while", "with",
+    "abstract",
+    "as",
+    "assert",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "covariant",
+    "default",
+    "deferred",
+    "do",
+    "dynamic",
+    "else",
+    "enum",
+    "extends",
+    "export",
+    "extension",
+    "external",
+    "factory",
+    "false",
+    "final",
+    "finally",
+    "for",
+    "function",
+    "get",
+    "hide",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "interface",
+    "is",
+    "late",
+    "mixin",
+    "new",
+    "null",
+    "on",
+    "operator",
+    "part",
+    "required",
+    "rethrow",
+    "return",
+    "set",
+    "show",
+    "static",
+    "super",
+    "switch",
+    "sync",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "type",
+    "typedef",
+    "var",
+    "void",
+    "while",
+    "with",
     "yield",
 ];
 
@@ -105,8 +160,9 @@ fn dart_type(ty: &Type) -> String {
                 "String" | "str" => "String".into(),
                 "char" => "String".into(),
                 "bool" => "bool".into(),
-                "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64"
-                | "usize" | "isize" => "int".into(),
+                "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "usize" | "isize" => {
+                    "int".into()
+                }
                 "i128" | "u128" => "int".into(),
                 "f32" | "f64" => "double".into(),
                 "Vec" => format!(
@@ -244,11 +300,7 @@ fn dart_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String
             if args_str.len() == 2 {
                 Some(format!(
                     "{}.fold<{}, {}>({}, {})",
-                    receiver,
-                    "dynamic",
-                    "dynamic",
-                    args_str[0],
-                    args_str[1]
+                    receiver, "dynamic", "dynamic", args_str[0], args_str[1]
                 ))
             } else {
                 None
@@ -430,8 +482,12 @@ fn dart_struct(s: &StructDef) -> String {
                     .as_ref()
                     .map(|n| dart_ident(&n.name))
                     .unwrap_or_else(|| "_".into());
-                o.push_str(&format!("  {} {};
-", dart_type(&f.ty), fn_));
+                o.push_str(&format!(
+                    "  {} {};
+",
+                    dart_type(&f.ty),
+                    fn_
+                ));
             }
             // Constructor
             let params: Vec<String> = fields
@@ -456,17 +512,11 @@ fn dart_struct(s: &StructDef) -> String {
             let fs: Vec<String> = fields.iter().map(|f| dart_type(&f.ty)).collect();
             match fs.len() {
                 2 => format!("typedef {} = ({});\n\n", name, fs.join(", ")),
-                3 => format!(
-                    "typedef {} = ({}, {}, {});\n\n",
-                    name, fs[0], fs[1], fs[2]
-                ),
+                3 => format!("typedef {} = ({}, {}, {});\n\n", name, fs[0], fs[1], fs[2]),
                 _ => {
                     let mut o = format!("class {} {{\n", name);
                     for (i, f) in fields.iter().enumerate() {
-                        o.push_str(&format!(
-                            "  {} ${};\n",
-                            dart_type(&f.ty), i
-                        ));
+                        o.push_str(&format!("  {} ${};\n", dart_type(&f.ty), i));
                     }
                     o.push_str("}\n\n");
                     o
@@ -491,10 +541,7 @@ fn dart_enum(e: &EnumDef) -> String {
         o.push_str("\n");
         for v in &e.variants {
             let vn = dart_ident(&v.name.name);
-            o.push_str(&format!(
-                "  static const {} {} = {}._();\n",
-                name, vn, name
-            ));
+            o.push_str(&format!("  static const {} {} = {}._();\n", name, vn, name));
         }
         o.push_str(&format!("  const {}._();\n", name));
         o.push_str("}\n\n");
@@ -564,7 +611,11 @@ fn dart_enum(e: &EnumDef) -> String {
                     let ctor_params_str = ctor_params.join(" ");
                     o.push_str(&format!(
                         "class {} extends {} {{\n  const {}({{{}}});\n{}\n}}\n\n",
-                        vn, name, vn, ctor_params_str, field_decls.join("\n")
+                        vn,
+                        name,
+                        vn,
+                        ctor_params_str,
+                        field_decls.join("\n")
                     ));
                 }
             }
@@ -587,7 +638,10 @@ fn dart_trait(t: &TraitDef) -> String {
                     .unwrap_or_else(|| "void".into());
                 o.push_str(&format!(
                     "  {} {}({}) {}\n",
-                    r, dart_ident(&sig.name.name), ps.join(", "), "{ }"
+                    r,
+                    dart_ident(&sig.name.name),
+                    ps.join(", "),
+                    "{ }"
                 ));
             }
             TraitItem::Fn(f) => {
@@ -599,7 +653,10 @@ fn dart_trait(t: &TraitDef) -> String {
                     .unwrap_or_else(|| "void".into());
                 o.push_str(&format!(
                     "  {} {}({}) {}\n",
-                    r, dart_ident(&f.name.name), ps.join(", "), "{ }"
+                    r,
+                    dart_ident(&f.name.name),
+                    ps.join(", "),
+                    "{ }"
                 ));
                 if let Some(body) = &f.body {
                     o.push_str(&emit_block_dart(body, 2));
@@ -622,10 +679,7 @@ fn dart_fn(f: &FnDef) -> String {
         .unwrap_or_else(|| "void".into());
     let ps: Vec<String> = f.params.iter().filter_map(dart_param).collect();
     let async_kw = if f.is_async { "async " } else { "" };
-    let mut o = format!(
-        "{}{} {}({}) {{\n",
-        async_kw, ret, name, ps.join(", ")
-    );
+    let mut o = format!("{}{} {}({}) {{\n", async_kw, ret, name, ps.join(", "));
     if let Some(body) = &f.body {
         o.push_str(&emit_block_dart(body, 1));
     }
@@ -635,10 +689,7 @@ fn dart_fn(f: &FnDef) -> String {
 
 fn dart_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
     let _gn = dart_ident(&g.name.name);
-    let mut o = format!(
-        "// graph {} -- scale: {:?}\n",
-        g.name.name, ctx.scale
-    );
+    let mut o = format!("// graph {} -- scale: {:?}\n", g.name.name, ctx.scale);
     o.push_str("void main() {\n");
     for gs in &g.body {
         match gs {
@@ -648,20 +699,10 @@ fn dart_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
                 dart_type(&n.ty)
             )),
             GraphStmt::Edge(e) => {
-                let ep: Vec<String> = e
-                    .endpoints
-                    .iter()
-                    .map(|p| p.last().name.clone())
-                    .collect();
-                o.push_str(&format!(
-                    "  // edge: {}\n",
-                    ep.join(" -> ")
-                ));
+                let ep: Vec<String> = e.endpoints.iter().map(|p| p.last().name.clone()).collect();
+                o.push_str(&format!("  // edge: {}\n", ep.join(" -> ")));
             }
-            GraphStmt::Let(l) => o.push_str(&format!(
-                "  {}",
-                emit_let_dart(l, 0)
-            )),
+            GraphStmt::Let(l) => o.push_str(&format!("  {}", emit_let_dart(l, 0))),
             GraphStmt::Stmt(s) => o.push_str(&emit_stmt_dart(s, 1)),
             GraphStmt::Item(_) => {}
         }
@@ -695,7 +736,10 @@ fn dart_impl(imp: &ImplDef) -> String {
                 let async_kw = if f.is_async { "async " } else { "" };
                 o.push_str(&format!(
                     "  {}{} {}({}) {{\n",
-                    async_kw, r, fn_, ps.join(", ")
+                    async_kw,
+                    r,
+                    fn_,
+                    ps.join(", ")
                 ));
                 if let Some(body) = &f.body {
                     o.push_str(&emit_block_dart(body, 2));
@@ -755,11 +799,9 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             dart_binop(op),
             emit_expr_dart(rhs, 0)
         ),
-        ExprKind::Unary { op, operand } => format!(
-            "{}{}",
-            dart_unop(op),
-            emit_expr_dart(operand, 0)
-        ),
+        ExprKind::Unary { op, operand } => {
+            format!("{}{}", dart_unop(op), emit_expr_dart(operand, 0))
+        }
         ExprKind::Call { callee, args } => {
             // Check for println! / format! macros (represented as Path calls)
             let callee_str = if let ExprKind::Path(p) = &callee.kind {
@@ -781,14 +823,26 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
                         format!("print({})", emit_expr_dart(&args[0], 0))
                     } else {
                         // Multiple args: use string interpolation
-                        format!("print({})", args.iter().map(|a| emit_expr_dart(a, 0)).collect::<Vec<_>>().join(" + "))
+                        format!(
+                            "print({})",
+                            args.iter()
+                                .map(|a| emit_expr_dart(a, 0))
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        )
                     }
                 }
                 Some("eprintln") => {
                     if args.is_empty() {
                         "stderr.writeln('')".into()
                     } else {
-                        format!("stderr.writeln({})", args.iter().map(|a| emit_expr_dart(a, 0)).collect::<Vec<_>>().join(" + "))
+                        format!(
+                            "stderr.writeln({})",
+                            args.iter()
+                                .map(|a| emit_expr_dart(a, 0))
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        )
                     }
                 }
                 Some("format") => {
@@ -800,11 +854,17 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
                             }
                         }
                     }
-                    let as_ = args.iter().map(|a| emit_expr_dart(a, 0)).collect::<Vec<_>>();
+                    let as_ = args
+                        .iter()
+                        .map(|a| emit_expr_dart(a, 0))
+                        .collect::<Vec<_>>();
                     as_.join(" + ")
                 }
                 Some("vec") => {
-                    let as_ = args.iter().map(|a| emit_expr_dart(a, 0)).collect::<Vec<_>>();
+                    let as_ = args
+                        .iter()
+                        .map(|a| emit_expr_dart(a, 0))
+                        .collect::<Vec<_>>();
                     format!("[{}]", as_.join(", "))
                 }
                 Some("panic") => {
@@ -814,16 +874,22 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
                         "throw Exception('panic')".into()
                     }
                 }
-                Some("todo") | Some("unimplemented") => {
-                    "throw UnimplementedError()".into()
-                }
+                Some("todo") | Some("unimplemented") => "throw UnimplementedError()".into(),
                 _ => {
-                    let as_ = args.iter().map(|a| emit_expr_dart(a, 0)).collect::<Vec<_>>();
+                    let as_ = args
+                        .iter()
+                        .map(|a| emit_expr_dart(a, 0))
+                        .collect::<Vec<_>>();
                     format!("{}({})", emit_expr_dart(callee, 0), as_.join(", "))
                 }
             }
         }
-        ExprKind::MethodCall { receiver, method, generic_args: _, args } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            generic_args: _,
+            args,
+        } => {
             let mn = &method.name;
             let recv_str = emit_expr_dart(receiver, 0);
             // Check std method mapping
@@ -831,7 +897,10 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
                 return mapped;
             }
             let mn_esc = dart_ident(mn);
-            let as_ = args.iter().map(|a| emit_expr_dart(a, 0)).collect::<Vec<_>>();
+            let as_ = args
+                .iter()
+                .map(|a| emit_expr_dart(a, 0))
+                .collect::<Vec<_>>();
             format!("{}.{}({})", recv_str, mn_esc, as_.join(", "))
         }
         ExprKind::Field { base, field } => {
@@ -864,16 +933,14 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             }
         }
         ExprKind::Range(r) => {
-            let l = r
-                .lo
-                .as_ref()
-                .map(|e| emit_expr_dart(e, 0))
-                .unwrap_or_else(|| "0".into());
-            let hi = r
-                .hi
-                .as_ref()
-                .map(|e| emit_expr_dart(e, 0))
-                .unwrap_or_else(|| "/* no hi */".into());
+            let l =
+                r.lo.as_ref()
+                    .map(|e| emit_expr_dart(e, 0))
+                    .unwrap_or_else(|| "0".into());
+            let hi =
+                r.hi.as_ref()
+                    .map(|e| emit_expr_dart(e, 0))
+                    .unwrap_or_else(|| "/* no hi */".into());
             if r.inclusive {
                 format!("/* inclusive range: {}..={} */", l, hi)
             } else {
@@ -928,10 +995,7 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
                 };
                 match &arm.body.kind {
                     ExprKind::Block(b) => {
-                        o.push_str(&format!(
-                            "{}  case {}{} =>\n",
-                            ind, p, g
-                        ));
+                        o.push_str(&format!("{}  case {}{} =>\n", ind, p, g));
                         o.push_str(&emit_block_dart(b, indent + 2));
                     }
                     _ => {
@@ -948,20 +1012,23 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::For { label: _, pattern, iter, body } => {
+        ExprKind::For {
+            label: _,
+            pattern,
+            iter,
+            body,
+        } => {
             // Check if iter is a Range expression -> translate to for (int i = lo; i < hi; i++)
             let mut o = String::new();
             if let ExprKind::Range(r) = &iter.kind {
-                let lo = r
-                    .lo
-                    .as_ref()
-                    .map(|e| emit_expr_dart(e, 0))
-                    .unwrap_or_else(|| "0".into());
-                let hi = r
-                    .hi
-                    .as_ref()
-                    .map(|e| emit_expr_dart(e, 0))
-                    .unwrap_or_else(|| "0".into());
+                let lo =
+                    r.lo.as_ref()
+                        .map(|e| emit_expr_dart(e, 0))
+                        .unwrap_or_else(|| "0".into());
+                let hi =
+                    r.hi.as_ref()
+                        .map(|e| emit_expr_dart(e, 0))
+                        .unwrap_or_else(|| "0".into());
                 // Extract variable name from pattern if possible
                 let var_name = match &pattern.kind {
                     PatternKind::Ident { name, .. } => dart_ident(&name.name),
@@ -992,13 +1059,22 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             }
             o
         }
-        ExprKind::While { label: _, cond, body } => {
+        ExprKind::While {
+            label: _,
+            cond,
+            body,
+        } => {
             let mut o = format!("{}while ({}) {{\n", ind, emit_expr_dart(cond, 0));
             o.push_str(&emit_block_dart(body, indent + 1));
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::WhileLet { label: _, pattern, expr: scrut, body } => {
+        ExprKind::WhileLet {
+            label: _,
+            pattern,
+            expr: scrut,
+            body,
+        } => {
             // while let pat = expr → while (true) { switch (expr) { case pat => body; default: break; } }
             let mut o = format!("{}while (true) {{\n", ind);
             o.push_str(&format!(
@@ -1006,11 +1082,7 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
                 ind,
                 emit_expr_dart(scrut, 0)
             ));
-            o.push_str(&format!(
-                "{}    case {}:\n",
-                ind,
-                dart_pattern(pattern)
-            ));
+            o.push_str(&format!("{}    case {}:\n", ind, dart_pattern(pattern)));
             o.push_str(&emit_block_dart(body, indent + 3));
             o.push_str(&format!("{}    default:\n", ind));
             o.push_str(&format!("{}      break;\n", ind));
@@ -1028,7 +1100,13 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::Closure { is_move: _, is_async, params, ret: _, body } => {
+        ExprKind::Closure {
+            is_move: _,
+            is_async,
+            params,
+            ret: _,
+            body,
+        } => {
             let ps: Vec<String> = params
                 .iter()
                 .filter_map(|p| match &p.kind {
@@ -1103,7 +1181,11 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
                 emit_expr_dart(elem, 0)
             )
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let name = dart_ident(&path.last().name);
             let fs: Vec<String> = fields
                 .iter()
@@ -1125,7 +1207,13 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             } else {
                 String::new()
             };
-            format!("{}({}{}{})", name, fs.join(", "), if fs.is_empty() { "" } else { "" }, spread_str)
+            format!(
+                "{}({}{}{})",
+                name,
+                fs.join(", "),
+                if fs.is_empty() { "" } else { "" },
+                spread_str
+            )
         }
         ExprKind::Tuple(elems) => {
             let es: Vec<String> = elems.iter().map(|e| emit_expr_dart(e, 0)).collect();
@@ -1138,11 +1226,7 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             let mut o = "{\n".to_string();
             o.push_str(&emit_block_dart(be, indent + 1));
             if let Some(tail) = &be.tail {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_dart(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_dart(tail, 0)));
             }
             o.push_str(&format!("{}}}", ind));
             o
@@ -1152,11 +1236,7 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             o.push_str("{\n");
             o.push_str(&emit_block_dart(body, indent + 1));
             if let Some(tail) = &body.tail {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_dart(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_dart(tail, 0)));
             }
             o.push_str(&format!("{}}}", ind));
             o
@@ -1164,10 +1244,7 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
         ExprKind::Try(inner) => {
             // Dart uses try/catch for exceptions
             let inner_str = emit_expr_dart(inner, 0);
-            format!(
-                "/* try({}) -- Dart uses try/catch */",
-                inner_str
-            )
+            format!("/* try({}) -- Dart uses try/catch */", inner_str)
         }
         ExprKind::Await(inner) => {
             format!("await {}", emit_expr_dart(inner, 0))
@@ -1175,7 +1252,12 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
         ExprKind::Cast { expr: inner, ty } => {
             format!("{} as {}", emit_expr_dart(inner, 0), dart_type(ty))
         }
-        ExprKind::IfLet { pattern, expr: scrut, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr: scrut,
+            then,
+            else_,
+        } => {
             // if let pat = expr → switch (expr) { case pat => ... default: ... }
             let mut o = format!(
                 "{}switch ({}) {{\n  case {}:\n",
@@ -1185,20 +1267,13 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
             );
             o.push_str(&emit_block_dart(then, indent + 2));
             if let Some(els) = else_ {
-                o.push_str(&format!(
-                    "{}  default:\n",
-                    ind
-                ));
+                o.push_str(&format!("{}  default:\n", ind));
                 match &els.kind {
                     ExprKind::Block(b) => {
                         o.push_str(&emit_block_dart(b, indent + 2));
                     }
                     _ => {
-                        o.push_str(&format!(
-                            "{}    {}\n",
-                            ind,
-                            emit_expr_dart(els, 0)
-                        ));
+                        o.push_str(&format!("{}    {}\n", ind, emit_expr_dart(els, 0)));
                     }
                 }
             }
@@ -1220,10 +1295,7 @@ pub fn emit_expr_dart(expr: &Expr, indent: usize) -> String {
 fn dart_literal(lit: &Literal) -> String {
     match &lit.kind {
         LiteralKind::Str { value, .. } => {
-            format!(
-                "'{}'",
-                value.replace('\\', "\\\\").replace('\'', "\\'")
-            )
+            format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
         }
         LiteralKind::Bool(b) => {
             if *b {
@@ -1397,51 +1469,35 @@ pub fn emit_block_dart(be: &BlockExpr, indent: usize) -> String {
         match stmt {
             Stmt::Let(l) => o.push_str(&format!("{}{}", ind, emit_let_dart(l, 0))),
             Stmt::Item(_) | Stmt::Empty(_) => {}
-            Stmt::Expr { expr, has_semi: _ } => {
-                match &expr.kind {
-                    ExprKind::If { .. }
-                    | ExprKind::Match { .. }
-                    | ExprKind::For { .. }
-                    | ExprKind::While { .. }
-                    | ExprKind::WhileLet { .. }
-                    | ExprKind::Loop { .. }
-                    | ExprKind::Block(_)
-                    | ExprKind::Try(_)
-                    | ExprKind::AsyncBlock { .. }
-                    | ExprKind::IfLet { .. } => {
-                        o.push_str(&format!("{}\n", emit_expr_dart(expr, indent)));
-                    }
-                    ExprKind::Return(_) => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            emit_expr_dart(expr, 0)
-                        ));
-                    }
-                    _ => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            emit_expr_dart(expr, 0)
-                        ));
-                    }
+            Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+                ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::For { .. }
+                | ExprKind::While { .. }
+                | ExprKind::WhileLet { .. }
+                | ExprKind::Loop { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Try(_)
+                | ExprKind::AsyncBlock { .. }
+                | ExprKind::IfLet { .. } => {
+                    o.push_str(&format!("{}\n", emit_expr_dart(expr, indent)));
                 }
-            }
+                ExprKind::Return(_) => {
+                    o.push_str(&format!("{}{}\n", ind, emit_expr_dart(expr, 0)));
+                }
+                _ => {
+                    o.push_str(&format!("{}{}\n", ind, emit_expr_dart(expr, 0)));
+                }
+            },
         }
     }
     if let Some(tail) = &be.tail {
         match &tail.kind {
-            ExprKind::If { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Block(_) => {
+            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
                 o.push_str(&format!("{}", emit_expr_dart(tail, indent)));
             }
             _ => {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_dart(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_dart(tail, 0)));
             }
         }
     }
@@ -1482,23 +1538,21 @@ pub fn emit_stmt_dart(stmt: &Stmt, indent: usize) -> String {
             format!("{}{}", ind, emit_let_dart(l, 0))
         }
         Stmt::Item(_) | Stmt::Empty(_) => String::new(),
-        Stmt::Expr { expr, has_semi: _ } => {
-            match &expr.kind {
-                ExprKind::If { .. }
-                | ExprKind::Match { .. }
-                | ExprKind::For { .. }
-                | ExprKind::While { .. }
-                | ExprKind::WhileLet { .. }
-                | ExprKind::Loop { .. }
-                | ExprKind::Block(_)
-                | ExprKind::Try(_)
-                | ExprKind::AsyncBlock { .. }
-                | ExprKind::IfLet { .. } => emit_expr_dart(expr, indent) + "\n",
-                _ => {
-                    let ind = "  ".repeat(indent);
-                    format!("{}{}\n", ind, emit_expr_dart(expr, 0))
-                }
+        Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+            ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::For { .. }
+            | ExprKind::While { .. }
+            | ExprKind::WhileLet { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Try(_)
+            | ExprKind::AsyncBlock { .. }
+            | ExprKind::IfLet { .. } => emit_expr_dart(expr, indent) + "\n",
+            _ => {
+                let ind = "  ".repeat(indent);
+                format!("{}{}\n", ind, emit_expr_dart(expr, 0))
             }
-        }
+        },
     }
 }

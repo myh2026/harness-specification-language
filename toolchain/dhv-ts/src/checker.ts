@@ -721,8 +721,22 @@ function checkGraph(g: A.GraphDef, enums: Map<string, string[]>, diags: Diag[], 
 }
 
 // ---- 语句/表达式检查（S2/S4/S6/S7/S8 + N1 + E2 + S19）----
+/** 作用域里的一个绑定。stdTy：String/Vec/HashMap/Option/Result 静态可知的绑定（S-19 方法面校验用）；
+ *  stdTyAnnot：来自注解（重赋值不清洗）还是推断（随 RHS 更新）；shape/annTy：v0.2.73 S-21 静态形与注解来源 */
+interface VarInfo {
+  mut: boolean;
+  span: A.Span;
+  param?: boolean;
+  litTy?: LitTy;
+  litVal?: bigint;
+  dom?: string;
+  stdTy?: StdTy;
+  stdTyAnnot?: boolean;
+  shape?: Shape | null;
+  annTy?: A.HType;
+}
 interface Scope {
-  vars: Map<string, { mut: boolean; span: A.Span; param?: boolean; litTy?: LitTy; litVal?: bigint; dom?: string; stdTy?: StdTy; stdTyAnnot?: boolean; shape?: Shape | null; annTy?: A.HType }>;  // stdTy：String/Vec/HashMap/Option/Result 静态可知的绑定（S-19 方法面校验用）；stdTyAnnot：来自注解（重赋值不清洗）还是推断（随 RHS 更新）；shape/annTy：v0.2.73 S-21 静态形与注解来源
+  vars: Map<string, VarInfo>;
   parent?: Scope;
   used: Set<string>;
 }
@@ -899,7 +913,7 @@ function implProvides(ty: StdTy, name: string): boolean {
 }
 
 /** 沿作用域链查找绑定（返回变量信息，含 stdTy）。 */
-function lookupVarInfo(scope: Scope, name: string): { mut: boolean; span: A.Span; param?: boolean; stdTy?: StdTy } | undefined {
+function lookupVarInfo(scope: Scope, name: string): VarInfo | undefined {
   let s: Scope | undefined = scope;
   while (s) {
     const v = s.vars.get(name);
@@ -1687,14 +1701,17 @@ function checkStructPatternFields(
 }
 
 // ---- v0.2.53 G-8：守卫指纹（递归序列化，足够判等） ----
-function patternFingerprint(p: A.Pattern): string {
+/** 指纹输入：完整模式，或其子模式（TuplePat / StructPat 无 span，StructPat 无 segs） */
+type FingerprintPattern = A.Pattern | A.TuplePat | A.StructPat;
+
+function patternFingerprint(p: FingerprintPattern): string {
   switch (p.kind) {
     case 'wildcard': return '_';
     case 'literal': return `lit:${typeof p.value === 'bigint' ? p.value.toString() : JSON.stringify(p.value)}`;
     case 'binding': return `bind:${p.name}${p.sub ? ':' + patternFingerprint(p.sub) : ''}`;
     case 'path': return `path:${p.segs.join('::')}${p.sub ? ':' + patternFingerprint(p.sub) : ''}`;
-    case 'tuple': return `tup:[${p.items.map(patternFingerprint).join(',')}]${p.rest ? '+rest' : ''}`;
-    case 'struct': return `st:${p.segs.join('::')}{${p.fields.map((f) => `${f.name}=${patternFingerprint(f.pat)}`).join(',')}}${p.rest ? '+rest' : ''}`;
+    case 'tuple': return `tup:[${p.items.map((it) => patternFingerprint(it)).join(',')}]${p.rest ? '+rest' : ''}`;
+    case 'struct': return `st:${'segs' in p ? p.segs.join('::') : ''}{${p.fields.map((f) => `${f.name}=${patternFingerprint(f.pat)}`).join(',')}}${p.rest ? '+rest' : ''}`;
     case 'or': return `or(${p.alts.map(patternFingerprint).join('|')})`;
     case 'range': return `rng:${patternFingerprint(p.lo)}..${p.inclusive ? '=' : ''}${patternFingerprint(p.hi)}`;
     default: return 'other';
@@ -1731,11 +1748,15 @@ function exprFingerprint(e: A.Expr): string {
     case 'tuple': return `tup(${e.items.map(exprFingerprint).join(',')})`;
     case 'array': return `arr(${e.items.map(exprFingerprint).join(',')})`;
     case 'arrayrep': return `arrrep(${exprFingerprint(e.value)},${exprFingerprint(e.count)})`;
-    case 'struct': return `st(${e.segs.join('::')}{${e.fields.map((f) => `${f.name}=${exprFingerprint(f.value)}`).join(',')}})`;
+    // 功能更新字段（`..base`）没有 value：指纹取 base（此前对 undefined 取指纹 ——
+    // 守卫里出现 `S { x: 1, ..s }` 即 TypeError 崩检查器；严格类型检查发现）
+    case 'struct': return `st(${e.segs.join('::')}{${e.fields.map((f) => (f.base ? `..${exprFingerprint(f.base)}` : `${f.name}=${f.value ? exprFingerprint(f.value) : ''}`)).join(',')}})`;
     case 'closure': return `clo(${e.params.map((p) => patternFingerprint(p.pat)).join(',')}#${exprFingerprint(e.body)})`;
     case 'if': return `if(${exprFingerprint(e.cond)},${exprFingerprint(e.then)},${e.els ? exprFingerprint(e.els) : ''})`;
     case 'iflet': return `iflet(${patternFingerprint(e.pat)},${exprFingerprint(e.expr)},${exprFingerprint(e.then)},${e.els ? exprFingerprint(e.els) : ''})`;
-    case 'match': return `match(${exprFingerprint(e.expr)};${e.arms.map((a) => `${patternFingerprint(a.pat)}=>${exprFingerprint(a.body)}`).join('|')})`;
+    // MatchArm 的字段名是 pattern（此前写成 a.pat —— 守卫里出现 match 表达式即
+    // 对 undefined 取指纹、TypeError 崩检查器；严格类型检查发现）
+    case 'match': return `match(${exprFingerprint(e.expr)};${e.arms.map((a) => `${patternFingerprint(a.pattern)}${a.guard ? `@${exprFingerprint(a.guard)}` : ''}=>${exprFingerprint(a.body)}`).join('|')})`;
     case 'block': return `blk(${e.stmts.map(stmtFingerprint).join(';')})`;
     case 'asyncblock': return `ablk(${e.stmts.map(stmtFingerprint).join(';')})`;
     case 'loop': return `loop(${exprFingerprint(e.body)})`;
@@ -1774,9 +1795,23 @@ function stmtFingerprint(s: A.Stmt): string {
   switch (s.kind) {
     case 'let': return `let(${patternFingerprint(s.pat)},${s.init ? exprFingerprint(s.init) : ''})`;
     case 'expr': return exprFingerprint(s.expr);
-    case 'item': return `item(${s.item?.name ?? '?'})`;
+    case 'item': return `item(${itemFingerprintName(s.item)})`;
     case 'empty': return ';';
     default: return 'stmt';
+  }
+}
+
+/** 项的名字（指纹用）：Item 各成员承载名字的字段不同 —— impl → typeName、fn → fn.name、
+ *  graph → graph.name；import / 宏调用项没有名字，取路径。此前统一读 `.name`，对这五类
+ *  项恒得 undefined（不同项指纹相同）；严格类型检查发现。 */
+function itemFingerprintName(item: A.Item): string {
+  switch (item.kind) {
+    case 'impl': return `impl:${item.typeName}`;
+    case 'fn': return item.fn.name;
+    case 'graph': return item.graph.name;
+    case 'import': return `import:${item.path}`;
+    case 'macrocallitem': return `macro:${item.path.join('::')}`;
+    default: return item.name;
   }
 }
 
@@ -2008,7 +2043,7 @@ function checkExpr(e: A.Expr, scope: Scope, enums: Map<string, string[]>, diags:
       } else if (e.segs.length === 1) {
         const n = e.segs[0]!;
         if ((knownEnums.has(n) || enumAlias.has(n)) && !lookupLocal(scope, n)) {
-          const orig = enumAlias.get(n) ?? n;
+          // 提示里用别名本身 n（而非背后的真实枚举名）：枚举别名同样可以 `别名::变体` 构造
           diags.push(err('E-3', `"${n}" 是枚举类型名，不能作为值使用（构造值请写 ${n}::变体）`, e.span, file));
         }
       }

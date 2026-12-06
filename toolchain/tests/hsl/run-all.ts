@@ -95,8 +95,13 @@ function assertEq(a: unknown, b: unknown, msg: string): void {
   if (a !== b) throw new Error(`${msg}: ${String(a)} !== ${String(b)}`);
 }
 function run(args: string[], opts: { cwd?: string } = {}): { code: number; stdout: string; stderr: string } {
+  // v0.2.73：emit 默认走官方格式化（--format auto），产物文本随机器上装了哪些工具而变；
+  // 套件断言的是生成器裸输出 —— emit 一律显式 --format off，格式化另有专组用例。
+  const final = args[0] === 'emit' && !args.some((a) => a === '--format' || a === '--no-format')
+    ? [...args, '--format', 'off']
+    : args;
   try {
-    const stdout = execFileSync('bun', [DHV, ...args], { cwd: opts.cwd ?? ROOT, encoding: 'utf-8', timeout: 120_000 }) as string;
+    const stdout = execFileSync('bun', [DHV, ...final], { cwd: opts.cwd ?? ROOT, encoding: 'utf-8', timeout: 120_000 }) as string;
     return { code: 0, stdout, stderr: '' };
   } catch (e) {
     const err = e as { status?: number; stdout?: string; stderr?: string };
@@ -5503,6 +5508,71 @@ test('解析与运行期', 'S-1 / S-5 字面量形态进 check（双端同码）
   assert(s1.includes('S-1'), `if 1 应在 check 期报 S-1：${s1.slice(0, 300)}`);
   const s5 = checkSrc(`fn main() -> i64 {\n    let x = 42?;\n    x\n}`);
   assert(s5.includes('S-5'), `42? 应在 check 期报 S-5：${s5.slice(0, 300)}`);
+});
+
+// ---------------------------------------------------------------------------
+// 严格检查批次（v0.2.73 第三批）—— tsc --noEmit 与值级对拍补全后暴露的静默缺陷
+// ---------------------------------------------------------------------------
+// 根因与来源：
+//   · G-8 守卫指纹：守卫表达式里出现 match / `..base` 时对 undefined 取指纹，
+//     检查器 TypeError 被包装成 `error[E-0]`（严格类型检查 tsc --noEmit 发现）；
+//   · dhv async 块体被整体静默丢弃（parser 漏跳 async_kw 层，body 恒为空；值级
+//     对拍新语料 values/control_flow.hsl 首次纳入 async 块即失配）；
+//   · dhv-ts 把 `async || { .. }`（BNF §2.11.5 的 async 闭包）误当 async 块解析，
+//     单侧拒收（纯解析对拍探针发现）；`async move ||` 习惯序双端补齐。
+test('严格检查批次', 'G-8 守卫指纹：守卫内 match / `..base` / 带载荷模式不再崩检查器', () => {
+  const matchGuard = checkSrc(`struct P { x: i64 }
+graph G {
+    node a: i64 = 1;
+    node b: i64 = 2;
+    edge a -> b on match 1 { 1 => true, _ => false };
+    loop { break; }
+}
+fn main() {}`);
+  assert(matchGuard.includes('0 error'), `守卫内 match 应正常检查（此前 error[E-0]: undefined is not an object）：${matchGuard.slice(0, 500)}`);
+  const baseGuard = checkSrc(`struct P { x: i64 }
+graph G {
+    node a: i64 = 1;
+    node b: i64 = 2;
+    edge a -> b on (P { x: 1, ..P { x: 0 } }).x > 0;
+    loop { break; }
+}
+fn main() {}`);
+  assert(baseGuard.includes('0 error'), `守卫内 ..base 应正常检查（此前 error[E-0]: undefined is not an object）：${baseGuard.slice(0, 500)}`);
+  const subpatGuard = checkSrc(`graph G {
+    node a: i64 = 1;
+    node b: i64 = 2;
+    edge a -> b on if let Some((x, y)) = Some((1, 2)) { x < y } else { false };
+    loop { break; }
+}
+fn main() {}`);
+  assert(subpatGuard.includes('0 error'), `守卫内带载荷模式应正常检查：${subpatGuard.slice(0, 500)}`);
+});
+test('严格检查批次', 'async 块体保留 + `async ||` / `async move ||` 闭包双端可解析', () => {
+  const src = `async fn work() -> i64 {
+    let a = async { 11; 12 };
+    let f = async move |x: i64| -> i64 { x + 13 };
+    let g = async || { 14 };
+    let h = move || 15;
+    a.await + f(1).await + g().await + h()
+}
+fn main() {}`;
+  const out = checkSrc(src);
+  assert(out.includes('0 error'), `async 块 / async 闭包应可解析并通过检查：${out.slice(0, 600)}`);
+  if (fs.existsSync(DHV_RUST)) {
+    const p = path.join(TMP, 'async-blocks.hsl');
+    fs.writeFileSync(p, src, 'utf-8');
+    const r = Bun.spawnSync([DHV_RUST, 'check', p], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
+    const rc = r.stdout.toString() + r.stderr.toString();
+    assert(!rc.includes('E0001') && rc.includes('校验通过'), `dhv(Rust) 应同样通过（async 闭包习惯序）：${rc.slice(0, 600)}`);
+    // 块体 / 闭包体里的字面量必须进值级 dump —— 此前 dhv 的 async 块体被整体丢弃，
+    // 11 / 12 一个都不出现而全程无诊断
+    const d = Bun.spawnSync([DHV_RUST, 'parse', p, '--dump-values'], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
+    const dump = d.stdout.toString() + d.stderr.toString();
+    for (const n of [11, 12, 13, 14, 15]) {
+      assert(new RegExp(`^int\\t${n}\\t${n}$`, 'm').test(dump), `dhv 应 dump async 块/闭包体内的字面量 ${n}：${dump.slice(0, 400)}`);
+    }
+  }
 });
 
 

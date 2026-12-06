@@ -1,0 +1,61 @@
+# ============================================================================
+# formatters.tsv — 生成物的官方格式化器表（双引擎共用：dhv-ts 与 dhv 经 include_str! 读同一文件）
+# ----------------------------------------------------------------------------
+# 约定：制表符分隔；# 开头为注释行。
+#   列 1  lang      后端语言 id（registry 的 38 个之一，每种语言恰一行）
+#   列 2  mode      inplace = 工具原地改写 {file}；stdin = 文件内容经 stdin 喂入、stdout 回写；
+#                   none = 该语言没有可对单文件执行的官方格式化器（如实标注，不冒充）
+#   列 3  tool      展示名（manifest 的 format_tool）
+#   列 4+ argv      命令行；占位符 {file} = 产物绝对路径，{tools} = HSL_HQ_TOOLS（jar/phar 所在根）；
+#                   程序名可用 a|b 写备选（按顺序取 PATH 上第一个存在的）
+# 规则：只调用各语言生态的官方格式化器，不自写排版逻辑；工具全部来自 PATH。
+# 口径与 MegaLinter 描述符 / 《多语言工程规范与CI参考》「按语言速查表》一致。
+# 改这张表 = 同时改两个引擎的 emit 行为（toolchain/tests/run-all.ts 校验 38 行全覆盖）。
+# ============================================================================
+# --line-length 100：与仓库 pyproject 的 ruff 基线一致（产物目录不在仓库内，ruff
+# 找不到配置文件会退回 88 列 —— 产物与门禁必须同一口径，否则「emit 已格式化」
+# 与「--check 不过」并存）。
+python	inplace	ruff format	ruff	format	--line-length	100	{file}
+# 行宽 100：与 ruff 产物格式一致（--line-length 100）
+typescript	inplace	prettier	prettier	--write	--print-width	100	--single-quote	{file}
+javascript	inplace	prettier	prettier	--write	--print-width	100	--single-quote	{file}
+rust	inplace	rustfmt	rustfmt	--edition	2021	{file}
+go	inplace	gofmt	gofmt	-w	{file}
+# ReflowComments 关闭：HSL 镜像围栏里的源码行不得被折行（dhv sync 依赖逐行对应）
+cpp	inplace	clang-format	clang-format	-i	--style={BasedOnStyle: Google, ReflowComments: false}	{file}
+java	inplace	google-java-format	java	-jar	{tools}/lib/google-java-format.jar	--replace	{file}
+csharp	inplace	csharpier	csharpier	format	{file}
+kotlin	inplace	ktlint	java	-jar	{tools}/lib/ktlint.jar	--format	{file}
+swift	inplace	swift-format	swift-format	format	--in-place	{file}
+ruby	inplace	rubocop	rubocop	--autocorrect	{file}
+php	inplace	php-cs-fixer	php	{tools}/lib/php-cs-fixer.phar	fix	{file}
+lua	inplace	StyLua	stylua	{file}
+perl	stdin	perltidy	perltidy	-st
+# -i 4：bash 后端按 4 空格缩进生成；-ci switch-case 缩进；-sr 空格分隔重定向
+bash	inplace	shfmt	shfmt	-w	-i	4	-ci	-sr	{file}
+powershell	stdin	Invoke-Formatter	pwsh|powershell	-NoProfile	-NonInteractive	-Command	[Console]::InputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8; Import-Module PSScriptAnalyzer; Invoke-Formatter -Script ([Console]::In.ReadToEnd())
+r	stdin	styler	Rscript	-e	cat(styler::style_text(readLines(file("stdin"))), sep = "\n")
+julia	stdin	JuliaFormatter	julia	-e	using JuliaFormatter; print(format_text(read(stdin, String)))
+scala	inplace	scalafmt	scalafmt	--config	{tools}/scalafmt.conf	{file}
+dart	inplace	dart format	dart	format	{file}
+groovy	inplace	npm-groovy-lint	npm-groovy-lint	--fix	--no-insights	{file}
+elixir	inplace	mix format	mix	format	{file}
+erlang	inplace	erlfmt	erlfmt	-w	{file}
+haskell	inplace	fourmolu	fourmolu	-i	{file}
+ocaml	inplace	ocamlformat	ocamlformat	--config	{tools}/.ocamlformat	-i	{file}
+fsharp	inplace	fantomas	fantomas	{file}
+zig	inplace	zig fmt	zig	fmt	{file}
+nim	inplace	nimpretty	nimpretty	{file}
+crystal	inplace	crystal tool format	crystal	tool	format	{file}
+d	inplace	dfmt	dfmt	-i	{file}
+# VB / ini：官方工具（dotnet format / 无）都需要工程文件或不存在单文件格式化器 —— 由矩阵脚本另行处理
+vb	none	—	dotnet format 需要工程文件（.vbproj），无法对单文件执行
+objectivec	inplace	clang-format	clang-format	-i	--style={BasedOnStyle: Google, ReflowComments: false}	{file}
+yaml	inplace	prettier	prettier	--write	{file}
+# embedded-language-formatting=off：不触碰 Markdown 围栏代码块（其中的 HSL 片段不是 prettier 能解析的）
+markdown	inplace	prettier	prettier	--write	--prose-wrap	preserve	--embedded-language-formatting	off	{file}
+json	inplace	prettier	prettier	--write	{file}
+toml	inplace	taplo	taplo	format	{file}
+ini	none	—	ini 没有官方格式化器（只做解析校验）
+# prettier 核心不带 XML 解析器：用官方插件 @prettier/plugin-xml（MegaLinter 的 XML_PRETTIER 同源）
+xml	inplace	prettier	prettier	--plugin={repo}/toolchain/node_modules/@prettier/plugin-xml	--write	{file}

@@ -11,11 +11,16 @@ use crate::codegen::{CodegenBackend, CodegenContext};
 pub struct GoBackend;
 
 impl CodegenBackend for GoBackend {
-    fn lang(&self) -> &'static str { "go" }
+    fn lang(&self) -> &'static str {
+        "go"
+    }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
-        out.push_str(&format!("// {}\n", crate::sourcemap::generated_header("go")));
+        out.push_str(&format!(
+            "// {}\n",
+            crate::sourcemap::generated_header("go")
+        ));
         out.push_str("package hsl\n\n");
         match item {
             Item::Struct(s) => {
@@ -29,10 +34,15 @@ impl CodegenBackend for GoBackend {
                 out.push_str(&format!("type {} interface {{\n", t.name.name));
                 for ti in &t.items {
                     if let TraitItem::FnSig(sig) = ti {
-                        let _params = sig.params.iter()
+                        let _params = sig
+                            .params
+                            .iter()
                             .filter_map(|p| go_param(p))
-                            .collect::<Vec<_>>().join(", ");
-                        let ret = sig.ret.as_ref()
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let ret = sig
+                            .ret
+                            .as_ref()
                             .map(|t| format!(" {}", go_type(t)))
                             .unwrap_or_default();
                         out.push_str(&format!(
@@ -78,8 +88,15 @@ impl CodegenBackend for GoBackend {
                             "func (self *{}) {}({}){} {{\n",
                             &receiver,
                             export_name(&f.name.name),
-                            f.params.iter().filter_map(|p| go_param(p)).collect::<Vec<_>>().join(", "),
-                            f.ret.as_ref().map(|t| format!(" {}", go_type(t))).unwrap_or_default()
+                            f.params
+                                .iter()
+                                .filter_map(|p| go_param(p))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            f.ret
+                                .as_ref()
+                                .map(|t| format!(" {}", go_type(t)))
+                                .unwrap_or_default()
                         ));
                         if let Some(body) = &f.body {
                             out.push_str(&emit_block_go(body, 2));
@@ -91,7 +108,10 @@ impl CodegenBackend for GoBackend {
                 }
             }
             _ => {
-                return Err(format!("go 后端暂不支持 {}", crate::ast::item_kind_name(item)));
+                return Err(format!(
+                    "go 后端暂不支持 {}",
+                    crate::ast::item_kind_name(item)
+                ));
             }
         }
         Ok(out)
@@ -104,7 +124,11 @@ fn go_struct(s: &StructDef) -> String {
     out.push_str(&format!("type {} struct {{\n", export_name(&s.name.name)));
     if let StructKind::Named(fields) = &s.kind {
         for f in fields {
-            let name = f.name.as_ref().map(|n| export_name(&n.name)).unwrap_or_else(|| "_".to_string());
+            let name = f
+                .name
+                .as_ref()
+                .map(|n| export_name(&n.name))
+                .unwrap_or_else(|| "_".to_string());
             out.push_str(&format!("    {} {}\n", name, go_type(&f.ty)));
         }
     } else if let StructKind::Tuple(fields) = &s.kind {
@@ -119,9 +143,10 @@ fn go_struct(s: &StructDef) -> String {
 /// enum → const iota + type X int (unit variants) 或 interface + struct variants
 fn go_enum(e: &EnumDef) -> String {
     let mut out = String::new();
-    let has_data = e.variants.iter().any(|v| {
-        !matches!(&v.fields, StructKind::Unit)
-    });
+    let has_data = e
+        .variants
+        .iter()
+        .any(|v| !matches!(&v.fields, StructKind::Unit));
     if !has_data {
         out.push_str(&format!("type {} int\n\n", export_name(&e.name.name)));
         out.push_str("const (\n");
@@ -147,7 +172,11 @@ fn go_enum(e: &EnumDef) -> String {
                 StructKind::Named(fields) => {
                     out.push_str(&format!("type {} struct {{\n", vname));
                     for f in fields {
-                        let fname = f.name.as_ref().map(|n| export_name(&n.name)).unwrap_or_else(|| "_".to_string());
+                        let fname = f
+                            .name
+                            .as_ref()
+                            .map(|n| export_name(&n.name))
+                            .unwrap_or_else(|| "_".to_string());
                         out.push_str(&format!("    {} {}\n", fname, go_type(&f.ty)));
                     }
                     out.push_str("}\n");
@@ -168,10 +197,15 @@ fn go_enum(e: &EnumDef) -> String {
 /// fn → func 签名 + 函数体
 fn go_fn(f: &FnDef) -> String {
     let mut out = String::new();
-    let params = f.params.iter()
+    let params = f
+        .params
+        .iter()
         .filter_map(|p| go_param(p))
-        .collect::<Vec<_>>().join(", ");
-    let ret = f.ret.as_ref()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ret = f
+        .ret
+        .as_ref()
         .map(|t| format!(" {}", go_type(t)))
         .unwrap_or_default();
     out.push_str(&format!(
@@ -193,33 +227,71 @@ fn go_fn(f: &FnDef) -> String {
 fn go_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Path(p) => {
-            let name = p.path.segments.last().map(|s| s.name.clone()).unwrap_or_default();
+            let name = p
+                .path
+                .segments
+                .last()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             let base = match name.as_str() {
                 "bool" => "bool".to_string(),
                 "String" | "str" => "string".to_string(),
-                "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
-                | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => "int".to_string(),
+                "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
+                | "u128" | "usize" => "int".to_string(),
                 "f32" | "f64" => "float64".to_string(),
                 "Vec" => {
-                    let elem = p.generic_args.iter().next().map(go_generic).unwrap_or_else(|| "any".to_string());
+                    let elem = p
+                        .generic_args
+                        .iter()
+                        .next()
+                        .map(go_generic)
+                        .unwrap_or_else(|| "any".to_string());
                     return format!("[]{}", elem);
                 }
                 "HashMap" => "map[string]any".to_string(),
                 "HashSet" => "map[any]bool".to_string(),
-                "Option" => format!("*{}", p.generic_args.iter().next().map(go_generic).unwrap_or_else(|| "any".to_string())),
+                "Option" => format!(
+                    "*{}",
+                    p.generic_args
+                        .iter()
+                        .next()
+                        .map(go_generic)
+                        .unwrap_or_else(|| "any".to_string())
+                ),
                 "Result" => "(any, error)".to_string(),
-                "Box" => p.generic_args.iter().next().map(go_generic).unwrap_or_else(|| "any".to_string()),
+                "Box" => p
+                    .generic_args
+                    .iter()
+                    .next()
+                    .map(go_generic)
+                    .unwrap_or_else(|| "any".to_string()),
                 other => export_name(other),
             };
             if p.generic_args.is_empty() {
                 base
             } else {
-                format!("{}[{}]", base, p.generic_args.iter().map(go_generic).collect::<Vec<_>>().join(", "))
+                format!(
+                    "{}[{}]",
+                    base,
+                    p.generic_args
+                        .iter()
+                        .map(go_generic)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
         }
         TypeKind::Ref { inner, .. } => go_type(inner), // Go 指针隐式可变；GC 引用语义不同
         TypeKind::Tuple(elems) => {
-            format!("struct{{ {} }}", elems.iter().enumerate().map(|(i, t)| format!("F{} {}", i, go_type(t))).collect::<Vec<_>>().join("; "))
+            format!(
+                "struct{{ {} }}",
+                elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| format!("F{} {}", i, go_type(t)))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
         }
         TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
             format!("[]{}", go_type(elem))
@@ -313,7 +385,9 @@ fn emit_block_go(block: &BlockExpr, indent: usize) -> String {
                 let name = go_pattern_name(&l.pattern);
                 let type_ann = l.ty.as_ref().map(|t| format!(" {}", go_type(t)));
                 match &l.init {
-                    Some(init) => out.push_str(&format!("{}{} := {}\n", pad, name, emit_expr_go(init))),
+                    Some(init) => {
+                        out.push_str(&format!("{}{} := {}\n", pad, name, emit_expr_go(init)))
+                    }
                     None => {
                         if let Some(ty) = type_ann {
                             out.push_str(&format!("{}var {} {}\n", pad, name, ty));
@@ -370,7 +444,9 @@ fn emit_block_go_no_return_tail(block: &BlockExpr, indent: usize) -> String {
                 let name = go_pattern_name(&l.pattern);
                 let type_ann = l.ty.as_ref().map(|t| format!(" {}", go_type(t)));
                 match &l.init {
-                    Some(init) => out.push_str(&format!("{}{} := {}\n", pad, name, emit_expr_go(init))),
+                    Some(init) => {
+                        out.push_str(&format!("{}{} := {}\n", pad, name, emit_expr_go(init)))
+                    }
                     None => {
                         if let Some(ty) = type_ann {
                             out.push_str(&format!("{}var {} {}\n", pad, name, ty));
@@ -415,7 +491,11 @@ fn emit_stmt_expr_go(expr: &Expr, pad: &str) -> String {
                     if let ExprKind::Block(b) = &els.kind {
                         out.push_str(&emit_block_go(b, pad.len() / 4 + 1));
                     } else {
-                        out.push_str(&format!("{}return {}\n", "    ".repeat(pad.len() / 4 + 1), emit_expr_go(els)));
+                        out.push_str(&format!(
+                            "{}return {}\n",
+                            "    ".repeat(pad.len() / 4 + 1),
+                            emit_expr_go(els)
+                        ));
                     }
                     out.push_str(&format!("{}}}\n", pad));
                 }
@@ -431,17 +511,26 @@ fn emit_stmt_expr_go(expr: &Expr, pad: &str) -> String {
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::For { pattern, iter, body, .. } => {
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
             let mut out = String::new();
             let var = go_pattern_name(pattern);
-            out.push_str(&format!("{}for {}, {} := range {} {{\n", pad, var, var, emit_expr_go(iter)));
+            out.push_str(&format!(
+                "{}for {}, {} := range {} {{\n",
+                pad,
+                var,
+                var,
+                emit_expr_go(iter)
+            ));
             out.push_str(&emit_block_go_no_return_tail(body, pad.len() / 4 + 1));
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::Match { scrutinee, arms } => {
-            emit_match_dispatch(scrutinee, arms, pad, false)
-        }
+        ExprKind::Match { scrutinee, arms } => emit_match_dispatch(scrutinee, arms, pad, false),
         _ => {
             // 普通表达式语句
             format!("{}{}\n", pad, emit_expr_go(expr))
@@ -461,12 +550,10 @@ fn emit_match_dispatch(scrutinee: &Expr, arms: &[MatchArm], pad: &str, as_return
     let inner = "    ".repeat(pad.len() / 4 + 1);
 
     // 检测是否有解构模式（需要 if/else if 链）
-    let has_destructure = arms.iter().any(|arm| {
-        match &arm.pattern.kind {
-            PatternKind::TupleStruct { elems, .. } => !elems.is_empty(),
-            PatternKind::Struct { fields, .. } => fields.iter().any(|f| f.pattern.is_some()),
-            _ => false,
-        }
+    let has_destructure = arms.iter().any(|arm| match &arm.pattern.kind {
+        PatternKind::TupleStruct { elems, .. } => !elems.is_empty(),
+        PatternKind::Struct { fields, .. } => fields.iter().any(|f| f.pattern.is_some()),
+        _ => false,
     });
 
     if has_destructure {
@@ -505,12 +592,17 @@ struct ArmInfo {
 /// 分析单个 match arm 模式，提取条件和绑定
 fn go_arm_info(pat: &Pattern, scrut: &str) -> ArmInfo {
     match &pat.kind {
-        PatternKind::Wildcard => ArmInfo { cond: None, binds: vec![] },
+        PatternKind::Wildcard => ArmInfo {
+            cond: None,
+            binds: vec![],
+        },
         PatternKind::Literal(lit) => ArmInfo {
             cond: Some(format!("{} == {}", scrut, lit.raw)),
             binds: vec![],
         },
-        PatternKind::Ident { name, sub: None, .. } => ArmInfo {
+        PatternKind::Ident {
+            name, sub: None, ..
+        } => ArmInfo {
             cond: Some(format!("true")),
             binds: vec![format!("{} := {}", export_name(&name.name), scrut)],
         },
@@ -520,16 +612,28 @@ fn go_arm_info(pat: &Pattern, scrut: &str) -> ArmInfo {
                 let variant = export_name(&p.last().name);
                 // Option::None
                 if head == "Option" && variant == "None" {
-                    return ArmInfo { cond: Some(format!("{} == nil", scrut)), binds: vec![] };
+                    return ArmInfo {
+                        cond: Some(format!("{} == nil", scrut)),
+                        binds: vec![],
+                    };
                 }
                 // Option::Some (无子模式，即 Some(_))
                 if head == "Option" && variant == "Some" {
-                    return ArmInfo { cond: Some(format!("{} != nil", scrut)), binds: vec![] };
+                    return ArmInfo {
+                        cond: Some(format!("{} != nil", scrut)),
+                        binds: vec![],
+                    };
                 }
                 // 简单枚举变体（unit variant）
-                ArmInfo { cond: Some(format!("{} == {}", scrut, variant)), binds: vec![] }
+                ArmInfo {
+                    cond: Some(format!("{} == {}", scrut, variant)),
+                    binds: vec![],
+                }
             } else {
-                ArmInfo { cond: Some(format!("{} == {}", scrut, export_name(&p.last().name))), binds: vec![] }
+                ArmInfo {
+                    cond: Some(format!("{} == {}", scrut, export_name(&p.last().name))),
+                    binds: vec![],
+                }
             }
         }
         PatternKind::TupleStruct { path, elems, .. } => {
@@ -543,7 +647,10 @@ fn go_arm_info(pat: &Pattern, scrut: &str) -> ArmInfo {
                         binds.push(format!("{} := *{}", export_name(&name.name), scrut));
                     }
                 }
-                return ArmInfo { cond: Some(format!("{} != nil", scrut)), binds };
+                return ArmInfo {
+                    cond: Some(format!("{} != nil", scrut)),
+                    binds,
+                };
             }
             // 其他 TupleStruct: Enum::Variant(x, y) → 条件为 variant 匹配，绑定从 v.F0/F1
             let mut binds = vec![];
@@ -554,7 +661,10 @@ fn go_arm_info(pat: &Pattern, scrut: &str) -> ArmInfo {
                     }
                 }
             }
-            ArmInfo { cond: Some(format!("{} == {}", scrut, variant)), binds }
+            ArmInfo {
+                cond: Some(format!("{} == {}", scrut, variant)),
+                binds,
+            }
         }
         PatternKind::Struct { path, fields, .. } => {
             let variant = export_name(&path.last().name);
@@ -564,20 +674,36 @@ fn go_arm_info(pat: &Pattern, scrut: &str) -> ArmInfo {
                 if let Some(pat) = &f.pattern {
                     if let PatternKind::Ident { name, .. } = &pat.kind {
                         if name.name != "_" {
-                            binds.push(format!("{} := {}.{}", export_name(&name.name), scrut, fname));
+                            binds.push(format!(
+                                "{} := {}.{}",
+                                export_name(&name.name),
+                                scrut,
+                                fname
+                            ));
                         }
                     }
                 }
             }
-            ArmInfo { cond: Some(format!("{} == {}", scrut, variant)), binds }
+            ArmInfo {
+                cond: Some(format!("{} == {}", scrut, variant)),
+                binds,
+            }
         }
-        _ => ArmInfo { cond: None, binds: vec![] },
+        _ => ArmInfo {
+            cond: None,
+            binds: vec![],
+        },
     }
 }
 
 /// match → Go if/else if 链（解构模式支持）
 fn emit_match_as_if_chain(
-    _scrutinee: &Expr, arms: &[MatchArm], pad: &str, scrut_str: &str, inner: &str, as_return: bool,
+    _scrutinee: &Expr,
+    arms: &[MatchArm],
+    pad: &str,
+    scrut_str: &str,
+    inner: &str,
+    as_return: bool,
 ) -> String {
     let mut out = String::new();
     let mut first = true;
@@ -661,7 +787,9 @@ fn go_pattern(pat: &Pattern) -> String {
             if p.segments.len() >= 2 {
                 // Enum variant: Some / None / Action::Stop
                 let last = export_name(&p.last().name);
-                if last == "None" { return "nil".into(); }
+                if last == "None" {
+                    return "nil".into();
+                }
                 // For simple enums (int type), compare value directly
                 return last;
             }
@@ -669,7 +797,9 @@ fn go_pattern(pat: &Pattern) -> String {
         }
         PatternKind::TupleStruct { path, elems, .. } => {
             let name = export_name(&path.last().name);
-            if name == "None" { return "nil".into(); }
+            if name == "None" {
+                return "nil".into();
+            }
             if name == "Some" && elems.len() == 1 {
                 // Option::Some(x) - Go has no direct equivalent
                 let inner = go_pattern(&elems[0]);
@@ -679,19 +809,31 @@ fn go_pattern(pat: &Pattern) -> String {
         }
         PatternKind::Struct { path, fields, rest } => {
             let name = export_name(&path.last().name);
-            let fields_str = fields.iter().map(|f| {
-                let fname = export_name(&f.name.name);
-                if let Some(pat) = &f.pattern {
-                    format!("{}: {}", fname, go_pattern(pat))
-                } else {
-                    format!("{}: {}", fname, fname)
-                }
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let fname = export_name(&f.name.name);
+                    if let Some(pat) = &f.pattern {
+                        format!("{}: {}", fname, go_pattern(pat))
+                    } else {
+                        format!("{}: {}", fname, fname)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let rest_str = if *rest { ", /* .. */" } else { "" };
             format!("{}{{ {}{} }}", name, fields_str, rest_str)
         }
         PatternKind::Tuple { elems, .. } => {
-            format!("struct{{ {} }}", elems.iter().enumerate().map(|(i, e)| format!("F{}: {}", i, go_pattern(e))).collect::<Vec<_>>().join("; "))
+            format!(
+                "struct{{ {} }}",
+                elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| format!("F{}: {}", i, go_pattern(e)))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
         }
         PatternKind::Or(pats) => {
             // Go switch case 支持逗号分隔多个值
@@ -731,7 +873,12 @@ fn emit_expr_go(expr: &Expr) -> String {
                 args.iter().map(emit_expr_go).collect::<Vec<_>>().join(", ")
             )
         }
-        ExprKind::MethodCall { receiver, method, args, .. } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
             format!(
                 "{}.{}({})",
                 emit_expr_go(receiver),
@@ -751,8 +898,16 @@ fn emit_expr_go(expr: &Expr) -> String {
         }
         ExprKind::Slice { base, range } => {
             let base_str = emit_expr_go(base);
-            let lo = range.lo.as_ref().map(|e| emit_expr_go(e)).unwrap_or_default();
-            let hi = range.hi.as_ref().map(|e| emit_expr_go(e)).unwrap_or_default();
+            let lo = range
+                .lo
+                .as_ref()
+                .map(|e| emit_expr_go(e))
+                .unwrap_or_default();
+            let hi = range
+                .hi
+                .as_ref()
+                .map(|e| emit_expr_go(e))
+                .unwrap_or_default();
             if range.inclusive {
                 format!("{}[{}:{}+1]", base_str, lo, hi)
             } else {
@@ -770,8 +925,11 @@ fn emit_expr_go(expr: &Expr) -> String {
             // if 作为表达式（三元替代）→ Go 无三元，用即时函数或直接输出
             // 在 Go 中 if-else 作为表达式需返回值时用匿名函数
             let mut out = String::new();
-            out.push_str(&format!("(func() any {{ if {} {{ return {} }}", emit_expr_go(cond),
-                go_block_tail_expr(then)));
+            out.push_str(&format!(
+                "(func() any {{ if {} {{ return {} }}",
+                emit_expr_go(cond),
+                go_block_tail_expr(then)
+            ));
             if let Some(els) = else_ {
                 out.push_str(&format!(" }} else {{ return {} }}", emit_expr_go(els)));
             } else {
@@ -787,14 +945,19 @@ fn emit_expr_go(expr: &Expr) -> String {
             out.push_str(&format!("switch {} {{\n", emit_expr_go(scrutinee)));
             for arm in arms {
                 let pat_str = go_pattern(&arm.pattern);
-                out.push_str(&format!("case {}: return {}\n", pat_str, emit_expr_go(&arm.body)));
+                out.push_str(&format!(
+                    "case {}: return {}\n",
+                    pat_str,
+                    emit_expr_go(&arm.body)
+                ));
             }
             out.push_str("default: return nil\n");
             out.push_str("} })()");
             out
         }
         ExprKind::Closure { params, body, .. } => {
-            let params_go: Vec<String> = params.iter()
+            let params_go: Vec<String> = params
+                .iter()
                 .filter_map(|p| {
                     let name = match &p.kind {
                         ParamKind::Pattern(pat) => match &pat.kind {
@@ -824,22 +987,46 @@ fn emit_expr_go(expr: &Expr) -> String {
             format!("func({}) {{ {} }}", params_go.join(", "), body_str)
         }
         ExprKind::Array(elems) => {
-            format!("[]any{{ {} }}", elems.iter().map(emit_expr_go).collect::<Vec<_>>().join(", "))
+            format!(
+                "[]any{{ {} }}",
+                elems
+                    .iter()
+                    .map(emit_expr_go)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         ExprKind::ArrayRepeat { elem, count } => {
             // Go 没有直接等价 → 用循环初始化的注释 + make
-            format!("/* repeat: {} × {} */ make([]any, {})", emit_expr_go(elem), emit_expr_go(count), emit_expr_go(count))
+            format!(
+                "/* repeat: {} × {} */ make([]any, {})",
+                emit_expr_go(elem),
+                emit_expr_go(count),
+                emit_expr_go(count)
+            )
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let name = export_name(&path.last().name);
-            let fields_str = fields.iter().map(|f| {
-                let fname = match &f.name {
-                    FieldIndex::Named(id) => export_name(&id.name),
-                    FieldIndex::Index(i, _) => format!("Field{}", i),
-                };
-                let val = f.value.as_ref().map(|v| emit_expr_go(v)).unwrap_or_else(|| fname.clone());
-                format!("{}: {}", fname, val)
-            }).collect::<Vec<_>>().join(", ");
+            let fields_str = fields
+                .iter()
+                .map(|f| {
+                    let fname = match &f.name {
+                        FieldIndex::Named(id) => export_name(&id.name),
+                        FieldIndex::Index(i, _) => format!("Field{}", i),
+                    };
+                    let val = f
+                        .value
+                        .as_ref()
+                        .map(|v| emit_expr_go(v))
+                        .unwrap_or_else(|| fname.clone());
+                    format!("{}: {}", fname, val)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let spread_str = if let Some(spread) = spread {
                 // Go 没有结构体展开 → 注释提示
                 format!(", /* ..{} */", emit_expr_go(spread))
@@ -862,22 +1049,24 @@ fn emit_expr_go(expr: &Expr) -> String {
             out.push_str("})()");
             out
         }
-        ExprKind::Return(val) => {
-            match val {
-                Some(v) => format!("return {}", emit_expr_go(v)),
-                None => "return".into(),
-            }
-        }
-        ExprKind::Break { value, .. } => {
-            match value {
-                Some(v) => format!("break /* with value: {} */", emit_expr_go(v)),
-                None => "break".into(),
-            }
-        }
+        ExprKind::Return(val) => match val {
+            Some(v) => format!("return {}", emit_expr_go(v)),
+            None => "return".into(),
+        },
+        ExprKind::Break { value, .. } => match value {
+            Some(v) => format!("break /* with value: {} */", emit_expr_go(v)),
+            None => "break".into(),
+        },
         ExprKind::Continue { .. } => "continue".into(),
         ExprKind::Range(r) => {
-            let lo = r.lo.as_ref().map(|e| emit_expr_go(e)).unwrap_or_else(|| "0".into());
-            let hi = r.hi.as_ref().map(|e| emit_expr_go(e)).unwrap_or_else(|| "/* .. */".into());
+            let lo =
+                r.lo.as_ref()
+                    .map(|e| emit_expr_go(e))
+                    .unwrap_or_else(|| "0".into());
+            let hi =
+                r.hi.as_ref()
+                    .map(|e| emit_expr_go(e))
+                    .unwrap_or_else(|| "/* .. */".into());
             if r.inclusive {
                 format!("/* {}..={} */", lo, hi)
             } else {
@@ -892,34 +1081,82 @@ fn emit_expr_go(expr: &Expr) -> String {
         ExprKind::Cast { expr, ty } => format!("{}({})", go_type(ty), emit_expr_go(expr)),
         ExprKind::Native(nb) => nb.code.trim().to_string(),
         ExprKind::Tuple(elems) => {
-            format!("struct{{ {} }}", elems.iter().enumerate().map(|(i, e)| format!("F{}: {}", i, emit_expr_go(e))).collect::<Vec<_>>().join("; "))
+            format!(
+                "struct{{ {} }}",
+                elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| format!("F{}: {}", i, emit_expr_go(e)))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
         }
         ExprKind::Loop { body, .. } => {
             format!("for {{ {} }}", emit_block_go(body, 0))
         }
         ExprKind::While { cond, body, .. } => {
-            format!("for {} {{ {} }}", emit_expr_go(cond), emit_block_go(body, 0))
+            format!(
+                "for {} {{ {} }}",
+                emit_expr_go(cond),
+                emit_block_go(body, 0)
+            )
         }
-        ExprKind::For { pattern, iter, body, .. } => {
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
             let var = go_pattern_name(pattern);
-            format!("for {}, {} := range {} {{ {} }}", var, var, emit_expr_go(iter), emit_block_go(body, 0))
+            format!(
+                "for {}, {} := range {} {{ {} }}",
+                var,
+                var,
+                emit_expr_go(iter),
+                emit_block_go(body, 0)
+            )
         }
-        ExprKind::IfLet { pattern, expr, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
             // if let → Go type assertion or value check
             let var = go_pattern_name(pattern);
             let mut out = String::new();
-            out.push_str(&format!("if {} := {}; {} != nil {{ {} }}", var, emit_expr_go(expr), var, emit_block_go(then, 0)));
+            out.push_str(&format!(
+                "if {} := {}; {} != nil {{ {} }}",
+                var,
+                emit_expr_go(expr),
+                var,
+                emit_block_go(then, 0)
+            ));
             if let Some(els) = else_ {
                 out.push_str(&format!(" else {{ {} }}", emit_expr_go(els)));
             }
             out
         }
-        ExprKind::WhileLet { pattern, expr, body, .. } => {
+        ExprKind::WhileLet {
+            pattern,
+            expr,
+            body,
+            ..
+        } => {
             let var = go_pattern_name(pattern);
-            format!("for {} := {}; {} != nil {{ {} }}", var, emit_expr_go(expr), var, emit_block_go(body, 0))
+            format!(
+                "for {} := {}; {} != nil {{ {} }}",
+                var,
+                emit_expr_go(expr),
+                var,
+                emit_block_go(body, 0)
+            )
         }
         ExprKind::AsyncBlock { body, .. } => {
-            format!("/* async */ (func() any {{ {} }})()", emit_block_go(body, 0))
+            format!(
+                "/* async */ (func() any {{ {} }})()",
+                emit_block_go(body, 0)
+            )
         }
         ExprKind::Macro { .. } => "/* macro */".into(),
     }
@@ -957,8 +1194,14 @@ fn go_binary_op(op: &BinaryOp) -> &'static str {
 /// Go 字面量映射
 fn go_literal(lit: &Literal) -> String {
     match &lit.kind {
-        LiteralKind::Bool(b) => if *b { "true".into() } else { "false".into() },
-        LiteralKind::Str { .. } => format!("\"{}\"", &lit.raw[1..lit.raw.len()-1]),
+        LiteralKind::Bool(b) => {
+            if *b {
+                "true".into()
+            } else {
+                "false".into()
+            }
+        }
+        LiteralKind::Str { .. } => format!("\"{}\"", &lit.raw[1..lit.raw.len() - 1]),
         LiteralKind::Char(c) => format!("'{}'", c),
         _ => lit.raw.clone(), // int/float 保持原样
     }

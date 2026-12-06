@@ -114,7 +114,8 @@ for (const fx of fixtures) {
 
   // 2. emit
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dhv-emit-'));
-  const emit = run('bun', [DHV_TS, 'emit', abs, '--out', tmp]);
+  // v0.2.73：--format off —— 对拍的是生成器裸输出（emit 默认会调用官方格式化器）
+  const emit = run('bun', [DHV_TS, 'emit', abs, '--out', tmp, '--format', 'off']);
   if (emit.code !== 0) {
     failures.push(`${fx}: emit 失败\n${emit.stdout.slice(-400)}${emit.stderr.slice(0, 200)}`);
     continue;

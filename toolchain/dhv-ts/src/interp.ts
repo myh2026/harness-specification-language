@@ -5,16 +5,15 @@
 import * as A from './ast';
 import * as path from 'node:path';
 import { Token, Lexer } from './lexer';
-import { Parser, parseExprsFromTokens } from './parser';
+import { parseExprsFromTokens } from './parser';
 import {
-  HValue, HStruct, HEnum, HRuntimeError, isStruct, isEnum, isClosure, isFn, isGraphVal, isBlockRes,
+  HValue, HEnum, HRuntimeError, isStruct, isEnum, isClosure, isFn, isGraphVal, isBlockRes,
   HBlockRes,
   isOption, isResult, enumOf, someV, noneV, okV, errV, display, debug, deepEq, cloneValue, hslFormat,
 } from './values';
 import { builtinMethodFor, MethodCtx } from './builtins';
 import { evalNativeBlock } from './native';
 import { STD_MODULES, NativeFn, isStdPath } from './std';
-import { JS_RESERVED } from './lexer';
 
 /** std 原生函数值判定 */
 function isNativeFnVal(v: unknown): v is NativeFn {
@@ -1275,11 +1274,6 @@ export class Interp {
     if (isClosure(cv)) return await this.callClosure(cv as unknown as { params: { pat: A.Pattern }[]; body: A.Expr; env: Env; isAsync: boolean }, args);
     if (isFn(cv)) return await this.callFn((cv as { def: A.FnDef; module: string }).def, args, (cv as { module: string }).module);
     throw new HRuntimeError(`不可调用的值：${typeNameOf(cv)}`);
-  }
-
-  private findMethodModule(fn: A.FnDef, typeName: string): string {
-    void fn; void typeName;
-    return this.frames[this.frames.length - 1]?.module ?? '<main>';
   }
 
   private moduleOfItem(item: A.Item): string {
