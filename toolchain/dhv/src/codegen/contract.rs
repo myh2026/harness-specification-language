@@ -1,9 +1,11 @@
 // ============================================================================
-// dhv/src/codegen/contract.rs — 通用契约后端（31 种 contract 语言）
+// dhv/src/codegen/contract.rs — 旧「语法族」契约模板（待删除）
 // ----------------------------------------------------------------------------
-// v0.2.36 升级：从纯注释式输出升级为真实目标语言语法输出。
-// 每语言按 LangSpec 的注释方言 + 类型映射 + 语法族生成可读代码。
-// 类型映射对齐 dhv-ts backends/registry.ts types: TypeMap（32 语言全覆盖）。
+// v0.2.36 的按语法族套模板输出：同一族语言共用一份 C# / Ruby / Haskell 形状的声明，
+// 在多数目标语言里不是合法语法（JS 得到 `public class`、Lua 得到 Ruby 的
+// `attr_accessor` …）。契约层正在逐语言移植 dhv-ts decls.ts 的真实打印器
+// （contract_tier 的 script / typed / ml 三组），尚未移植的语言暂时回落到这里；
+// 全部移植完成后本文件整体删除。
 // ============================================================================
 
 use super::CodegenBackend;
@@ -11,13 +13,13 @@ use crate::ast::*;
 use crate::langs::type_map_for;
 use crate::langs::{LangFamily, LangSpec};
 
-pub struct ContractBackend {
+pub struct LegacyContractBackend {
     spec: LangSpec,
     family: LangFamily,
     type_map: &'static [(&'static str, &'static str)],
 }
 
-impl ContractBackend {
+impl LegacyContractBackend {
     pub fn new(spec: &LangSpec) -> Self {
         Self {
             spec: *spec,
@@ -745,7 +747,7 @@ impl ContractBackend {
     }
 }
 
-impl CodegenBackend for ContractBackend {
+impl CodegenBackend for LegacyContractBackend {
     fn lang(&self) -> &'static str {
         self.spec.id
     }

@@ -5,6 +5,7 @@
 //! 后端在 v0.1 已完整可用，rust/python/typescript 为骨架。
 
 pub mod contract;
+pub mod contract_tier;
 pub mod cpp_backend;
 pub mod csharp_backend;
 pub mod dart_backend;
@@ -84,6 +85,15 @@ pub trait CodegenBackend {
         _homes: &BTreeMap<String, String>,
         _data_enums: &std::collections::BTreeSet<String>,
     ) {
+    }
+    /// 文件级前导：围栏之前必须最先出现的内容（php 的 `<?php`、bash 的 shebang、
+    /// F# 的 `module` 声明 …）。位于可编辑区之外，属于内核生成，下次编译覆盖。
+    fn file_preamble(&self, _ctx: &CodegenContext, _target_path: &str) -> String {
+        String::new()
+    }
+    /// 文件级收尾：围栏之后的内容（VB 的 `End Module`、perl 的 `1;` …）
+    fn file_postscript(&self, _ctx: &CodegenContext, _target_path: &str) -> String {
+        String::new()
     }
     /// 转译静态资源块（默认：原文 + 插值求值）
     fn emit_static_resource(
@@ -257,7 +267,7 @@ impl CodegenContext {
             }
             backends.insert(
                 spec.id.into(),
-                Box::new(contract::ContractBackend::new(spec)),
+                Box::new(contract_tier::ContractBackend::new(spec)),
             );
         }
         let mut ctx = CodegenContext {
@@ -444,10 +454,17 @@ impl CodegenContext {
                         &proj.lang.name,
                         self.source_text_of(eff_item).as_deref(),
                     );
+                    // 文件级前导 / 收尾在围栏之外：语言强制要求的最前 / 最后的语句
+                    let framed = format!(
+                        "{}{}{}",
+                        backend.file_preamble(self, &proj.path),
+                        wrapped,
+                        backend.file_postscript(self, &proj.path)
+                    );
                     outputs.push(GeneratedFile {
                         path: proj.path.clone(),
                         lang: proj.lang.name.clone(),
-                        content: wrapped,
+                        content: framed,
                         is_generated_kernel: false,
                         items: vec![target_name.clone()],
                     });

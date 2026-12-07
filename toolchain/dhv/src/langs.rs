@@ -444,10 +444,16 @@ pub fn type_map_for(lang_id: &str) -> &'static [(&'static str, &'static str)] {
             ("String", "str"),
             ("char", "str"),
             ("bool", "bool"),
+            ("i8", "int"),
+            ("i16", "int"),
             ("i32", "int"),
             ("i64", "int"),
+            ("i128", "int"),
+            ("u8", "int"),
+            ("u16", "int"),
             ("u32", "int"),
             ("u64", "int"),
+            ("u128", "int"),
             ("usize", "int"),
             ("isize", "int"),
             ("f32", "float"),
@@ -524,7 +530,7 @@ pub fn type_map_for(lang_id: &str) -> &'static [(&'static str, &'static str)] {
             ("String", "string"),
             ("char", "rune"),
             ("bool", "bool"),
-            ("i32", "int32"),
+            ("i32", "int"),
             ("i64", "int64"),
             ("u32", "uint32"),
             ("u64", "uint64"),
@@ -652,7 +658,7 @@ pub fn type_map_for(lang_id: &str) -> &'static [(&'static str, &'static str)] {
             ("isize", "Long"),
             ("f32", "Float"),
             ("f64", "Double"),
-            ("Vec", "Vector[%T]"),
+            ("Vec", "List[%T]"),
             ("HashMap", "Map[%K, %V]"),
             ("HashSet", "Set[%T]"),
             ("Option", "Option[%T]"),
@@ -715,7 +721,7 @@ pub fn type_map_for(lang_id: &str) -> &'static [(&'static str, &'static str)] {
             ("Vec", "%T list"),
             ("HashMap", "Map<%K, %V>"),
             ("HashSet", "Set<%T>"),
-            ("Option", "%T option"),
+            ("Option", "Option<%T>"),
             ("Result", "Result<%T, %E>"),
             ("Box", "%T"),
             ("unit", "unit"),
@@ -941,24 +947,24 @@ pub fn type_map_for(lang_id: &str) -> &'static [(&'static str, &'static str)] {
             ("unit", "void"),
         ],
         "powershell" => &[
-            ("String", "string"),
-            ("char", "char"),
-            ("bool", "bool"),
-            ("i32", "int"),
-            ("i64", "long"),
-            ("u32", "uint"),
-            ("u64", "ulong"),
-            ("usize", "long"),
-            ("isize", "long"),
-            ("f32", "float"),
-            ("f64", "double"),
-            ("Vec", "System.Collections.Generic.List[%T]"),
-            ("HashMap", "System.Collections.Generic.Dictionary[%K, %V]"),
-            ("HashSet", "System.Collections.Generic.HashSet[%T]"),
-            ("Option", "%T"),
-            ("Result", "%T"),
-            ("Box", "%T"),
-            ("unit", "void"),
+            ("String", "[string]"),
+            ("char", "[char]"),
+            ("bool", "[bool]"),
+            ("i32", "[int]"),
+            ("i64", "[long]"),
+            ("u32", "[uint32]"),
+            ("u64", "[uint64]"),
+            ("usize", "[uint64]"),
+            ("isize", "[int64]"),
+            ("f32", "[float]"),
+            ("f64", "[double]"),
+            ("Vec", "[array]"),
+            ("HashMap", "[hashtable]"),
+            ("HashSet", "[hashtable]"),
+            ("Option", "[object]"),
+            ("Result", "[object]"),
+            ("Box", "[object]"),
+            ("unit", "[void]"),
         ],
         "r" => &[
             ("String", "character"),
@@ -1070,7 +1076,7 @@ pub fn type_map_for(lang_id: &str) -> &'static [(&'static str, &'static str)] {
             ("u64", "uint64"),
             ("usize", "int"),
             ("isize", "int"),
-            ("f32", "float32"),
+            ("f32", "float"),
             ("f64", "float"),
             ("Vec", "%T list"),
             ("HashMap", "(%K, %V) Hashtbl.t"),
@@ -1129,6 +1135,67 @@ mod tests {
                 lang.id
             );
         }
+    }
+
+    /// 双引擎单一事实源：类型映射以 dhv-ts 的 `registry.ts` 为准（读同一份文件）。
+    /// 两边各抄一张表必然漂移（v0.2.73 实测 6 处：python 缺 6 种整型、powershell 整张表 …）——
+    /// 这里逐语言逐键比对，任何一侧改了表另一侧不跟就失败。
+    #[test]
+    fn type_maps_match_the_dhv_ts_registry() {
+        let registry = include_str!("../../dhv-ts/src/backends/registry.ts");
+        let ts_maps = parse_registry_types(registry);
+        assert_eq!(
+            ts_maps.len(),
+            CODE_COUNT,
+            "registry.ts 的编程语言类型表数量"
+        );
+        for lang in LANGS.iter().filter(|l| l.tier != 0) {
+            let ts = ts_maps
+                .get(lang.id)
+                .unwrap_or_else(|| panic!("registry.ts 没有 {} 的类型表", lang.id));
+            let rs: std::collections::BTreeMap<String, String> = type_map_for(lang.id)
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            assert_eq!(
+                rs, *ts,
+                "{} 的类型映射与 dhv-ts registry.ts 不一致",
+                lang.id
+            );
+        }
+    }
+
+    /// 解析 registry.ts 里每个语言的 `types: T({ key: 'value', … })`
+    fn parse_registry_types(
+        src: &str,
+    ) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut rest = src;
+        while let Some(i) = rest.find("id: '") {
+            let after = &rest[i + "id: '".len()..];
+            let Some(j) = after.find('\'') else { break };
+            let id = &after[..j];
+            let Some(t) = after.find("types: T({") else {
+                break;
+            };
+            let mut map = std::collections::BTreeMap::new();
+            let mut body = &after[t + "types: T({".len()..];
+            // 表体按行读到第一个 `})` 开头的行；值里可能有 `}`（go 的 `map[%T]struct{}`）
+            while let Some(nl) = body.find('\n') {
+                let (line, tail) = body.split_at(nl);
+                body = &tail[1..];
+                let line = line.trim();
+                if line.starts_with("})") {
+                    break;
+                }
+                if let Some((k, v)) = line.trim_end_matches(',').split_once(": '") {
+                    map.insert(k.trim().to_string(), v.trim_end_matches('\'').to_string());
+                }
+            }
+            out.insert(id.to_string(), map);
+            rest = body;
+        }
+        out
     }
 
     #[test]
