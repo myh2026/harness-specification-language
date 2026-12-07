@@ -3,11 +3,12 @@
 // ----------------------------------------------------------------------------
 // 契约层的定义（registry.ts）：类型 / 签名真实翻译成目标语言；函数体是如实的
 // 「未翻译」标记（围栏里内嵌 HSL 源镜像，运行请用 dhv-ts 或 dhv 编译）。
-// 每个语言一份打印器 —— 按语言分三组维护（同组语言的声明形态相近）：
-//   script  JavaScript / PHP / Lua / Perl / Bash / PowerShell / R / Groovy
+// 每个语言一份打印器 —— 按语言分四组维护（同组语言的声明形态相近）：
+//   script  JavaScript / PHP / Lua / Perl
+//   shell   Bash / PowerShell / R / Groovy
 //   typed   Zig / Nim / Crystal / D / VB / Objective-C
 //   ml      Erlang / OCaml / F# / Julia
-// 这里的 Cx 是三组共用的打印上下文：类型打印（与 dhv-ts typrint.ts 同算法）、参数表、
+// 这里的 Cx 是四组共用的打印上下文：类型打印（与 dhv-ts typrint.ts 同算法）、参数表、
 // 函数头、字符串字面量、未实现标记、命名约定 —— 与 decls.ts 的对应函数逐条对齐，
 // 改一处必须两侧同改。
 //
@@ -21,8 +22,8 @@
 //   {文件收尾 file_postscript —— 围栏之外}
 // ============================================================================
 
-// 过渡期豁免：三组打印器逐语言接入期间，共享上下文里尚未被用到的部分不算死代码；
-// 三组全部移植完成后移除本行，让编译器把没人用的辅助函数清出来。
+// 过渡期豁免：四组打印器逐语言接入期间，共享上下文里尚未被用到的部分不算死代码；
+// 四组全部移植完成后移除本行，让编译器把没人用的辅助函数清出来。
 #![allow(dead_code)]
 
 use std::cell::RefCell;
@@ -74,8 +75,10 @@ impl FnLike for FnSig {
 
 /// Erlang / OCaml / F# / Julia
 pub mod ml;
-/// JavaScript / PHP / Lua / Perl / Bash / PowerShell / R / Groovy
+/// JavaScript / PHP / Lua / Perl
 pub mod script;
+/// Bash / PowerShell / R / Groovy
+pub mod shell;
 /// Zig / Nim / Crystal / D / VB / Objective-C
 pub mod typed;
 
@@ -110,6 +113,12 @@ static GROUPS: &[Group] = &[
         preamble: script::file_preamble,
         emit_item: script::emit_item,
         postscript: script::file_postscript,
+    },
+    Group {
+        langs: shell::LANGS,
+        preamble: shell::file_preamble,
+        emit_item: shell::emit_item,
+        postscript: shell::file_postscript,
     },
     Group {
         langs: typed::LANGS,
