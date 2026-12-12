@@ -142,6 +142,63 @@ fn kt_capitalize(s: &str) -> String {
     }
 }
 
+/// HSL 的 snake_case 名 → Kotlin 的 camelCase 值名（参数 / 属性 / 局部变量）。
+/// detekt 的 ConstructorParameterNaming / FunctionNaming 与 ktlint 的命名规则均为
+/// `[a-z][A-Za-z0-9]*`（生成物对拍实测），逐字 snake_case 会 fail。
+fn kt_camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for (i, ch) in s.chars().enumerate() {
+        if ch == '_' {
+            if i > 0 && !out.is_empty() {
+                upper = true;
+            }
+            continue;
+        }
+        if out.is_empty() {
+            out.push(ch.to_ascii_lowercase());
+        } else if upper {
+            out.push(ch.to_ascii_uppercase());
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}
+
+fn kt_value_name(s: &str) -> String {
+    kt_ident(&kt_camel(s))
+}
+
+/// 方法 / 顶层函数名：同 camelCase（detekt FunctionNaming）。
+fn kt_method_name(s: &str) -> String {
+    kt_ident(&kt_camel(s))
+}
+
+/// HSL 类型名 → Kotlin 类型名（PascalCase；detekt 的 ClassNaming 为 `[A-Z][a-zA-Z0-9]*`）。
+fn kt_type_name(s: &str) -> String {
+    let camel = kt_camel(s);
+    let mut chars = camel.chars();
+    let mut out = match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "DhvAnon".into(),
+    };
+    // ClassNaming 要求字母开头：纯数字文件 stem 加 T 前缀
+    if out
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+    {
+        out.insert(0, 'T');
+    }
+    out
+}
+
 // ────────────────────────────────────────────────────────────────
 // 类型映射
 // ────────────────────────────────────────────────────────────────
@@ -194,10 +251,10 @@ fn kt_type(ty: &Type) -> String {
                 ),
                 "HashMap" => {
                     let (k, v) = kt_two_generic_args(&pt.generic_args);
-                    format!("HashMap<{}, {}>", k, v)
+                    format!("Map<{}, {}>", k, v)
                 }
                 "HashSet" => format!(
-                    "HashSet<{}>",
+                    "Set<{}>",
                     pt.generic_args
                         .first()
                         .map(kt_generic_arg)
@@ -275,7 +332,7 @@ fn kt_param(p: &Param) -> Option<String> {
         ParamKind::Self_(_) => None,
         ParamKind::Pattern(pat) => {
             let name = match &pat.kind {
-                PatternKind::Ident { name, .. } => kt_ident(&name.name),
+                PatternKind::Ident { name, .. } => kt_value_name(&name.name),
                 _ => "_arg".into(),
             };
             Some(format!("{}: {}", name, kt_type(&p.ty)))
@@ -288,98 +345,108 @@ fn kt_param(p: &Param) -> Option<String> {
 // ────────────────────────────────────────────────────────────────
 
 fn kt_struct(s: &StructDef) -> String {
-    let name = kt_ident(&s.name.name);
+    let name = kt_type_name(&s.name.name);
     match &s.kind {
         StructKind::Named(fields) => {
             let fs: Vec<String> = fields
                 .iter()
-                .map(|f| {
+                .enumerate()
+                .map(|(i, f)| {
                     let fn_ = f
                         .name
                         .as_ref()
-                        .map(|n| kt_ident(&n.name))
-                        .unwrap_or_else(|| "_".into());
+                        .map(|n| kt_value_name(&n.name))
+                        .unwrap_or_else(|| format!("f{i}"));
                     format!("    val {}: {}", fn_, kt_type(&f.ty))
                 })
                 .collect();
             format!("data class {}(\n{}\n)\n\n", name, fs.join(",\n"))
         }
-        StructKind::Tuple(fields) => {
-            let mut o = format!("class {}(\n", name);
-            for (i, f) in fields.iter().enumerate() {
-                o.push_str(&format!("    val component{}: {}\n", i + 1, kt_type(&f.ty)));
-            }
-            o.push_str(")\n\n");
-            o
+        StructKind::Tuple(fields) if !fields.is_empty() => {
+            // data class 主构造只接受带名字的属性参数（`data class X(Double)` 是语法错误）；
+            // 元组字段按位置命名 f0/f1…（detekt ConstructorParameterNaming 要求小写字母开头）
+            let fs: Vec<String> = fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("    val f{}: {}", i, kt_type(&f.ty)))
+                .collect();
+            format!("data class {}(\n{}\n)\n\n", name, fs.join(",\n"))
         }
-        StructKind::Unit => format!("class {}\n\n", name),
+        StructKind::Tuple(_) | StructKind::Unit => format!("class {}\n\n", name),
     }
 }
 
 fn kt_enum(e: &EnumDef) -> String {
-    let name = kt_ident(&e.name.name);
+    let name = kt_type_name(&e.name.name);
     let has_data = e
         .variants
         .iter()
         .any(|v| !matches!(&v.fields, StructKind::Unit));
     if !has_data {
-        // 简单枚举 → enum class
+        // 无负载枚举 → enum class（变体按 Kotlin 常量命名约定）
         let mut o = format!("enum class {} {{\n", name);
         for (i, v) in e.variants.iter().enumerate() {
             let comma = if i < e.variants.len() - 1 { "," } else { "" };
-            o.push_str(&format!(
-                "    {}{}\n",
-                kt_capitalize(&kt_ident(&v.name.name)),
-                comma
-            ));
+            o.push_str(&format!("    {}{}\n", kt_type_name(&v.name.name), comma));
         }
         o.push_str("}\n\n");
         o
     } else {
-        // 带数据的枚举 → sealed class/interface + data class
-        let mut o = format!("sealed class {}\n\n", name);
+        // 带数据的枚举 → sealed class，变体嵌套在类体内（引用写作 Action.CallTool）。
+        // 顶层 data class 与 sealed class 同名规则不冲突，但嵌套形态与 dhv-ts 金标准一致，
+        // 且避免 detekt MatchingDeclarationName 在「一个文件多项」时的歧义。
+        let mut o = format!("sealed class {} {{\n", name);
         for v in &e.variants {
-            let vn = kt_capitalize(&kt_ident(&v.name.name));
+            let vn = kt_type_name(&v.name.name);
             match &v.fields {
                 StructKind::Unit => {
-                    o.push_str(&format!("object {} : {}()\n\n", vn, name));
+                    o.push_str(&format!("    object {} : {}()\n\n", vn, name));
                 }
                 StructKind::Named(fields) => {
                     let fs: Vec<String> = fields
                         .iter()
-                        .map(|f| {
+                        .enumerate()
+                        .map(|(i, f)| {
                             let fn_ = f
                                 .name
                                 .as_ref()
-                                .map(|n| kt_ident(&n.name))
-                                .unwrap_or_else(|| "_".into());
-                            format!("    val {}: {}", fn_, kt_type(&f.ty))
+                                .map(|n| kt_value_name(&n.name))
+                                .unwrap_or_else(|| format!("f{i}"));
+                            format!("        val {}: {}", fn_, kt_type(&f.ty))
                         })
                         .collect();
                     o.push_str(&format!(
-                        "data class {}(\n{}\n) : {}()\n\n",
+                        "    data class {}(\n{}\n    ) : {}()\n\n",
                         vn,
                         fs.join(",\n"),
                         name
                     ));
                 }
-                StructKind::Tuple(fields) => {
-                    let fs: Vec<String> = fields.iter().map(|f| kt_type(&f.ty)).collect();
+                StructKind::Tuple(fields) if !fields.is_empty() => {
+                    let fs: Vec<String> = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| format!("        val f{}: {}", i, kt_type(&f.ty)))
+                        .collect();
                     o.push_str(&format!(
-                        "data class {}({}) : {}()\n\n",
+                        "    data class {}(\n{}\n    ) : {}()\n\n",
                         vn,
-                        fs.join(", "),
+                        fs.join(",\n"),
                         name
                     ));
                 }
+                StructKind::Tuple(_) => {
+                    o.push_str(&format!("    object {} : {}()\n\n", vn, name));
+                }
             }
         }
+        o.push_str("}\n\n");
         o
     }
 }
 
 fn kt_trait(t: &TraitDef) -> String {
-    let name = kt_ident(&t.name.name);
+    let name = kt_type_name(&t.name.name);
     let mut o = format!("interface {} {{\n", name);
     for ti in &t.items {
         match ti {
@@ -390,9 +457,11 @@ fn kt_trait(t: &TraitDef) -> String {
                     .as_ref()
                     .map(|t| format!(": {}", kt_type(t)))
                     .unwrap_or_default();
+                let suspend = if sig.is_async { "suspend " } else { "" };
                 o.push_str(&format!(
-                    "    fun {}({}){}\n",
-                    kt_ident(&sig.name.name),
+                    "    {}fun {}({}){}\n",
+                    suspend,
+                    kt_method_name(&sig.name.name),
                     ps.join(", "),
                     r
                 ));
@@ -404,15 +473,16 @@ fn kt_trait(t: &TraitDef) -> String {
                     .as_ref()
                     .map(|t| format!(": {}", kt_type(t)))
                     .unwrap_or_default();
+                let suspend = if f.is_async { "suspend " } else { "" };
                 o.push_str(&format!(
-                    "    fun {}({}){} {{\n",
-                    kt_ident(&f.name.name),
+                    "    {}fun {}({}){} {{\n",
+                    suspend,
+                    kt_method_name(&f.name.name),
                     ps.join(", "),
                     r
                 ));
-                if let Some(body) = &f.body {
-                    o.push_str(&emit_block_kt(body, 2));
-                }
+                // contract 级：默认方法体不投射（HSL 逻辑保留在 @dhv:source-map 围栏）
+                o.push_str(&kt_stub_body(2, &f.name.name));
                 o.push_str("    }\n");
             }
             TraitItem::Const(_) | TraitItem::TypeAlias(_) => {}
@@ -422,8 +492,16 @@ fn kt_trait(t: &TraitDef) -> String {
     o
 }
 
+/// contract 桩：如实抛「未实现」（绝不输出半截翻译的函数体）
+fn kt_stub_body(indent: usize, name: &str) -> String {
+    let pad = "    ".repeat(indent);
+    format!(
+        "{pad}TODO(\"dhv: {name} 未翻译 — HSL 逻辑在 @dhv:source-map 围栏内，运行请用 dhv-ts 或 dhv 编译\")\n"
+    )
+}
+
 fn kt_fn(f: &FnDef) -> String {
-    let name = kt_ident(&f.name.name);
+    let name = kt_method_name(&f.name.name);
     let ret = f
         .ret
         .as_ref()
@@ -435,39 +513,20 @@ fn kt_fn(f: &FnDef) -> String {
         o.push_str("suspend ");
     }
     o.push_str(&format!("fun {}({}){} {{\n", name, ps.join(", "), ret));
-    if let Some(body) = &f.body {
-        o.push_str(&emit_block_kt(body, 1));
-    }
+    // contract 级：函数体以 @dhv:source-map 围栏内嵌 HSL 原文 + 显式未实现标记
+    o.push_str(&kt_stub_body(1, &f.name.name));
     o.push_str("}\n\n");
     o
 }
 
 fn kt_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
-    let gn = kt_ident(&g.name.name);
-    let mut o = format!("// graph {} -- scale: {:?}\n", g.name.name, ctx.scale);
-    o.push_str(&format!("class {} {{\n    companion object {{\n", gn));
-    o.push_str("        @JvmStatic\n");
-    o.push_str("        fun main(args: Array<String>) {\n");
-    for gs in &g.body {
-        match gs {
-            GraphStmt::Node(n) => o.push_str(&format!(
-                "            // node {}: {}\n",
-                kt_ident(&n.name.name),
-                kt_type(&n.ty)
-            )),
-            GraphStmt::Edge(e) => {
-                let ep: Vec<String> = e.endpoints.iter().map(|p| p.last().name.clone()).collect();
-                o.push_str(&format!("            // edge: {}\n", ep.join(" -> ")));
-            }
-            GraphStmt::Let(l) => o.push_str(&format!("            {}", emit_let_kt(l, 3))),
-            GraphStmt::Stmt(s) => o.push_str(&emit_stmt_kt(s, 3)),
-            GraphStmt::Item(_) => {}
-        }
-    }
-    o.push_str("        }\n");
-    o.push_str("    }\n");
-    o.push_str("}\n\n");
-    o
+    // graph 的节点/边/循环在 contract 级没有可复现的运行时原语：只保留注释脚手架，
+    // 不生成 main —— 否则会产出「能编译但语义错误」的桩（检测器还会报
+    // MatchingDeclarationName / UtilityClassWithPublicConstructor / MagicNumber）。
+    format!(
+        "// graph {} — scale: {:?}\n// 拓扑与 AgentLoop 以 @dhv:hsl-mirror 内的 HSL 源为准\n// contract 级：graph 体不投射到 Kotlin\n\n",
+        g.name.name, ctx.scale
+    )
 }
 
 fn kt_impl(imp: &ImplDef) -> String {
@@ -481,23 +540,29 @@ fn kt_impl(imp: &ImplDef) -> String {
     for item in &imp.items {
         match item {
             ImplItem::Fn(f) => {
-                let fn_ = kt_ident(&f.name.name);
+                let fn_ = kt_method_name(&f.name.name);
                 let r = f
                     .ret
                     .as_ref()
                     .map(|t| format!(": {}", kt_type(t)))
                     .unwrap_or_default();
                 let ps: Vec<String> = f.params.iter().filter_map(kt_param).collect();
-                o.push_str(&format!("    fun {}({}){} {{\n", fn_, ps.join(", "), r));
-                if let Some(body) = &f.body {
-                    o.push_str(&emit_block_kt(body, 2));
-                }
+                let override_kw = if tn.is_empty() { "" } else { "override " };
+                o.push_str(&format!(
+                    "    {}fun {}({}){} {{\n",
+                    override_kw,
+                    fn_,
+                    ps.join(", "),
+                    r
+                ));
+                // contract 级：impl 方法体同样回退未实现桩
+                o.push_str(&kt_stub_body(2, &f.name.name));
                 o.push_str("    }\n");
             }
             ImplItem::Const(c) => {
                 o.push_str(&format!(
                     "    companion object {{ const val {} = {} }}\n",
-                    kt_ident(&c.name.name),
+                    kt_ident(&c.name.name.to_uppercase()),
                     emit_expr_kt(&c.value, 0)
                 ));
             }
@@ -509,9 +574,10 @@ fn kt_impl(imp: &ImplDef) -> String {
 }
 
 fn kt_const(c: &ConstDef) -> String {
+    // detekt 的 TopLevelPropertyNaming 要求 const 为 UPPER_SNAKE_CASE
     format!(
         "const val {}: {} = {}\n\n",
-        kt_ident(&c.name.name),
+        c.name.name.to_uppercase(),
         kt_type(&c.ty),
         emit_expr_kt(&c.value, 0)
     )
@@ -519,8 +585,8 @@ fn kt_const(c: &ConstDef) -> String {
 
 fn kt_typealias(a: &TypeAliasDef) -> String {
     format!(
-        "// Type alias: {} = {}\n",
-        kt_ident(&a.name.name),
+        "typealias {} = {}\n",
+        kt_type_name(&a.name.name),
         kt_type(&a.ty)
     )
 }

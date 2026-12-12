@@ -30,12 +30,24 @@ DEFAULT_CORPORA: tuple[tuple[str, str], ...] = (
     ("dsh", "toolchain/examples/dsh/dsh.hsl"),
 )
 DEFAULT_BASELINE = REPO / "tests" / "hq-baseline.json"
+# 平台判定（测试可替换以覆盖两个分支；运行期不会变）
+IS_WINDOWS = os.name == "nt"
 # 工具链根下的已知可执行目录（相对路径；存在的才并入 PATH）。顺序 = 优先级。
+# hq-tools/ 是「官方发行包解压即用」的工具（无安装器）：crystal / julia / nim /
+# groovy / scala / cppcheck / golangci-lint …—— 与 hq/bin 里的单文件工具同源。
 TOOLCHAIN_SUBDIRS: tuple[str, ...] = (
     "hq/bin",
     "hq/dotnet-tools",
     "hq/gems/bin",
     "hq/npm/node_modules/.bin",
+    "hq-tools/golangci-lint-*",
+    "hq-tools/scala-*/bin",
+    "hq-tools/cppcheck",
+    "hq-tools/crystal/bin",
+    "hq-tools/julia-*/bin",
+    "hq-tools/nim-*/bin",
+    "hq-tools/groovy-*/bin",
+    "hq-tools/php",
     "go/go/bin",
     "dotnet",
     "llvm/clang+llvm-*/bin",
@@ -227,6 +239,11 @@ def build_runner(args: argparse.Namespace) -> Runner:
     # dotnet 工具（csharpier / fantomas 的 apphost）按 DOTNET_ROOT 找运行时，不查 PATH
     if dotnet := shutil.which("dotnet", path=env.get("PATH")):  # pragma: no branch
         env.setdefault("DOTNET_ROOT", str(Path(dotnet).parent))
+    # Windows：dhv 的格式化并发在「Python 管道下」会连带终止调用进程（并发拉起多个
+    # JVM / 守护进程时的控制台行为；bash / CI 下无此问题）。矩阵在 Windows 上串行格式化，
+    # 换来可重复的结论；Linux CI 保持并发（缺省 4）。
+    if IS_WINDOWS:
+        env.setdefault("DHV_FORMAT_JOBS", "1")
     # PowerShell 模块（PSScriptAnalyzer）按 PSModulePath 发现，不查 PATH
     if args.tools_root and (psmods := args.tools_root / "psmodules").is_dir():
         env["PSModulePath"] = os.pathsep.join(

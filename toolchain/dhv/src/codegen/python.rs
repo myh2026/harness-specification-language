@@ -1,18 +1,21 @@
-//! Python 后端 —— 完整表达式覆盖（33 ExprKind）+ 全语句 + 全模式 + 全项支持
+//! Python 后端 —— 与 dhv-ts 的 full 级投射同形态（声明 / 语句 / 表达式 / 宏）。
 //!
-//! 表达式覆盖：literal/path/binary/unary/call/method/field/index/slice/
-//!   range/assign/compound_assign/if/if-let/match/for/while/while-let/
-//!   loop/closure/return/break/continue/array/array-repeat/struct/tuple/
-//!   block/async-block/try/await/cast/native/macro
+//! 产物结构对齐 dhv-ts `decls.ts` + `body.ts` 的金标准：
+//!   · struct  → `@dataclass` + `__str__`（`_dhv_str` 显示规范）+ 并入的 impl 方法
+//!   · enum    → 基类 + 变体子类（tuple 变体 `f0…`、无负载变体单例 `VARIANT = Variant()`）
+//!   · trait   → `Protocol`（无 self 的方法 `@staticmethod`）
+//!   · fn      → 活体语句 / 表达式翻译；未覆盖形态按函数回退 contract 桩
+//!   · 跨文件引用 → `from <stem> import …`（收尾阶段按实际用量注入）
+//!
+//! `finalize_crossrefs` 与 dhv-ts `finalizePython` 同职责：导入按需化（F401 清零）、
+//! `Ok/Err/Some` 桩类、E501 文件级豁免（ruff 按显示宽度 / flake8 按字符数）。
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
 use crate::codegen::{CodegenBackend, CodegenContext};
 
 pub struct PythonBackend;
-
-/// `let x = match …` 承接函数的序号：Python 无多行表达式，用局部函数包住各臂 return 的
-/// if/elif 链，再赋给绑定（见 emit_block_py 的 Stmt::Let）
-static MATCH_FN_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Python 关键字避让
 const PY_KW: &[&str] = &[
@@ -25,7 +28,7 @@ const PY_KW: &[&str] = &[
 
 fn py_ident(name: &str) -> String {
     if PY_KW.contains(&name) {
-        format!("{}_", name)
+        format!("{name}_")
     } else {
         name.to_string()
     }
@@ -42,232 +45,45 @@ impl CodegenBackend for PythonBackend {
             "# {}\n",
             crate::sourcemap::generated_header("python")
         ));
-        // 模块级 docstring（ruff D100）：每项投影成一个模块文件，docstring 必须是
-        // 模块的首个语句 —— 注释头不算语句，所以紧跟生成标记即可（与 dhv-ts 同文本）
+        // 模块 docstring（ruff D100）：每项投影成一个模块文件，docstring 是首个语句。
         out.push_str("\"\"\"DHV 从 HSL 源码投射生成的 Python 模块（@dhv:generated）.\"\"\"\n");
+        // 导入区占位：收尾阶段（finalize_crossrefs）按实际用量替换
+        out.push_str("# __DHV_PY_IMPORTS__\n");
         match item {
             Item::Fn(f) => {
-                let ret = f
-                    .ret
-                    .as_ref()
-                    .map(|t| format!(" -> {}", py_type(t)))
-                    .unwrap_or_default();
-                out.push_str(&format!(
-                    "{}def {}({}){}:  # noqa: D103\n",
-                    if f.is_async { "async " } else { "" },
-                    py_ident(&snake_case(&f.name.name)),
-                    f.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
-                    ret
-                ));
-                match &f.body {
-                    Some(body) => out.push_str(&emit_block_py(body, 1, false)),
-                    None => out.push_str("    ...\n"),
-                }
-            }
-            Item::Struct(s) => {
-                // v0.2.65：导入区后两空行（isort 规范 I001 —— 此前一空行实测被 ruff 拒）
-                out.push_str("from dataclasses import dataclass\n\n\n@dataclass\n");
-                out.push_str(&format!("class {}:  # noqa: D101\n", s.name.name));
-                match &s.kind {
-                    StructKind::Named(fields) => {
-                        if fields.is_empty() {
-                            out.push_str("    pass\n");
-                        }
-                        for field in fields {
-                            let name = field.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
-                            out.push_str(&format!(
-                                "    {}: {}\n",
-                                py_ident(&snake_case(name)),
-                                py_type(&field.ty)
-                            ));
-                        }
-                    }
-                    StructKind::Tuple(fields) => {
-                        // 元组结构体 → namedtuple 或 dataclass with __slots__
-                        out.push_str(&format!(
-                            "    __slots__ = ({})\n",
-                            fields
-                                .iter()
-                                .map(|_| "'_field'".to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                    }
-                    StructKind::Unit => {
-                        out.push_str("    pass\n");
-                    }
-                }
-            }
-            Item::Enum(e) => {
-                // 枚举 → class with class-level constants (simple) or dataclass subclasses
-                let has_fields = e
-                    .variants
-                    .iter()
-                    .any(|v| !matches!(&v.fields, StructKind::Unit));
-                if has_fields {
-                    // v0.2.65：Named 变体投射 @dataclass —— 需要导入（此前混合枚举
-                    // 只在纯 struct 路径导入，混合枚举文件用 @dataclass 而无导入
-                    // → F821 实测：action.py/verdict.py/work_status.py/shape.py）
-                    if e.variants
-                        .iter()
-                        .any(|v| matches!(&v.fields, StructKind::Named(_)))
-                    {
-                        out.push_str("from dataclasses import dataclass\n\n\n");
-                    }
-                    // 变体带字段 → 基类 + 子类
-                    out.push_str(&format!("class {}:  # noqa: D101\n", e.name.name));
-                    out.push_str("    pass\n\n");
-                    for v in &e.variants {
-                        match &v.fields {
-                            StructKind::Named(fields) => {
-                                out.push_str(&format!(
-                                    "@dataclass\nclass {}({}):  # noqa: D101\n",
-                                    v.name.name, e.name.name
-                                ));
-                                for f in fields {
-                                    let name =
-                                        f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
-                                    out.push_str(&format!(
-                                        "    {}: {}\n",
-                                        py_ident(&snake_case(name)),
-                                        py_type(&f.ty)
-                                    ));
-                                }
-                                if fields.is_empty() {
-                                    out.push_str("    pass\n");
-                                }
-                                out.push('\n');
-                            }
-                            StructKind::Tuple(_) => {
-                                out.push_str(&format!(
-                                    "class {}({}):  # noqa: D101\n",
-                                    v.name.name, e.name.name
-                                ));
-                                out.push_str("    def __init__(self, *args):\n");
-                                out.push_str("        self._fields = args\n");
-                                out.push_str("    def __getitem__(self, index):\n");
-                                out.push_str("        return self._fields[index]\n\n");
-                            }
-                            StructKind::Unit => {
-                                out.push_str(&format!(
-                                    "class {}({}):  # noqa: D101\n    pass\n\n",
-                                    v.name.name, e.name.name
-                                ));
-                            }
-                        }
-                    }
+                if let Some(main) = py_emit_fn(f, 0, false) {
+                    out.push_str(&main);
                 } else {
-                    // 纯单元变体 → 简单枚举类
-                    out.push_str("from enum import Enum, auto\n\n\n");
-                    out.push_str(&format!("class {}(Enum):  # noqa: D101\n", e.name.name));
-                    for v in &e.variants {
-                        out.push_str(&format!("    {} = auto()\n", v.name.name));
-                    }
+                    out.push_str(&py_stub_fn(f, 0));
+                }
+                if f.name.name == "main" && !f.is_async {
+                    out.push('\n');
+                    out.push('\n');
+                    out.push_str("if globals().get(\"__name__\") == \"__main__\":\n");
+                    out.push_str("    main()\n");
+                    out.push_str("    raise SystemExit(0)\n");
                 }
             }
-            Item::Trait(t) => {
-                // trait → Protocol (structural typing)
-                out.push_str("from typing import Protocol\n\n\n");
-                out.push_str(&format!(
-                    "class {}(Protocol):  # noqa: D101 — HSL trait\n",
-                    t.name.name
-                ));
-                let has_items = !t.items.is_empty();
-                for ti in &t.items {
-                    if let TraitItem::FnSig(sig) = ti {
-                        let ret = sig
-                            .ret
-                            .as_ref()
-                            .map(|t| format!(" -> {}", py_type(t)))
-                            .unwrap_or_default();
-                        // 无 self 的签名 → @staticmethod（与 dhv-ts 同口径）。否则
-                        // Python 把首个参数当 self，mypy 报「self parameter missing for
-                        // a non-static method」（N805 同源）
-                        let takes_self = matches!(
-                            sig.params.first().map(|p| &p.kind),
-                            Some(ParamKind::Self_(_))
-                        );
-                        if !takes_self {
-                            out.push_str("    @staticmethod\n");
-                        }
-                        out.push_str(&format!(
-                            "    {}def {}({}){}: ...  # noqa: D102\n",
-                            if sig.is_async { "async " } else { "" },
-                            py_ident(&snake_case(&sig.name.name)),
-                            sig.params
-                                .iter()
-                                .map(py_param)
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            ret
-                        ));
-                    }
-                }
-                if !has_items {
-                    out.push_str("    pass\n");
-                }
-            }
-            Item::Impl(imp) => {
-                // impl → 方法定义（class body，Python 无需显式 impl 块）
-                // v0.2.65：顶层 def（此前 4 空格缩进发射 = IndentationError E999 ——
-                // impl 是独立投射项，不在 class 体内；self 作显式首参）
-                let self_ty_name = py_type(&imp.self_ty);
-                if let Some(trait_ty) = &imp.trait_ty {
-                    out.push_str(&format!(
-                        "# impl {} for {}\n",
-                        py_type(trait_ty),
-                        self_ty_name
-                    ));
-                } else {
-                    out.push_str(&format!("# impl {}\n", self_ty_name));
-                }
-                for ii in &imp.items {
-                    if let ImplItem::Fn(f) = ii {
-                        let ret = f
-                            .ret
-                            .as_ref()
-                            .map(|t| format!(" -> {}", py_type(t)))
-                            .unwrap_or_default();
-                        out.push_str(&format!(
-                            "{}def {}({}){}:  # noqa: D103\n",
-                            if f.is_async { "async " } else { "" },
-                            py_ident(&snake_case(&f.name.name)),
-                            f.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
-                            ret
-                        ));
-                        match &f.body {
-                            Some(body) => out.push_str(&emit_block_py(body, 1, false)),
-                            None => out.push_str("    ...\n"),
-                        }
-                    }
-                }
-            }
+            Item::Struct(s) => out.push_str(&py_emit_struct(s, ctx)),
+            Item::Enum(e) => out.push_str(&py_emit_enum(e)),
+            Item::Trait(t) => out.push_str(&py_emit_trait(t)),
+            Item::Impl(imp) => out.push_str(&py_emit_impl(imp)),
             Item::Const(c) => {
-                // v0.2.65：常量名保持原样（全大写惯例；此前 snake_case 把
-                // DEFAULT_PRIORITY 打碎成 d_e_f_a_u_l_t… —— 引用侧不匹配 → F821）
                 out.push_str(&format!(
-                    "{}: {} = {}\n",
-                    py_ident(&c.name.name),
-                    py_type(&c.ty),
-                    emit_expr_py(&c.value)
+                    "{} = {}  # {}\n",
+                    snake_upper(&c.name.name),
+                    py_strip_outer(&emit_expr_py(&c.value)),
+                    py_type(&c.ty)
                 ));
             }
             Item::TypeAlias(a) => {
-                out.push_str(&format!("{} = {}\n", a.name.name, py_type(&a.ty)));
-            }
-            Item::Graph(g) => {
                 out.push_str(&format!(
-                    "# graph {} — scale: {:?}\n",
-                    g.name.name, ctx.scale
+                    "{} = {}  # type alias\n",
+                    a.name.name,
+                    py_type(&a.ty)
                 ));
-                out.push_str(&format!(
-                    "async def {}() -> None:  # noqa: D103\n",
-                    snake_case(&g.name.name)
-                ));
-                // graph body: GraphStmt list, not BlockExpr
-                out.push_str("    while True:\n");
-                out.push_str("        pass  # AgentLoop\n");
             }
+            Item::Graph(g) => out.push_str(&py_emit_graph(g)),
             Item::MacroRules(md) => {
                 out.push_str(&format!(
                     "# macro_rules {}\ndef {}(*args, **kwargs):  # noqa: D103\n    ...\n",
@@ -284,6 +100,449 @@ impl CodegenBackend for PythonBackend {
         }
         Ok(out)
     }
+}
+
+// ────────────────────────────────────────────────────────────────
+// 声明层
+// ────────────────────────────────────────────────────────────────
+
+fn py_emit_struct(s: &StructDef, ctx: &CodegenContext) -> String {
+    let mut out = String::new();
+    out.push_str("@dataclass\n");
+    out.push_str(&format!("class {}:  # noqa: D101\n", s.name.name));
+    let fields: Vec<&FieldDef> = match &s.kind {
+        StructKind::Named(fs) => fs.iter().collect(),
+        StructKind::Tuple(fs) => fs.iter().collect(),
+        StructKind::Unit => Vec::new(),
+    };
+    if fields.is_empty() {
+        out.push_str("    pass\n");
+    }
+    for f in &fields {
+        let name = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
+        out.push_str(&format!(
+            "    {}: {}\n",
+            py_ident(&snake_case(name)),
+            py_type(&f.ty)
+        ));
+    }
+    if !fields.is_empty() {
+        out.push('\n');
+        out.push_str("    def __str__(self) -> str:  # noqa: D105\n");
+        if matches!(s.kind, StructKind::Tuple(_)) {
+            out.push_str(&py_display_return(
+                &s.name.name,
+                true,
+                &fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| format!("f{i}"))
+                    .collect::<Vec<_>>(),
+                2,
+            ));
+        } else {
+            out.push_str(&py_display_return(
+                &s.name.name,
+                false,
+                &fields
+                    .iter()
+                    .map(|f| {
+                        f.name
+                            .as_ref()
+                            .map(|n| n.name.as_str())
+                            .unwrap_or("_")
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>(),
+                2,
+            ));
+        }
+    }
+    // impl 方法并入类体（固有 impl 与 trait impl 一视同仁）
+    for top in &ctx.all_items {
+        let Item::Impl(imp) = top else { continue };
+        if !impl_targets(imp, &s.name.name) {
+            continue;
+        }
+        for ii in &imp.items {
+            let ImplItem::Fn(f) = ii else { continue };
+            out.push('\n');
+            if !f
+                .params
+                .iter()
+                .any(|p| matches!(p.kind, ParamKind::Self_(_)))
+            {
+                out.push_str("    @staticmethod\n");
+            }
+            let ret = f
+                .ret
+                .as_ref()
+                .map(|t| format!(" -> {}", py_type(t)))
+                .unwrap_or_else(|| " -> None".into());
+            out.push_str(&format!(
+                "    {}def {}({}){}:  # noqa: D102\n",
+                if f.is_async { "async " } else { "" },
+                py_ident(&snake_case(&f.name.name)),
+                f.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
+                ret
+            ));
+            if let Some(body) = py_emit_fn_body(f, 2, f.ret.is_some()) {
+                out.push_str(&body);
+            } else {
+                out.push_str(&py_stub_body(&f.name.name, 2));
+            }
+        }
+    }
+    out
+}
+
+/// `__str__` 的 return：tuple 变体 `Name(a, b)`；struct 变体 `Name { x: 1 }`。
+/// 字段多时用隐式字符串拼接（格式化器拆不了 f-string，超宽会被 E501 抓）。
+fn py_display_return(name: &str, tuple_form: bool, fields: &[String], indent: usize) -> String {
+    let pad = "    ".repeat(indent);
+    let parts: Vec<String> = if tuple_form {
+        fields
+            .iter()
+            .map(|f| format!("{{_dhv_str(self.{f})}}"))
+            .collect()
+    } else {
+        fields
+            .iter()
+            .map(|f| format!("{f}: {{_dhv_str(self.{f})}}"))
+            .collect()
+    };
+    let single = if tuple_form {
+        format!("f\"{name}({})\"", parts.join(", "))
+    } else {
+        format!("f\"{name} {{{{ {} }}}}\"", parts.join(", "))
+    };
+    if single.chars().count() + indent * 4 <= 100 {
+        return format!("{pad}return {single}\n");
+    }
+    let mut out = format!("{pad}return (\n");
+    for (i, part) in parts.iter().enumerate() {
+        let open = if i == 0 {
+            if tuple_form {
+                String::new()
+            } else {
+                format!("{name} {{{{ ")
+            }
+        } else {
+            String::new()
+        };
+        let close = if i + 1 == parts.len() {
+            if tuple_form {
+                ""
+            } else {
+                " }}"
+            }
+        } else {
+            ""
+        };
+        let sep = if i + 1 == parts.len() { "" } else { ", " };
+        out.push_str(&format!("{pad}    f\"{open}{part}{sep}{close}\"\n"));
+    }
+    out.push_str(&format!("{pad})\n"));
+    out
+}
+
+fn impl_targets(imp: &ImplDef, name: &str) -> bool {
+    match &imp.self_ty.kind {
+        TypeKind::Path(p) => p.path.last().name == name,
+        _ => false,
+    }
+}
+
+fn py_emit_enum(e: &EnumDef) -> String {
+    let has_fields = e
+        .variants
+        .iter()
+        .any(|v| !matches!(&v.fields, StructKind::Unit));
+    let mut out = String::new();
+    if has_fields {
+        out.push_str(&format!("class {}:  # noqa: D101\n", e.name.name));
+        out.push_str("    # sealed — HSL enum 和类型\n");
+        out.push_str("    __slots__ = ()\n");
+        out.push('\n');
+        for v in &e.variants {
+            match &v.fields {
+                StructKind::Unit => {
+                    out.push_str(&format!(
+                        "class {}({}):  # noqa: D101\n",
+                        v.name.name, e.name.name
+                    ));
+                    out.push_str("    __slots__ = ()\n");
+                    out.push('\n');
+                    out.push_str("    def __str__(self) -> str:  # noqa: D105\n");
+                    out.push_str(&format!("        return \"{}\"\n", v.name.name));
+                    out.push('\n');
+                    out.push('\n');
+                    out.push_str(&format!(
+                        "{} = {}()  # 无负载单例\n",
+                        snake_upper(&v.name.name),
+                        v.name.name
+                    ));
+                    out.push('\n');
+                    out.push('\n');
+                }
+                StructKind::Named(fields) => {
+                    out.push_str("@dataclass\n");
+                    out.push_str(&format!(
+                        "class {}({}):  # noqa: D101\n",
+                        v.name.name, e.name.name
+                    ));
+                    for f in fields {
+                        let name = f.name.as_ref().map(|n| n.name.as_str()).unwrap_or("_");
+                        out.push_str(&format!(
+                            "    {}: {}\n",
+                            py_ident(&snake_case(name)),
+                            py_type(&f.ty)
+                        ));
+                    }
+                    if fields.is_empty() {
+                        out.push_str("    pass\n");
+                    }
+                    out.push('\n');
+                    out.push_str("    def __str__(self) -> str:  # noqa: D105\n");
+                    out.push_str(&py_display_return(
+                        &v.name.name,
+                        false,
+                        &fields
+                            .iter()
+                            .map(|f| {
+                                f.name
+                                    .as_ref()
+                                    .map(|n| n.name.as_str())
+                                    .unwrap_or("_")
+                                    .to_string()
+                            })
+                            .collect::<Vec<_>>(),
+                        2,
+                    ));
+                    out.push('\n');
+                    out.push('\n');
+                }
+                StructKind::Tuple(fields) => {
+                    out.push_str("@dataclass\n");
+                    out.push_str(&format!(
+                        "class {}({}):  # noqa: D101\n",
+                        v.name.name, e.name.name
+                    ));
+                    for (i, f) in fields.iter().enumerate() {
+                        out.push_str(&format!("    f{i}: {}\n", py_type(&f.ty)));
+                    }
+                    if fields.is_empty() {
+                        out.push_str("    pass\n");
+                    }
+                    out.push('\n');
+                    out.push_str("    def __str__(self) -> str:  # noqa: D105\n");
+                    out.push_str(&py_display_return(
+                        &v.name.name,
+                        true,
+                        &(0..fields.len())
+                            .map(|i| format!("f{i}"))
+                            .collect::<Vec<_>>(),
+                        2,
+                    ));
+                    out.push('\n');
+                    out.push('\n');
+                }
+            }
+        }
+    } else {
+        out.push_str("from enum import Enum, auto\n\n\n");
+        out.push_str(&format!("class {}(Enum):  # noqa: D101\n", e.name.name));
+        for v in &e.variants {
+            out.push_str(&format!("    {} = auto()\n", v.name.name));
+        }
+    }
+    out
+}
+
+fn py_emit_trait(t: &TraitDef) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "class {}(Protocol):  # noqa: D101 — HSL trait\n",
+        t.name.name
+    ));
+    let mut emitted = false;
+    for ti in &t.items {
+        let (name, is_async, params, ret, body) = match ti {
+            TraitItem::Fn(f) => (
+                &f.name,
+                f.is_async,
+                &f.params,
+                f.ret.as_ref(),
+                f.body.clone(),
+            ),
+            TraitItem::FnSig(sig) => (&sig.name, sig.is_async, &sig.params, sig.ret.as_ref(), None),
+            TraitItem::Const(c) => {
+                emitted = true;
+                out.push_str(&format!(
+                    "    {}: {} = {}  # noqa: D102\n",
+                    py_ident(&snake_case(&c.name.name)),
+                    py_type(&c.ty),
+                    py_strip_outer(&emit_expr_py(&c.value))
+                ));
+                continue;
+            }
+            TraitItem::TypeAlias(a) => {
+                emitted = true;
+                out.push_str(&format!(
+                    "    {}: {}  # noqa: D102\n",
+                    a.name.name,
+                    py_type(&a.ty)
+                ));
+                continue;
+            }
+        };
+        emitted = true;
+        let takes_self = matches!(params.first().map(|p| &p.kind), Some(ParamKind::Self_(_)));
+        if !takes_self {
+            out.push_str("    @staticmethod\n");
+        }
+        let ret_s = ret
+            .as_ref()
+            .map(|t| format!(" -> {}", py_type(t)))
+            .unwrap_or_else(|| " -> None".into());
+        out.push_str(&format!(
+            "    {}def {}({}){}:  # noqa: D102\n",
+            if is_async { "async " } else { "" },
+            py_ident(&snake_case(&name.name)),
+            params.iter().map(py_param).collect::<Vec<_>>().join(", "),
+            ret_s
+        ));
+        if let Some(body) = body {
+            let f = FnDef {
+                attrs: Vec::new(),
+                is_async,
+                name: name.clone(),
+                generics: Default::default(),
+                params: params.clone(),
+                ret: ret.cloned(),
+                where_clause: Vec::new(),
+                body: Some(body),
+                span: t.span,
+            };
+            if let Some(text) = py_emit_fn_body(&f, 2, ret.is_some()) {
+                out.push_str(&text);
+            } else {
+                out.push_str(&py_stub_body(&name.name, 2));
+            }
+        } else {
+            out.push_str("        ...\n");
+        }
+        out.push('\n');
+    }
+    if !emitted {
+        out.push_str("    pass\n");
+    }
+    out
+}
+
+fn py_emit_impl(imp: &ImplDef) -> String {
+    let mut out = String::new();
+    let target = match &imp.self_ty.kind {
+        TypeKind::Path(p) => p.path.last().name.clone(),
+        _ => "_Target".into(),
+    };
+    if let Some(trait_ty) = &imp.trait_ty {
+        out.push_str(&format!("# impl {} for {}\n", py_type(trait_ty), target));
+    } else {
+        out.push_str(&format!("# impl {target}\n"));
+    }
+    for ii in &imp.items {
+        if let ImplItem::Fn(f) = ii {
+            if let Some(text) = py_emit_fn(f, 0, false) {
+                out.push_str(&text);
+            } else {
+                out.push_str(&py_stub_fn(f, 0));
+            }
+        }
+    }
+    out
+}
+
+fn py_emit_graph(g: &GraphDef) -> String {
+    let nodes: Vec<&NodeDecl> = g
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            GraphStmt::Node(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let edges: Vec<&EdgeDecl> = g
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            GraphStmt::Edge(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    let has_loop = g.body.iter().any(|s| {
+        matches!(
+            s,
+            GraphStmt::Stmt(Stmt::Expr {
+                expr,
+                ..
+            }) if matches!(expr.kind, ExprKind::Loop { .. })
+        )
+    });
+    let reg = format!("{}_plugins", snake_case(&g.name.name));
+    let run = format!("{}_run", snake_case(&g.name.name));
+    let mut out = String::new();
+    out.push_str("#\n");
+    out.push_str(&format!(
+        "# @dhv:generated — graph {} 脚手架（microkernel 尺度）· 不可手改\n",
+        g.name.name
+    ));
+    out.push_str(&format!(
+        "# 拓扑：{}\n",
+        if nodes.is_empty() {
+            "(无节点)".to_string()
+        } else {
+            nodes
+                .iter()
+                .map(|n| n.name.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    ));
+    for e in &edges {
+        out.push_str(&format!(
+            "# 边：{}\n",
+            e.endpoints
+                .iter()
+                .map(|p| p.last().name.as_str())
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        ));
+    }
+    out.push_str(&format!(
+        "# AgentLoop：{}\n",
+        if has_loop {
+            "✓（编译期强制 match 全分支）"
+        } else {
+            "✗ G-1 违规"
+        }
+    ));
+    out.push_str("#\n");
+    out.push_str("# microkernel：节点 → Plugin 实现，边 → 事件总线订阅\n");
+    out.push_str(&format!("{reg}: dict[str, Any] = {{}}  # 事件总线注册表\n"));
+    for n in &nodes {
+        out.push_str(&format!(
+            "{reg}[\"{}\"] = None  # Plugin 注入位\n",
+            n.name.name
+        ));
+    }
+    out.push('\n');
+    out.push('\n');
+    out.push_str(&format!("def {run}() -> None:  # noqa: D103\n"));
+    out.push_str("    while True:\n");
+    out.push_str("        # 事件总线驱动 AgentLoop（边 = 订阅）\n");
+    out.push_str("        break\n");
+    out
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -341,8 +600,7 @@ pub fn py_type(ty: &Type) -> String {
                         .next()
                         .unwrap_or_else(|| "Any".into())
                 ),
-                // Result<T, E> → T：错误走异常（与 dhv-ts registry 的 Result: '%T' 同口径；
-                // 此前 `T | Exception` 让 mypy / 调用方把异常当普通返回值）
+                // Result<T, E> → T：错误走异常（与 dhv-ts registry 的 Result: '%T' 同口径）
                 "Result" => p
                     .generic_args
                     .iter()
@@ -359,12 +617,10 @@ pub fn py_type(ty: &Type) -> String {
             }
         }
         TypeKind::Ref { inner, .. } => py_type(inner),
-        TypeKind::Tuple(elems) => {
-            format!(
-                "tuple[{}]",
-                elems.iter().map(py_type).collect::<Vec<_>>().join(", ")
-            )
-        }
+        TypeKind::Tuple(elems) => format!(
+            "tuple[{}]",
+            elems.iter().map(py_type).collect::<Vec<_>>().join(", ")
+        ),
         TypeKind::Array { elem, .. } => format!("list[{}]", py_type(elem)),
         TypeKind::Slice(elem) => format!("list[{}]", py_type(elem)),
         TypeKind::FnPtr { params, ret } => {
@@ -375,9 +631,7 @@ pub fn py_type(ty: &Type) -> String {
                 .unwrap_or_else(|| "None".into());
             format!("Callable[[{}], {}]", args.join(", "), ret_s)
         }
-        TypeKind::DynTrait(_) => "Any".into(),
-        TypeKind::ImplTrait(_) => "Any".into(),
-        TypeKind::Infer => "Any".into(),
+        TypeKind::DynTrait(_) | TypeKind::ImplTrait(_) | TypeKind::Infer => "Any".into(),
         TypeKind::Paren(inner) => format!("({})", py_type(inner)),
         TypeKind::Never => "NoReturn".into(),
     }
@@ -391,11 +645,8 @@ fn map_generic(arg: &GenericArg) -> String {
 }
 
 fn py_param(p: &Param) -> String {
-    if let ParamKind::Self_(kind) = &p.kind {
-        return match kind {
-            SelfKind::Value | SelfKind::Mut => "self".into(),
-            SelfKind::Ref | SelfKind::RefMut => "self".into(),
-        };
+    if let ParamKind::Self_(_) = &p.kind {
+        return "self".into();
     }
     if let ParamKind::Pattern(pat) = &p.kind {
         match &pat.kind {
@@ -412,39 +663,219 @@ fn py_param(p: &Param) -> String {
 }
 
 // ────────────────────────────────────────────────────────────────
-// 二元/一元运算符 Python 映射
+// 函数体
 // ────────────────────────────────────────────────────────────────
 
-fn py_binop(op: BinaryOp) -> &'static str {
-    use BinaryOp::*;
-    match op {
-        Add => "+",
-        Sub => "-",
-        Mul => "*",
-        Div => "/",
-        Rem => "%",
-        BitAnd => "&",
-        BitOr => "|",
-        BitXor => "^",
-        Shl => "<<",
-        Shr => ">>",
-        Eq => "==",
-        Ne => "!=",
-        Lt => "<",
-        Gt => ">",
-        Le => "<=",
-        Ge => ">=",
-        And => "and",
-        Or => "or",
+/// 函数声明 + 活体体；未覆盖形态返回 None（调用方发 contract 桩）。
+fn py_emit_fn(f: &FnDef, indent: usize, in_class: bool) -> Option<String> {
+    let pad = "    ".repeat(indent);
+    let ret = f
+        .ret
+        .as_ref()
+        .map(|t| format!(" -> {}", py_type(t)))
+        .unwrap_or_else(|| " -> None".into());
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{pad}{}def {}({}){}:  # noqa: {}\n",
+        if f.is_async { "async " } else { "" },
+        py_ident(&snake_case(&f.name.name)),
+        f.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
+        ret,
+        if in_class { "D102" } else { "D103" }
+    ));
+    let body = py_emit_fn_body(f, indent + 1, f.ret.is_some())?;
+    out.push_str(&body);
+    Some(out)
+}
+
+fn py_emit_fn_body(f: &FnDef, indent: usize, has_ret: bool) -> Option<String> {
+    let body = f.body.as_ref()?;
+    if !py_block_supported(body) {
+        return None;
+    }
+    Some(emit_block_py(body, indent, !has_ret))
+}
+
+fn py_stub_fn(f: &FnDef, indent: usize) -> String {
+    let pad = "    ".repeat(indent);
+    let ret = f
+        .ret
+        .as_ref()
+        .map(|t| format!(" -> {}", py_type(t)))
+        .unwrap_or_else(|| " -> None".into());
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{pad}{}def {}({}){}:  # noqa: D103\n",
+        if f.is_async { "async " } else { "" },
+        py_ident(&snake_case(&f.name.name)),
+        f.params.iter().map(py_param).collect::<Vec<_>>().join(", "),
+        ret
+    ));
+    out.push_str(&py_stub_body(&f.name.name, indent + 1));
+    out
+}
+
+fn py_stub_body(name: &str, indent: usize) -> String {
+    let pad = "    ".repeat(indent);
+    format!(
+        "{pad}raise NotImplementedError(\n{pad}    \"dhv: {name} 未翻译 — HSL 逻辑在 @dhv:source-map 围栏内，运行请用 dhv-ts 或 dhv 编译\"\n{pad})\n"
+    )
+}
+
+// ────────────────────────────────────────────────────────────────
+// 可翻译性预检（未覆盖形态 → 单函数 contract 桩）
+// ────────────────────────────────────────────────────────────────
+
+fn py_block_supported(block: &BlockExpr) -> bool {
+    for stmt in &block.stmts {
+        let ok = match stmt {
+            Stmt::Let(l) => {
+                l.else_block.is_none()
+                    && !matches!(
+                        l.init.as_ref().map(|e| &e.kind),
+                        Some(ExprKind::Match { .. })
+                    )
+                    && py_pattern_supported(&l.pattern)
+                    && l.init.as_ref().map(py_expr_supported).unwrap_or(true)
+            }
+            Stmt::Expr { expr, .. } => match &expr.kind {
+                ExprKind::Match { scrutinee, arms } => {
+                    py_expr_supported(scrutinee)
+                        && arms.iter().all(|a| {
+                            py_pattern_supported(&a.pattern)
+                                && a.guard.as_ref().map(py_expr_supported).unwrap_or(true)
+                                && py_expr_supported(&a.body)
+                        })
+                }
+                ExprKind::IfLet {
+                    pattern,
+                    expr,
+                    then,
+                    else_,
+                } => {
+                    py_pattern_supported(pattern)
+                        && py_expr_supported(expr)
+                        && py_block_supported(then)
+                        && else_.as_ref().map(|e| py_expr_supported(e)).unwrap_or(true)
+                }
+                _ => py_expr_supported(expr),
+            },
+            Stmt::Item(item) => match item {
+                Item::MacroCall { path, .. } => {
+                    matches!(path.last().name.as_str(), "println" | "print")
+                }
+                _ => false,
+            },
+            Stmt::Empty(_) => true,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    match block.tail.as_ref().map(|e| &e.kind) {
+        None => true,
+        Some(ExprKind::Match { scrutinee, arms }) => {
+            py_expr_supported(scrutinee)
+                && arms.iter().all(|a| {
+                    py_pattern_supported(&a.pattern)
+                        && a.guard.as_ref().map(py_expr_supported).unwrap_or(true)
+                        && py_expr_supported(&a.body)
+                })
+        }
+        Some(ExprKind::If { .. }) => block.tail.as_deref().map(py_expr_supported).unwrap_or(true),
+        Some(_) => block.tail.as_deref().map(py_expr_supported).unwrap_or(true),
     }
 }
 
-fn py_unop(op: UnaryOp, operand: &str) -> String {
-    use UnaryOp::*;
-    match op {
-        Neg => format!("(-{})", operand),
-        Not => format!("(not {})", operand),
-        Deref | Ref | RefMut => operand.to_string(), // Python 无引用语义，忽略
+fn py_pattern_supported(pat: &Pattern) -> bool {
+    match &pat.kind {
+        PatternKind::Ident { sub, .. } => sub
+            .as_ref()
+            .map(|p| py_pattern_supported(p))
+            .unwrap_or(true),
+        PatternKind::TupleStruct { elems, .. } => elems.iter().all(py_pattern_supported),
+        PatternKind::Struct { fields, .. } => fields
+            .iter()
+            .all(|f| f.pattern.as_ref().map(py_pattern_supported).unwrap_or(true)),
+        PatternKind::Tuple { elems, .. } | PatternKind::Or(elems) => {
+            elems.iter().all(py_pattern_supported)
+        }
+        PatternKind::Range { lo, hi, .. } => py_pattern_supported(lo) && py_pattern_supported(hi),
+        PatternKind::Literal(_)
+        | PatternKind::Path(_)
+        | PatternKind::Wildcard
+        | PatternKind::Rest => true,
+    }
+}
+
+fn py_expr_supported(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Path(_) | ExprKind::Native(_) => true,
+        ExprKind::Binary { lhs, rhs, .. } => py_expr_supported(lhs) && py_expr_supported(rhs),
+        ExprKind::Unary { operand, .. } => py_expr_supported(operand),
+        ExprKind::Call { callee, args } => {
+            py_expr_supported(callee) && args.iter().all(py_expr_supported)
+        }
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            // HashMap::insert → dict 无 insert（tally 的语料形态）：回退 contract 桩
+            method.name != "insert"
+                && py_expr_supported(receiver)
+                && args.iter().all(py_expr_supported)
+        }
+        ExprKind::Field { base, .. } => py_expr_supported(base),
+        ExprKind::Index { base, index } => py_expr_supported(base) && py_expr_supported(index),
+        ExprKind::Slice { base, range } => {
+            py_expr_supported(base)
+                && range.lo.as_deref().map(py_expr_supported).unwrap_or(true)
+                && range.hi.as_deref().map(py_expr_supported).unwrap_or(true)
+        }
+        ExprKind::Range(r) => {
+            r.lo.as_deref().map(py_expr_supported).unwrap_or(true)
+                && r.hi.as_deref().map(py_expr_supported).unwrap_or(true)
+        }
+        ExprKind::Try(inner) | ExprKind::Await(inner) => py_expr_supported(inner),
+        ExprKind::Cast { expr, .. } => py_expr_supported(expr),
+        ExprKind::Assign { lhs, rhs } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+            py_expr_supported(lhs) && py_expr_supported(rhs)
+        }
+        ExprKind::Closure { .. } => false,
+        ExprKind::If { cond, then, else_ } => {
+            py_expr_supported(cond)
+                && py_block_supported(then)
+                && else_.as_deref().map(py_expr_supported).unwrap_or(true)
+        }
+        ExprKind::IfLet { .. } => false,
+        ExprKind::Match { .. } => false,
+        ExprKind::Loop { body, .. }
+        | ExprKind::While { body, .. }
+        | ExprKind::WhileLet { body, .. }
+        | ExprKind::For { body, .. } => py_block_supported(body),
+        ExprKind::Block(b) => py_block_supported(b),
+        ExprKind::AsyncBlock { body, .. } => py_block_supported(body),
+        ExprKind::Break { value, .. } => value.as_deref().map(py_expr_supported).unwrap_or(true),
+        ExprKind::Return(value) => value.as_deref().map(py_expr_supported).unwrap_or(true),
+        ExprKind::Tuple(items) | ExprKind::Array(items) => items.iter().all(py_expr_supported),
+        ExprKind::ArrayRepeat { elem, count } => {
+            py_expr_supported(elem) && py_expr_supported(count)
+        }
+        ExprKind::Struct { fields, spread, .. } => {
+            fields
+                .iter()
+                .all(|f| f.value.as_ref().map(py_expr_supported).unwrap_or(true))
+                && spread.as_deref().map(py_expr_supported).unwrap_or(true)
+        }
+        ExprKind::Macro { path, .. } => {
+            matches!(
+                path.last().name.as_str(),
+                "format" | "println" | "print" | "vec"
+            )
+        }
+        ExprKind::Continue { .. } => true,
     }
 }
 
@@ -459,44 +890,18 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
     for stmt in &block.stmts {
         match stmt {
             Stmt::Let(l) => {
-                // v0.2.65：Some(x) 模式直译为绑定（python 的 Option 语义 = 裸值/None；
-                // 此前把模式文本当赋值目标 → `Some(x) = e` 非法赋值 E999）
-                if let Some(init) = &l.init {
-                    if let ExprKind::Match { scrutinee, arms } = &init.kind {
-                        // let x = match … ：局部函数承接（各臂 return）后再赋给绑定。
-                        // 此前落到 emit_expr_py 的占位分支 `x = None  # match expression`，语义静默丢失。
-                        let fname = format!(
-                            "_dhv_match_{}",
-                            MATCH_FN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                        );
-                        let chain = emit_match_as_if_chain_py(
-                            scrutinee,
-                            arms,
-                            &format!("{pad}    "),
-                            indent + 1,
-                            true,
-                        );
-                        out.push_str(&format!(
-                            "{pad}def {fname}():\n{chain}{pad}{} = {fname}()\n",
-                            py_pattern(&l.pattern)
-                        ));
-                        continue;
-                    }
-                    if let Some(name) = py_some_bind(&l.pattern) {
+                // Some(x) 模式直译为绑定（Python 的 Option 语义 = 裸值 / None）
+                if let Some(name) = py_some_bind(&l.pattern) {
+                    if let Some(init) = &l.init {
                         out.push_str(&format!(
                             "{pad}{} = {}\n",
                             name,
                             py_strip_outer(&emit_expr_py(init))
                         ));
-                        if let Some(els) = &l.else_block {
-                            out.push_str(&format!("{pad}else:\n"));
-                            out.push_str(&emit_block_py(els, indent + 1, false));
-                        }
                         continue;
                     }
                 }
                 let pat = py_pattern(&l.pattern);
-                // Python 无 mut 关键字
                 match &l.init {
                     Some(init) => out.push_str(&format!(
                         "{pad}{} = {}\n",
@@ -505,51 +910,40 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
                     )),
                     None => out.push_str(&format!("{pad}{} = None\n", pat)),
                 }
-                if let Some(els) = &l.else_block {
-                    out.push_str(&format!("{pad}else:\n"));
-                    out.push_str(&emit_block_py(els, indent + 1, false));
-                }
             }
             Stmt::Expr { expr, .. } => {
                 out.push_str(&emit_stmt_expr_py(expr, &pad, indent));
             }
             Stmt::Empty(_) => {}
             Stmt::Item(item) => {
-                // v0.2.65：语句级宏（println! 等）真实投射 —— 此前一律
-                // `pass  # 局部项` 吞掉语句：变量使用点消失（F841）+ 块内
-                // 多余 pass（PIE790）双违规；println! → print(f-string)
                 if let Item::MacroCall { path, args } = item {
-                    let mname = path.last().name.clone();
+                    let mname = path.last().name.as_str();
                     if mname == "println" || mname == "print" {
-                        out.push_str(&format!("{pad}print({})\n", py_format_macro(args)));
+                        out.push_str(&format!("{pad}{}\n", py_print_macro(args)));
                         continue;
                     }
-                    // 其它语句级宏：诚实注释降级（不静默伪造语义）
-                    out.push_str(&format!("{pad}# macro {}!(…) — 未投射\n", mname));
+                    out.push_str(&format!("{pad}# macro {mname}!(…) — 未投射\n"));
                     continue;
                 }
-                // 局部项（fn 内 struct/fn 声明）：注释占位
                 out.push_str(&format!("{pad}# 局部项（未投射）\n"));
             }
         }
     }
     if let Some(tail) = &block.tail {
         if no_return_tail {
-            out.push_str(&emit_stmt_expr_py(tail, &pad, indent));
-        } else {
-            // 尾表达式：非控制流表达式需要 return
             match &tail.kind {
-                ExprKind::Match { scrutinee, arms } => {
-                    // match 作为尾表达式：Python 无多行表达式 —— 降为 if/elif 链、各臂 return
-                    // （as_return）。此前走 emit_expr_py 的占位分支 `return None  # match
-                    // expression`：函数静默返回 None，语义丢失。
-                    out.push_str(&emit_match_as_if_chain_py(
-                        scrutinee, arms, &pad, indent, true,
-                    ));
+                ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } => {
+                    out.push_str(&emit_stmt_expr_py(tail, &pad, indent));
                 }
-                ExprKind::If { .. } | ExprKind::Block(..) => {
-                    // if/match 作为尾表达式：Python 需要用赋值或 return
-                    out.push_str(&format!("{pad}return {}\n", emit_expr_py(tail)));
+                _ => out.push_str(&format!("{pad}{}\n", emit_expr_py(tail))),
+            }
+        } else {
+            match &tail.kind {
+                ExprKind::Match { .. } => {
+                    out.push_str(&emit_match_chain_py_from_expr(tail, &pad, indent, true));
+                }
+                ExprKind::If { .. } | ExprKind::IfLet { .. } => {
+                    out.push_str(&emit_if_chain_py(tail, &pad, indent, true));
                 }
                 ExprKind::Return(..) | ExprKind::Break { .. } | ExprKind::Continue { .. } => {
                     out.push_str(&format!("{pad}{}\n", emit_expr_py(tail)));
@@ -561,8 +955,6 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
             }
         }
     } else {
-        // v0.2.65：块为空（或仅注释）时补 pass —— 注释不构成语句体，
-        // 纯注释体在 python 是 IndentationError（诚实空体探测）
         let has_code = out.lines().any(|l| {
             let t = l.trim();
             !t.is_empty() && !t.starts_with('#')
@@ -574,31 +966,16 @@ fn emit_block_py(block: &BlockExpr, indent: usize, no_return_tail: bool) -> Stri
     out
 }
 
-/// 语句位置的表达式（if/while/for/loop/match 需要特殊处理缩进）
 fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
     match &expr.kind {
-        ExprKind::If { cond, then, else_ } => {
-            let mut out = String::new();
-            out.push_str(&format!("{}if {}:\n", pad, emit_expr_py(cond)));
-            out.push_str(&emit_block_py(then, indent + 1, true));
-            if let Some(els) = else_ {
-                if let ExprKind::If { .. } = &els.kind {
-                    out.push_str(&format!("{}else ", pad));
-                    out.push_str(&emit_stmt_expr_py(els, "", 0));
-                } else {
-                    out.push_str(&format!("{}else:\n", pad));
-                    if let ExprKind::Block(b) = &els.kind {
-                        out.push_str(&emit_block_py(b, indent + 1, true));
-                    } else {
-                        out.push_str(&format!("{}    {}\n", pad, emit_expr_py(els)));
-                    }
-                }
+        ExprKind::If { .. } => {
+            // SIM108：`if c { x = a } else { x = b }` → `x = a if c else b`
+            if let Some((lhs, cond, a, b)) = ternary_assignment_py(expr) {
+                return format!("{pad}{lhs} = {a} if {cond} else {b}\n");
             }
-            out
+            emit_if_chain_py(expr, pad, indent, false)
         }
-        ExprKind::Match { scrutinee, arms } => {
-            emit_match_as_if_chain_py(scrutinee, arms, pad, indent, false)
-        }
+        ExprKind::Match { .. } => emit_match_chain_py_from_expr(expr, pad, indent, false),
         ExprKind::While { cond, body, .. } => {
             let mut out = String::new();
             out.push_str(&format!("{}while {}:\n", pad, emit_expr_py(cond)));
@@ -611,11 +988,6 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
             body,
             ..
         } => {
-            // v0.2.65：python 无 while let → 合成 while True + 循环体内单次求值 + break。
-            // 此前两缺陷同源（把模式文本当赋值目标）：
-            //   ① `Some(head) = q.pop()` 非法赋值目标（E999 实测 ×4 文件）；
-            //   ② 条件与绑定各自重求值 scrutinee —— 副作用双 popping。
-            // 模式语义统一走 py_match_condition（与 match/if-let 同源）。
             let mut out = String::new();
             let scrut_expr = emit_expr_py(expr);
             out.push_str(&format!("{}while True:\n", pad));
@@ -623,8 +995,8 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
             let scrut = if py_is_simple_name(&scrut_expr) {
                 scrut_expr
             } else {
-                out.push_str(&format!("{}_wl_scrut = {}\n", inner, scrut_expr));
-                "_wl_scrut".to_string()
+                out.push_str(&format!("{}_wl_0 = {}\n", inner, scrut_expr));
+                "_wl_0".to_string()
             };
             let (cond, bindings) = py_match_condition(pattern, scrut);
             out.push_str(&format!("{}if {}:\n", inner, py_negate(&cond)));
@@ -665,62 +1037,182 @@ fn emit_stmt_expr_py(expr: &Expr, pad: &str, indent: usize) -> String {
         } => {
             let mut out = String::new();
             let scrut = emit_expr_py(expr);
-            // if let → isinstance 检查（与 match arm 一致）
             let (cond_str, bindings) = py_match_condition(pattern, scrut);
             out.push_str(&format!("{}if {}:\n", pad, cond_str));
-            for b in bindings.lines().filter(|l| !l.trim().is_empty()) {
+            let mut binding_lines: Vec<String> = bindings
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(str::to_string)
+                .collect();
+            let inlined = inline_binding_return(then, &mut binding_lines);
+            for b in &binding_lines {
                 out.push_str(&format!("{}    {}\n", pad, b));
             }
-            out.push_str(&emit_block_py(then, indent + 1, true));
+            if let Some(expr) = inlined {
+                out.push_str(&format!("{}    return {}\n", pad, expr));
+            } else {
+                out.push_str(&emit_block_py(then, indent + 1, true));
+            }
             if let Some(els) = else_ {
-                if let ExprKind::If { .. } = &els.kind {
-                    out.push_str(&format!("{}else ", pad));
-                    out.push_str(&emit_stmt_expr_py(els, "", 0));
-                } else {
-                    out.push_str(&format!("{}else:\n", pad));
-                    if let ExprKind::Block(b) = &els.kind {
-                        out.push_str(&emit_block_py(b, indent + 1, true));
-                    } else {
-                        out.push_str(&format!("{}    {}\n", pad, emit_expr_py(els)));
-                    }
-                }
+                out.push_str(&emit_else_py(els, pad, indent, false));
             }
             out
         }
         ExprKind::Assign { .. } | ExprKind::CompoundAssign { .. } => {
             format!("{}{}\n", pad, emit_expr_py(expr))
         }
+        _ => format!("{}{}\n", pad, emit_expr_py(expr)),
+    }
+}
+
+fn emit_else_py(els: &Expr, pad: &str, indent: usize, as_return: bool) -> String {
+    match &els.kind {
+        ExprKind::If { .. } | ExprKind::IfLet { .. } => {
+            emit_if_chain_kw(els, pad, indent, as_return, "elif")
+        }
         _ => {
-            format!("{}{}\n", pad, emit_expr_py(expr))
+            let mut out = String::new();
+            out.push_str(&format!(
+                "{}else:
+",
+                pad
+            ));
+            if let ExprKind::Block(b) = &els.kind {
+                out.push_str(&emit_block_py(b, indent + 1, !as_return));
+            } else {
+                out.push_str(&format!(
+                    "{}    {}
+",
+                    pad,
+                    emit_expr_py(els)
+                ));
+            }
+            out
         }
     }
+}
+
+/// 尾位置 / 语句位置的 if 链。as_return：各分支尾值 return（值语境）。
+fn emit_if_chain_py(expr: &Expr, pad: &str, indent: usize, as_return: bool) -> String {
+    emit_if_chain_kw(expr, pad, indent, as_return, "if")
+}
+
+fn emit_if_chain_kw(expr: &Expr, pad: &str, indent: usize, as_return: bool, kw: &str) -> String {
+    match &expr.kind {
+        ExprKind::If { cond, then, else_ } => {
+            let mut out = String::new();
+            out.push_str(&format!(
+                "{}{} {}:
+",
+                pad,
+                kw,
+                emit_expr_py(cond)
+            ));
+            out.push_str(&emit_block_py(then, indent + 1, !as_return));
+            if let Some(els) = else_ {
+                out.push_str(&emit_else_py(els, pad, indent, as_return));
+            }
+            out
+        }
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
+            let mut out = String::new();
+            let scrut = emit_expr_py(expr);
+            let (cond, bindings) = py_match_condition(pattern, scrut);
+            out.push_str(&format!(
+                "{}{} {}:
+",
+                pad, kw, cond
+            ));
+            for b in bindings.lines().filter(|l| !l.trim().is_empty()) {
+                out.push_str(&format!(
+                    "{}    {}
+",
+                    pad, b
+                ));
+            }
+            out.push_str(&emit_block_py(then, indent + 1, !as_return));
+            if let Some(els) = else_ {
+                out.push_str(&emit_else_py(els, pad, indent, as_return));
+            }
+            out
+        }
+        _ => emit_stmt_expr_py(expr, pad, indent),
+    }
+}
+
+/// `if c { x = a } else { x = b }` 的单赋值形态（SIM108 三元化）。
+fn ternary_assignment_py(expr: &Expr) -> Option<(String, String, String, String)> {
+    let ExprKind::If { cond, then, else_ } = &expr.kind else {
+        return None;
+    };
+    let else_ = else_.as_ref()?;
+    let then_assign = single_assignment(&then.stmts)?;
+    let else_assign = match &else_.kind {
+        ExprKind::Block(b) => single_assignment(&b.stmts)?,
+        _ => return None,
+    };
+    let (lhs_t, rhs_t) = then_assign;
+    let (lhs_e, rhs_e) = else_assign;
+    if lhs_t != lhs_e {
+        return None;
+    }
+    Some((
+        lhs_t,
+        py_strip_outer(&emit_expr_py(cond)),
+        py_strip_outer(&emit_expr_py(&rhs_t)),
+        py_strip_outer(&emit_expr_py(&rhs_e)),
+    ))
+}
+
+fn single_assignment(stmts: &[Stmt]) -> Option<(String, Expr)> {
+    if stmts.len() != 1 {
+        return None;
+    }
+    let Stmt::Expr { expr, .. } = &stmts[0] else {
+        return None;
+    };
+    let ExprKind::Assign { lhs, rhs } = &expr.kind else {
+        return None;
+    };
+    let ExprKind::Path(p) = &lhs.kind else {
+        return None;
+    };
+    Some((p.last().name.clone(), (**rhs).clone()))
 }
 
 // ────────────────────────────────────────────────────────────────
 // match → if/elif 链
 // ────────────────────────────────────────────────────────────────
 
-/// 将 match 转译为 if/elif/else 链（Python 无原生 match expression）。
-///
-/// `as_return`：值语境（函数 / 闭包体的尾表达式）—— 各臂体 `return`，且最后一个臂不是
-/// 无守卫的兜底臂时补 `else: raise`（HSL 运行期对不命中的 match 抛「不穷尽」，不能静默
-/// 落到 None）。语句语境（`as_return = false`）保持原有行为：各臂体不求值返回、无 else。
-fn emit_match_as_if_chain_py(
+fn emit_match_chain_py_from_expr(expr: &Expr, pad: &str, indent: usize, as_return: bool) -> String {
+    let ExprKind::Match { scrutinee, arms } = &expr.kind else {
+        return String::new();
+    };
+    emit_match_chain_py(scrutinee, arms, pad, indent, as_return)
+}
+
+fn emit_match_chain_py(
     scrutinee: &Expr,
     arms: &[MatchArm],
     pad: &str,
     indent: usize,
     as_return: bool,
 ) -> String {
+    let scrutin_str = emit_expr_py(scrutinee);
+    let scrut = if py_is_simple_name(py_strip_outer(&scrutin_str).as_str()) {
+        py_strip_outer(&scrutin_str)
+    } else {
+        scrutin_str
+    };
     let mut out = String::new();
-    let scrut = emit_expr_py(scrutinee);
-    // 临时变量用于多引用
-    let tmp = "_match_val";
-    out.push_str(&format!("{}{} = {}\n", pad, tmp, scrut));
-
     let mut last_is_catch_all = false;
     for (i, arm) in arms.iter().enumerate() {
-        let (cond, bindings) = py_match_condition(&arm.pattern, tmp.to_string());
+        let (cond, bindings) = py_match_condition(&arm.pattern, scrut.clone());
         let guard = arm
             .guard
             .as_ref()
@@ -728,37 +1220,45 @@ fn emit_match_as_if_chain_py(
             .unwrap_or_default();
         let kw = if i == 0 { "if" } else { "elif" };
         out.push_str(&format!("{}{} {}{}:\n", pad, kw, cond, guard));
-        // 兜底臂 = 条件恒真（通配 / 无子模式的绑定）且无守卫
         last_is_catch_all = cond == "True" && arm.guard.is_none();
-        if !bindings.is_empty() {
-            for b in bindings.lines().filter(|l| !l.trim().is_empty()) {
-                out.push_str(&format!("{}    {}\n", pad, b));
-            }
+        let mut binding_lines: Vec<String> = bindings
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect();
+        let inlined = match &arm.body.kind {
+            ExprKind::Block(b) => inline_binding_return(b, &mut binding_lines),
+            _ => None,
+        };
+        for b in &binding_lines {
+            out.push_str(&format!("{}    {}\n", pad, b));
         }
-        // arm body
-        if let ExprKind::Block(b) = &arm.body.kind {
-            out.push_str(&emit_block_py(b, indent + 1, !as_return));
-        } else if as_return {
-            out.push_str(&format!(
-                "{}    return {}\n",
-                pad,
-                py_strip_outer(&emit_expr_py(&arm.body))
-            ));
+        if let Some(expr) = inlined {
+            out.push_str(&format!("{}    return {}\n", pad, expr));
         } else {
-            out.push_str(&format!("{}    {}\n", pad, emit_expr_py(&arm.body)));
+            match &arm.body.kind {
+                ExprKind::Block(b) => {
+                    out.push_str(&emit_block_py(b, indent + 1, !as_return));
+                }
+                _ if as_return => out.push_str(&format!(
+                    "{}    return {}\n",
+                    pad,
+                    py_strip_outer(&emit_expr_py(&arm.body))
+                )),
+                _ => out.push_str(&format!("{}    {}\n", pad, emit_expr_py(&arm.body))),
+            }
         }
     }
     if as_return && !last_is_catch_all {
         out.push_str(&format!("{pad}else:\n"));
         out.push_str(&format!(
-            "{pad}    raise RuntimeError('dhv: match 不穷尽（S6）')\n"
+            "{pad}    raise TypeError(\"dhv: match 不可达分支（S-6 穷尽性）\")\n"
         ));
     }
     out
 }
 
-/// 从模式生成 Python 条件和绑定赋值
-/// 返回 (condition_string, bindings_string)
+/// 从模式生成 Python 条件和绑定赋值。
 fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) {
     match &pattern.kind {
         PatternKind::Wildcard => ("True".into(), String::new()),
@@ -773,20 +1273,17 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
             sub: Some(inner),
             ..
         } => {
-            // x @ pat → bind x, check inner
             let (inner_cond, inner_bind) = py_match_condition(inner, scrutinee.clone());
             (
                 inner_cond,
                 format!(
-                    "{} = {};\n{}",
+                    "{} = {}\n{}",
                     py_ident(&snake_case(&name.name)),
                     scrutinee,
                     inner_bind
                 ),
             )
         }
-        // v0.2.65：Option::None / None 路径模式 → is None（此前 len>=2 落到
-        // isinstance(scrut, None) —— 无意义且运行期必假）
         PatternKind::Path(p) if py_is_none_path(p) => {
             (format!("{} is None", scrutinee), String::new())
         }
@@ -795,12 +1292,10 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
             String::new(),
         ),
         PatternKind::Path(p) => {
-            // 单段路径（枚举单元变体）→ 比较类引用
             let name = p.segments.last().map(|s| s.name.as_str()).unwrap_or("");
             if p.segments.len() >= 2 {
-                let variant = p.segments.last().unwrap();
                 (
-                    format!("isinstance({}, {})", scrutinee, variant.name),
+                    format!("isinstance({}, {})", scrutinee, name),
                     String::new(),
                 )
             } else {
@@ -810,9 +1305,6 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
         PatternKind::TupleStruct { path, elems, .. }
             if py_is_some_path(path) && elems.len() == 1 =>
         {
-            // v0.2.65：Some(x) → python 语义 = 非 None 即有值（值即绑定）。
-            // 此前落入通用 TupleStruct 分支：isinstance(scrut, Some) 必假
-            // + 绑定 `x = scrut[0]` 对裸值越界。
             match &elems[0].kind {
                 PatternKind::Ident { name, .. } => (
                     format!("{} is not None", scrutinee),
@@ -829,7 +1321,7 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
                 .map(|(i, e)| match &e.kind {
                     PatternKind::Ident { name, .. } => {
                         format!(
-                            "{} = {}[{}]",
+                            "{} = {}.f{}",
                             py_ident(&snake_case(&name.name)),
                             scrutinee,
                             i
@@ -847,36 +1339,28 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
         }
         PatternKind::Struct { path, fields, .. } => {
             let class_name = path.segments.last().map(|s| s.name.as_str()).unwrap_or("");
-            let mut conds: Vec<String> = vec![format!("isinstance({}, {})", scrutinee, class_name)];
+            let cond = format!("isinstance({}, {})", scrutinee, class_name);
             let mut bindings: Vec<String> = Vec::new();
             for f in fields {
-                let fname = f.name.name.clone();
-                if let Some(pat) = &f.pattern {
-                    match &pat.kind {
-                        PatternKind::Ident { name, .. } => {
-                            bindings.push(format!(
-                                "{} = {}.{}",
-                                py_ident(&snake_case(&name.name)),
-                                scrutinee,
-                                snake_case(&fname)
-                            ));
-                        }
-                        PatternKind::Wildcard => {}
-                        _ => {
-                            conds.push(format!("# complex field pattern for {}", fname));
-                        }
-                    }
-                } else {
-                    // 简写：字段名即绑定名
-                    bindings.push(format!(
+                let fname = snake_case(&f.name.name);
+                match f.pattern.as_ref().map(|p| &p.kind) {
+                    Some(PatternKind::Ident { name, .. }) => bindings.push(format!(
+                        "{} = {}.{}",
+                        py_ident(&snake_case(&name.name)),
+                        scrutinee,
+                        fname
+                    )),
+                    Some(PatternKind::Wildcard) => {}
+                    Some(_) => {}
+                    None => bindings.push(format!(
                         "{} = {}.{}",
                         py_ident(&snake_case(&fname)),
                         scrutinee,
-                        snake_case(&fname)
-                    ));
+                        fname
+                    )),
                 }
             }
-            (conds.join(" and "), bindings.join("\n"))
+            (cond, bindings.join("\n"))
         }
         PatternKind::Tuple { elems, .. } => {
             let bindings: Vec<String> = elems
@@ -892,7 +1376,7 @@ fn py_match_condition(pattern: &Pattern, scrutinee: String) -> (String, String) 
                         )
                     }
                     PatternKind::Wildcard => String::new(),
-                    _ => format!("# unsupported tuple pattern at [{}]", i),
+                    _ => String::new(),
                 })
                 .filter(|s| !s.is_empty())
                 .collect();
@@ -933,8 +1417,38 @@ fn py_literal_pattern(kind: &PatternKind) -> String {
     }
 }
 
+/// RET504：`x = <expr>; return x` → `return <expr>`。
+/// 只对「块仅含该 return」的形态生效（其余保持逐语句翻译）。
+fn inline_binding_return(block: &BlockExpr, bindings: &mut Vec<String>) -> Option<String> {
+    let ret = if block.stmts.len() == 1 {
+        match &block.stmts[0] {
+            Stmt::Expr { expr, .. } => match &expr.kind {
+                ExprKind::Return(Some(v)) => Some((**v).clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    } else if block.stmts.is_empty() {
+        block.tail.as_deref().and_then(|e| match &e.kind {
+            ExprKind::Return(Some(v)) => Some((**v).clone()),
+            _ => None,
+        })
+    } else {
+        None
+    }?;
+    let ExprKind::Path(p) = &ret.kind else {
+        return None;
+    };
+    if p.segments.len() != 1 {
+        return None;
+    }
+    let prefix = format!("{} = ", p.segments[0].name);
+    let idx = bindings.iter().position(|b| b.starts_with(&prefix))?;
+    Some(bindings.remove(idx)[prefix.len()..].to_string())
+}
+
 // ────────────────────────────────────────────────────────────────
-// 模式转译
+// 模式转译（let / for 绑定位置）
 // ────────────────────────────────────────────────────────────────
 
 fn py_pattern(pat: &Pattern) -> String {
@@ -942,25 +1456,17 @@ fn py_pattern(pat: &Pattern) -> String {
         PatternKind::Ident { name, .. } => py_ident(&snake_case(&name.name)),
         PatternKind::Wildcard => "_".into(),
         PatternKind::Rest => "*".into(),
-        PatternKind::Literal(lit) => match &lit.kind {
-            LiteralKind::Str { value, .. } => format!("{value:?}"),
-            LiteralKind::Bool(b) => b.to_string(),
-            LiteralKind::Int { value, .. } => value.to_string(),
-            LiteralKind::Float { value, .. } => value.to_string(),
-            LiteralKind::Char(c) => format!("{c:?}"),
-        },
-        PatternKind::Path(p) => {
-            let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
-            segs.join(".")
-        }
-        PatternKind::TupleStruct { path, elems, .. } => {
-            let name = path.last().name.clone();
-            let inner: Vec<String> = elems.iter().map(py_pattern).collect();
-            format!("{}({})", name, inner.join(", "))
-        }
-        PatternKind::Struct { path, fields, .. } => {
-            let name = path.last().name.clone();
-            let fields_str = fields
+        PatternKind::Literal(lit) => py_literal(lit),
+        PatternKind::Path(p) => p.last().name.clone(),
+        PatternKind::TupleStruct { path, elems, .. } => format!(
+            "{}({})",
+            path.last().name,
+            elems.iter().map(py_pattern).collect::<Vec<_>>().join(", ")
+        ),
+        PatternKind::Struct { path, fields, .. } => format!(
+            "{}({})",
+            path.last().name,
+            fields
                 .iter()
                 .map(|f| {
                     let pat = f
@@ -968,22 +1474,16 @@ fn py_pattern(pat: &Pattern) -> String {
                         .as_ref()
                         .map(py_pattern)
                         .unwrap_or_else(|| py_ident(&snake_case(&f.name.name)));
-                    format!("{}={}", f.name.name, pat)
+                    format!("{}={}", snake_case(&f.name.name), pat)
                 })
                 .collect::<Vec<_>>()
-                .join(", ");
-            format!("{}({})", name, fields_str)
-        }
-        PatternKind::Tuple { elems, .. } => {
-            format!(
-                "({})",
-                elems.iter().map(py_pattern).collect::<Vec<_>>().join(", ")
-            )
-        }
-        PatternKind::Or(pats) => {
-            // Python 3.10+ match 风格 or-pattern → 只在 match 上下文有效
-            pats.iter().map(py_pattern).collect::<Vec<_>>().join(" | ")
-        }
+                .join(", ")
+        ),
+        PatternKind::Tuple { elems, .. } => format!(
+            "({})",
+            elems.iter().map(py_pattern).collect::<Vec<_>>().join(", ")
+        ),
+        PatternKind::Or(pats) => pats.iter().map(py_pattern).collect::<Vec<_>>().join(" | "),
         PatternKind::Range { lo, hi, inclusive } => {
             let op = if *inclusive { "..=" } else { ".." };
             format!("{} {} {}", py_pattern(lo), op, py_pattern(hi))
@@ -992,36 +1492,34 @@ fn py_pattern(pat: &Pattern) -> String {
 }
 
 // ────────────────────────────────────────────────────────────────
-// 表达式转译（完整覆盖 33 ExprKind）
+// 表达式转译
 // ────────────────────────────────────────────────────────────────
 
-/// 表达式级转译
 pub fn emit_expr_py(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Literal(lit) => py_literal(lit),
         ExprKind::Path(p) => {
             let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
             if segs.len() == 1 {
-                // v0.2.65：None 是值不是标识符（此前 py_ident 关键字转义 →
-                // `None_` 值损坏；Some 作构造名由 Call 分支消解）
                 if segs[0] == "None" {
                     return "None".into();
                 }
-                py_ident(segs[0]).to_string()
+                py_ident(segs[0])
             } else {
-                segs.join(".")
+                // 无负载变体表达式：Enum::Variant → Variant()
+                format!("{}()", segs[segs.len() - 1])
             }
         }
         ExprKind::Binary { op, lhs, rhs } => {
-            let op_str = py_binop(*op);
-            format!("({} {} {})", emit_expr_py(lhs), op_str, emit_expr_py(rhs))
+            format!(
+                "({} {} {})",
+                emit_expr_py(lhs),
+                py_binop(*op),
+                emit_expr_py(rhs)
+            )
         }
         ExprKind::Unary { op, operand } => py_unop(*op, &emit_expr_py(operand)),
         ExprKind::Call { callee, args } => {
-            // v0.2.65：Option/原生构造直译（与 dhv-ts 同源约定）：
-            //   Some(x) → x · None → None（python 的 Option = 裸值/None）
-            //   String::from(x) → str(x)（字面量直出 —— `from` 是 python 关键字，
-            //   此前 `String.from(x)` 非法语法 E999）
             if let ExprKind::Path(p) = &callee.kind {
                 let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
                 if segs.len() == 1 && segs[0] == "Some" && args.len() == 1 {
@@ -1038,8 +1536,6 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                         return "None".into();
                     }
                 }
-                // v0.2.65：内置容器构造直译（tally 实测：HashMap::new() 裸引用
-                // → F821；语义即空容器字面量）
                 if segs.len() >= 2 && args.is_empty() {
                     let (head, tail) = (segs[segs.len() - 2], segs[segs.len() - 1]);
                     if (head == "HashMap" || head == "BTreeMap") && tail == "new" {
@@ -1067,9 +1563,25 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                     }
                     return format!("str({})", emit_expr_py(&args[0]));
                 }
+                // 用户类型关联函数 `T::new(...)` → 构造器 `T(...)`
+                if segs.len() == 2 && segs[1] == "new" {
+                    let args_s = args
+                        .iter()
+                        .map(|a| py_strip_outer(&emit_expr_py(a)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return format!("{}({})", segs[0], args_s);
+                }
+                // 枚举 tuple/struct 变体构造 `Enum::Variant(…)` → `Variant(…)`
+                if segs.len() >= 2 {
+                    let args_s = args
+                        .iter()
+                        .map(|a| py_strip_outer(&emit_expr_py(a)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return format!("{}({})", segs[segs.len() - 1], args_s);
+                }
             }
-            // v0.2.65：实参外层括号剥离（二元全括号化发射的副作用 ——
-            // `f((a - b))` 触发 UP034；元组由 py_strip_outer 顶层逗号保护）
             let args_str = args
                 .iter()
                 .map(|a| py_strip_outer(&emit_expr_py(a)))
@@ -1083,45 +1595,28 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             args,
             ..
         } => {
-            let mname = snake_case(&method.name);
-            // 常用 std 方法映射
-            let (mapped_receiver, mapped_method) = py_std_method(receiver, &mname);
-            if mapped_method.is_empty() {
-                // v0.2.65：映射已把整式塞进 receiver（first/last/abs/collect…）——
-                // 空方法名此前发射 `recv.()`（E999）；实参诚实丢弃（min/max 形态）
-                return mapped_receiver;
+            if matches!(method.name.as_str(), "to_string" | "to_str") {
+                if let ExprKind::Literal(l) = &receiver.kind {
+                    if matches!(l.kind, LiteralKind::Str { .. }) {
+                        return py_literal(l);
+                    }
+                }
             }
-            let args_str = args
-                .iter()
-                .map(|a| py_strip_outer(&emit_expr_py(a)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{}.{}({})", mapped_receiver, mapped_method, args_str)
+            py_method_expr(receiver, &method.name, args)
         }
-        ExprKind::Field { base, field } => {
-            match field {
-                FieldIndex::Named(id) => format!("{}.{}", emit_expr_py(base), snake_case(&id.name)),
-                // v0.2.65：元组下标访问 → 下标（`kv.1` 在 python 是非法属性名 E999 实测）
-                FieldIndex::Index(i, _) => format!("{}[{}]", emit_expr_py(base), i),
+        ExprKind::Field { base, field } => match field {
+            FieldIndex::Named(id) => {
+                format!("{}.{}", emit_expr_py(base), snake_case(&id.name))
             }
-        }
+            FieldIndex::Index(i, _) => format!("{}[{}]", emit_expr_py(base), i),
+        },
         ExprKind::Index { base, index } => {
             format!("{}[{}]", emit_expr_py(base), emit_expr_py(index))
         }
         ExprKind::Slice { base, range } => {
             let base_str = emit_expr_py(base);
-            let lo = range
-                .lo
-                .as_ref()
-                .map(|e| emit_expr_py(e))
-                .unwrap_or_default();
-            let hi = range
-                .hi
-                .as_ref()
-                .map(|e| emit_expr_py(e))
-                .unwrap_or_default();
-            // Python 切片: inclusive 需 +1, exclusive 直接用
-            // a[lo..hi] → a[lo:hi] (Python 半开，HSL 闭区间需 +1)
+            let lo = range.lo.as_deref().map(emit_expr_py).unwrap_or_default();
+            let hi = range.hi.as_deref().map(emit_expr_py).unwrap_or_default();
             if range.inclusive {
                 if lo.is_empty() {
                     format!("{}[:{} + 1]", base_str, hi)
@@ -1131,28 +1626,21 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                     format!("{}[{}:{} + 1]", base_str, lo, hi)
                 }
             } else {
-                format!("{}[{}:{} ]", base_str, lo, hi)
+                format!("{}[{}:{}]", base_str, lo, hi)
             }
         }
         ExprKind::Range(r) => {
-            // 值语境 range → range() 调用
             let lo =
-                r.lo.as_ref()
-                    .map(|e| emit_expr_py(e))
+                r.lo.as_deref()
+                    .map(emit_expr_py)
                     .unwrap_or_else(|| "0".into());
-            let hi = r.hi.as_ref().map(|e| emit_expr_py(e));
-            match hi {
-                Some(hi_expr) => {
-                    if r.inclusive {
-                        format!("range({}, {} + 1)", lo, hi_expr)
-                    } else {
-                        format!("range({}, {})", lo, hi_expr)
-                    }
-                }
-                None => {
-                    // n.. → range(n, ...) 需要上限，用 None 提示
-                    format!("range({}, len(__iter__))  # open range", lo)
-                }
+            let Some(hi) = r.hi.as_deref().map(emit_expr_py) else {
+                return format!("range({lo}, 0)  # open range");
+            };
+            if r.inclusive {
+                format!("range({}, {} + 1)", lo, hi)
+            } else {
+                format!("range({}, {})", lo, hi)
             }
         }
         ExprKind::Assign { lhs, rhs } => {
@@ -1171,38 +1659,9 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             )
         }
         ExprKind::If { cond, then, else_ } => {
-            // if 作为表达式 → 三元表达式
-            // v0.2.65 FURB136：min/max 惯用法直译 —— `b if a > b else a` →
-            // min(a, b)（ruff 对条件表达式夹逼形态会要求 min/max 重写，clamp 实测）
-            if let Some(els) = else_ {
-                if let ExprKind::Binary { op, lhs, rhs } = &cond.kind {
-                    if !matches!(op, BinaryOp::Gt | BinaryOp::Lt) {
-                        // 仅夹逼形态（Gt/Lt）走 min/max 直译，其它比较算符走通用三元
-                    } else {
-                        let a_s = emit_expr_py(lhs);
-                        let b_s = emit_expr_py(rhs);
-                        let then_s = emit_block_tail_py(then);
-                        let else_s = if let ExprKind::Block(b) = &els.kind {
-                            emit_block_tail_py(b)
-                        } else {
-                            emit_expr_py(els)
-                        };
-                        if then_s.trim() == b_s && else_s.trim() == a_s {
-                            let fname = match op {
-                                BinaryOp::Gt => "min",
-                                _ => "max",
-                            };
-                            return format!("{}({}, {})", fname, a_s, b_s);
-                        }
-                    }
-                }
-            }
-            // v0.2.65：else 分支为块时取尾表达式（此前 emit_expr_py(Block)
-            // → `(lambda: x)()` IIFE —— PLC3002 + 徒增调用层，fact/clamp 实测）
-            let then_s = py_strip_outer(&emit_block_tail_py(then));
+            let then_s = py_strip_outer(&block_tail_py(then));
             let cond_s = {
                 let c = emit_expr_py(cond);
-                // 括号剥离仅限无条件表达式内嵌形态（含 if/else 的内层不剥 —— 优先级风险）
                 if c.contains(" if ") || c.contains(" else ") {
                     c
                 } else {
@@ -1212,7 +1671,7 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             let else_s = match else_ {
                 Some(els) => {
                     let raw = if let ExprKind::Block(b) = &els.kind {
-                        emit_block_tail_py(b)
+                        block_tail_py(b)
                     } else {
                         emit_expr_py(els)
                     };
@@ -1222,83 +1681,16 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             };
             format!("({} if {} else {})", then_s, cond_s, else_s)
         }
-        ExprKind::IfLet {
-            pattern,
-            expr,
-            then,
-            else_,
-        } => {
-            // if let 作为表达式 → 临时变量 + if/else 赋值
-            let (cond, _bindings) = py_match_condition(pattern, emit_expr_py(expr));
-            let mut out = String::new();
-            out.push_str(&format!(
-                "(({}) if {} else ",
-                emit_block_tail_py(then),
-                cond
-            ));
-            if let Some(els) = else_ {
-                out.push_str(&emit_expr_py(els));
-            } else {
-                out.push_str("None");
-            }
-            out.push(')');
-            out
-        }
-        ExprKind::Match { scrutinee, .. } => {
-            // match 嵌在更深的表达式位置（实参 / 二元操作数等）：Python 无多行表达式，返回 None 占位。
-            // 语句位置、函数 / 闭包尾位置、`let x = match` 初始化位置由调用方走
-            // emit_match_as_if_chain_py，不会到这里。
-            format!(
-                "None  # match expression (use in statement position)  /* {} */",
-                emit_expr_py(scrutinee)
-            )
-        }
-        ExprKind::Loop { .. } => {
-            // loop 作为表达式 → 无意义，返回 None
-            "(lambda: (_ for _ in []).__next__())()  # loop expression".to_string()
-        }
+        ExprKind::IfLet { .. } => "None  # if-let expression（语句位翻译）".into(),
+        ExprKind::Match { scrutinee, .. } => format!(
+            "None  # match expression（语句位翻译） /* {} */",
+            emit_expr_py(scrutinee)
+        ),
+        ExprKind::Loop { .. } => "None  # loop expression".to_string(),
         ExprKind::While { .. } => "None  # while expression".to_string(),
         ExprKind::WhileLet { .. } => "None  # while-let expression".into(),
         ExprKind::For { .. } => "None  # for expression".into(),
-        ExprKind::Closure { params, body, .. } => {
-            // async closure: Python lambda does not support async
-            let param_names: Vec<String> = params
-                .iter()
-                .map(|p| match &p.kind {
-                    ParamKind::Pattern(pat) => match &pat.kind {
-                        PatternKind::Ident { name, .. } => py_ident(&snake_case(&name.name)),
-                        PatternKind::Wildcard => "_".into(),
-                        _ => "arg".into(),
-                    },
-                    _ => "arg".into(),
-                })
-                .collect();
-            if param_names.len() <= 1
-                && matches!(
-                    &body.kind,
-                    ExprKind::Path(..)
-                        | ExprKind::Binary { .. }
-                        | ExprKind::Call { .. }
-                        | ExprKind::Field { .. }
-                        | ExprKind::MethodCall { .. }
-                        | ExprKind::Literal(..)
-                )
-            {
-                // 简单闭包 → lambda
-                format!(
-                    "(lambda {}: {})",
-                    param_names.join(", "),
-                    emit_expr_py(body)
-                )
-            } else {
-                // 复杂闭包 → 内联 def
-                format!(
-                    "(lambda {}: ({}))",
-                    param_names.join(", "),
-                    emit_expr_py(body)
-                )
-            }
-        }
+        ExprKind::Closure { .. } => "None  # closure expression".into(),
         ExprKind::Return(val) => match val {
             Some(v) => format!("return {}", py_strip_outer(&emit_expr_py(v))),
             None => "return".into(),
@@ -1309,32 +1701,24 @@ pub fn emit_expr_py(expr: &Expr) -> String {
         },
         ExprKind::Continue { .. } => "continue".into(),
         ExprKind::Block(b) => {
-            // v0.2.65：纯尾块直接内联（(lambda: x)() ≡ x，此前徒增 IIFE
-            // 调用层且触发 PLC3002）；带语句块在表达式位无法安全内联 → 诚实降级
             if b.stmts.is_empty() {
                 b.tail
-                    .as_ref()
-                    .map(|t| emit_expr_py(t))
+                    .as_deref()
+                    .map(emit_expr_py)
                     .unwrap_or_else(|| "None".into())
             } else {
                 "None  # block expression（多语句块无法内联表达式位）".into()
             }
         }
-        ExprKind::AsyncBlock { .. } => {
-            // v0.2.65：python 无 async lambda（此前 `(await (async lambda: …)())`
-            // 非法语法 E999）—— 异步块表达式诚实降级（语句位用 async def）
-            "None  # async block expression（Python 无 async lambda）".into()
-        }
-        ExprKind::Array(elems) => {
-            format!(
-                "[{}]",
-                elems
-                    .iter()
-                    .map(emit_expr_py)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        }
+        ExprKind::AsyncBlock { .. } => "None  # async block expression".into(),
+        ExprKind::Array(elems) => format!(
+            "[{}]",
+            elems
+                .iter()
+                .map(|e| py_strip_outer(&emit_expr_py(e)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         ExprKind::ArrayRepeat { elem, count } => {
             format!("[{}] * {}", emit_expr_py(elem), emit_expr_py(count))
         }
@@ -1348,15 +1732,15 @@ pub fn emit_expr_py(expr: &Expr) -> String {
                 .iter()
                 .map(|f| {
                     let fname = match &f.name {
-                        FieldIndex::Named(id) => id.name.clone(),
-                        FieldIndex::Index(i, _) => format!("_{}", i),
+                        FieldIndex::Named(id) => snake_case(&id.name),
+                        FieldIndex::Index(i, _) => format!("f{}", i),
                     };
                     let val = f
                         .value
                         .as_ref()
-                        .map(emit_expr_py)
+                        .map(|v| py_strip_outer(&emit_expr_py(v)))
                         .unwrap_or_else(|| fname.clone());
-                    format!("{}={}", snake_case(&fname), val)
+                    format!("{}={}", fname, val)
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -1382,170 +1766,169 @@ pub fn emit_expr_py(expr: &Expr) -> String {
             }
         }
         ExprKind::Await(inner) => format!("await {}", emit_expr_py(inner)),
-        ExprKind::Try(inner) => {
-            // Python: try/except 包装
-            format!("({})  # try: add try/except", emit_expr_py(inner))
-        }
+        ExprKind::Try(inner) => emit_expr_py(inner),
         ExprKind::Cast { expr, ty } => {
-            // 类型转换 → Python 构造函数
             let target = py_type(ty);
             match target.as_str() {
                 "int" => format!("int({})", emit_expr_py(expr)),
                 "float" => format!("float({})", emit_expr_py(expr)),
                 "str" => format!("str({})", emit_expr_py(expr)),
                 "bool" => format!("bool({})", emit_expr_py(expr)),
-                "list" => format!("list({})", emit_expr_py(expr)),
-                other => format!("{}({})  # cast to {}", other, emit_expr_py(expr), other),
+                "list[int]" | "list[str]" | "list[float]" => {
+                    format!("list({})", emit_expr_py(expr))
+                }
+                _ => format!("{}  # cast to {}", emit_expr_py(expr), target),
             }
         }
-        ExprKind::Native(nb) => {
-            // 原样搬运
-            nb.code.trim().to_string()
-        }
+        ExprKind::Native(nb) => nb.code.trim().to_string(),
         ExprKind::Macro { path, args } => {
-            let name = path.last().name.clone();
-            // format! → f-string
+            let name = path.last().name.as_str();
             if name == "format" {
                 return py_format_macro(args);
             }
-            // vec! → 列表字面量（v0.2.65：此前 `vec_macro()` 引用未定义函数 F821）
             if name == "vec" {
                 return py_vec_macro(args);
             }
-            // println! → print()
-            if name == "println" {
-                let inner = args
-                    .tokens
-                    .iter()
-                    .map(|tt| match tt {
-                        TokenTree::Token(tok, _) => match tok {
-                            Token::Ident(s) | Token::RawIdent(s) => s.clone(),
-                            Token::Literal(lit) => lit.raw.clone(),
-                            Token::Punct(s) => s.clone(),
-                            Token::Label(s) => s.clone(),
-                        },
-                        TokenTree::Delimited {
-                            delim: _, tokens, ..
-                        } => tokens
-                            .iter()
-                            .map(|t| match t {
-                                TokenTree::Token(tok, _) => match tok {
-                                    Token::Ident(s) | Token::RawIdent(s) => s.clone(),
-                                    Token::Literal(lit) => lit.raw.clone(),
-                                    Token::Punct(s) => s.clone(),
-                                    Token::Label(s) => s.clone(),
-                                },
-                                _ => "...".into(),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(""),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("");
-                return format!("print({})", inner);
+            if name == "println" || name == "print" {
+                return py_print_macro(args);
             }
-            format!("{}_macro()", snake_case(&name))
+            format!("{}_macro()", snake_case(name))
         }
     }
 }
 
-/// 块尾表达式提取（用于三元 if 表达式）
-fn emit_block_tail_py(block: &BlockExpr) -> String {
-    if let Some(tail) = &block.tail {
-        emit_expr_py(tail)
-    } else {
-        "None".into()
-    }
+fn block_tail_py(block: &BlockExpr) -> String {
+    block
+        .tail
+        .as_deref()
+        .map(emit_expr_py)
+        .unwrap_or_else(|| "None".into())
 }
 
-/// 常用 std 方法映射（对齐 dhv-ts body.ts 方法映射表）
-fn py_std_method(receiver: &Expr, method: &str) -> (String, String) {
-    let recv_str = emit_expr_py(receiver);
+/// 方法调用映射：可直接落到内建 / 助手（避免 `__len__` 这类 dunder 直呼 —— pylint C2801）。
+fn py_method_expr(receiver: &Expr, method: &str, args: &[Expr]) -> String {
+    let recv = emit_expr_py(receiver);
+    let arg_list = args
+        .iter()
+        .map(|a| py_strip_outer(&emit_expr_py(a)))
+        .collect::<Vec<_>>()
+        .join(", ");
     match method {
-        "to_string" | "to_str" => (recv_str, "__str__".into()),
-        "len" | "length" => (recv_str, "__len__".into()),
-        "push" => (recv_str, "append".into()),
-        "push_back" => (recv_str, "append".into()),
-        "push_front" => (format!("{}[0:0]", recv_str), "insert".into()),
-        "pop" => (recv_str, "pop".into()),
-        "contains" => (recv_str, "__contains__".into()),
-        "is_empty" => (format!("len({}) == 0", recv_str), "__bool__".into()),
-        "is_some" => (format!("{} is not None", recv_str), "__bool__".into()),
-        "is_none" => (format!("{} is None", recv_str), "__bool__".into()),
-        "is_ok" => (
-            format!("not isinstance({}, Exception)", recv_str),
-            "__bool__".into(),
-        ),
-        "is_err" => (
-            format!("isinstance({}, Exception)", recv_str),
-            "__bool__".into(),
-        ),
-        "unwrap" => (recv_str, "__or_raise__".into()),
-        "expect" => (recv_str, "__or_raise__".into()),
-        "clone" => (recv_str, "copy".into()),
-        "clone_from" => (recv_str, "copy".into()),
-        "to_vec" => (recv_str, "list".into()),
-        "keys" => (recv_str, "keys".into()),
-        "values" => (recv_str, "values".into()),
-        "entries" => (recv_str, "items".into()),
-        "insert" => (recv_str, "insert".into()),
-        "remove" => (recv_str, "pop".into()),
-        "clear" => (recv_str, "clear".into()),
-        "retain" => (recv_str, "__retain__".into()),
-        "sort" => (recv_str, "sort".into()),
-        "sort_by" => (recv_str, "sort".into()),
-        "reverse" => (recv_str, "reverse".into()),
-        "map" => (recv_str, "map".into()),
-        "filter" => (recv_str, "filter".into()),
-        "fold" => (recv_str, "__fold__".into()),
-        "for_each" => (recv_str, "__for_each__".into()),
-        "all" => (recv_str, "all".into()),
-        "any" => (recv_str, "any".into()),
-        "find" => (recv_str, "__find__".into()),
-        "position" => (recv_str, "__index__".into()),
-        "first" => (
-            format!("{}[0] if {} else None", recv_str, recv_str),
-            "".into(),
-        ),
-        "last" => (
-            format!("{}[-1] if {} else None", recv_str, recv_str),
-            "".into(),
-        ),
-        "get" => (recv_str, "get".into()),
-        "iter" => (recv_str, "__iter__".into()),
-        "into_iter" => (recv_str, "__iter__".into()),
-        "collect" => (format!("list({})", recv_str), "".into()),
-        "join" => (recv_str, "join".into()),
-        "trim" => (recv_str, "strip".into()),
-        "starts_with" => (recv_str, "startswith".into()),
-        "ends_with" => (recv_str, "endswith".into()),
-        "replace" => (recv_str, "replace".into()),
-        "split" => (recv_str, "split".into()),
-        "parse" | "parse_int" => (recv_str, "int".into()),
-        "parse_float" => (recv_str, "float".into()),
-        "to_lowercase" => (recv_str, "lower".into()),
-        "to_uppercase" => (recv_str, "upper".into()),
-        "abs" => (format!("abs({})", recv_str), "".into()),
-        "ceil" => (format!("-int(-{} // 1)", recv_str), "".into()),
-        "floor" => (format!("int({} // 1)", recv_str), "".into()),
-        "round" => (format!("round({})", recv_str), "".into()),
-        "min" => (format!("min({})", recv_str), "".into()),
-        "max" => (format!("max({})", recv_str), "".into()),
-        _ => (recv_str, method.to_string()),
+        "to_string" | "to_str" => format!("str({recv})"),
+        "len" | "length" => format!("len({recv})"),
+        "push" | "push_back" => format!("{recv}.append({arg_list})"),
+        "push_front" => format!("{recv}.insert(0, {arg_list})"),
+        "pop" => format!("_dhv_pop({recv})"),
+        "get" => format!("_dhv_get({recv}, {arg_list})"),
+        "clone" | "cloned" => format!("_dhv_clone({recv})"),
+        "contains" => format!("({arg_list} in {recv})"),
+        "is_empty" => format!("(len({recv}) == 0)"),
+        "is_some" => format!("({recv} is not None)"),
+        "is_none" => format!("({recv} is None)"),
+        "unwrap" => format!("_dhv_unwrap({recv})"),
+        "expect" => format!("_dhv_expect({recv}, {arg_list})"),
+        "unwrap_or" => format!("({recv} if {recv} is not None else {arg_list})"),
+        "unwrap_or_else" => format!("({recv} if {recv} is not None else {arg_list}())"),
+        "iter" | "into_iter" | "as_str" | "as_ref" => recv,
+        "keys" => format!("list({recv}.keys())"),
+        "values" => format!("list({recv}.values())"),
+        "entries" => format!("list({recv}.items())"),
+        "remove" => format!("{recv}.pop({arg_list})"),
+        "clear" => format!("{recv}.clear()"),
+        "sort" => format!("{recv}.sort()"),
+        "sort_by" => format!("{recv}.sort()"),
+        "reverse" => format!("{recv}.reverse()"),
+        "collect" => format!("list({recv})"),
+        "join" => format!("{arg_list}.join({recv})"),
+        "trim" => format!("{recv}.strip()"),
+        "starts_with" => format!("{recv}.startswith({arg_list})"),
+        "ends_with" => format!("{recv}.endswith({arg_list})"),
+        "replace" => format!("{recv}.replace({arg_list})"),
+        "split" => format!("{recv}.split({arg_list})"),
+        "parse" | "parse_int" => format!("int({recv})"),
+        "parse_float" => format!("float({recv})"),
+        "to_lowercase" => format!("{recv}.lower()"),
+        "to_uppercase" => format!("{recv}.upper()"),
+        "abs" => format!("abs({recv})"),
+        "ceil" => format!("(-int(-{recv} // 1))"),
+        "floor" => format!("int({recv} // 1)"),
+        "round" => format!("round({recv})"),
+        "min" => format!("min({recv}, {arg_list})"),
+        "max" => format!("max({recv}, {arg_list})"),
+        "first" => format!("({recv}[0] if {recv} else None)"),
+        "last" => format!("({recv}[-1] if {recv} else None)"),
+        "map" => format!("[{arg_list}(_x) for _x in {recv}]"),
+        "filter" => format!("[_x for _x in {recv} if {arg_list}(_x)]"),
+        "for_each" => format!("[{arg_list}(_x) for _x in {recv}]"),
+        "all" => format!("all({arg_list}(_x) for _x in {recv})"),
+        "any" => format!("any({arg_list}(_x) for _x in {recv})"),
+        "find" => format!("next((_x for _x in {recv} if {arg_list}(_x)), None)"),
+        "position" => {
+            format!("next((_i for _i, _x in enumerate({recv}) if _x == {arg_list}), None)")
+        }
+        "clear_all" => recv,
+        "retain" => format!("_dhv_retain({recv}, {arg_list})"),
+        other => format!("{recv}.{other}({arg_list})"),
     }
 }
 
-/// format! 宏 → f-string（v0.2.65 重写）
-/// ----------------------------------------------------------------------------
-/// 此前实现的拼接损坏（三处叠加）：字面量带引号原样入 parts + 整体再包一层
-/// 引号 + `{}` 占位与实参错位 → `""tpl""{}{}"`.format(...) 非法语法 E999
-/// （classify/describe/summarize/tally 实测复现）。
-/// 重写语义：
-///   · 模板 = 首个字符串字面量（`{{`/`}}` 转义 → 字面括号，`{}` → 消耗实参）
-///   · 实参 = 顶层逗号分组的 token 序列 → py_token_expr 翻译
-///     （`x.len()` → `len(x)` · `String::from(x)` → `str(x)` · 字段链直连）
-///   · 有占位 → f-string（ruff UP032 首选形态）；无占位 → 普通字面量
-///     （F541 规避 —— f-string 无占位被拒）
+fn py_binop(op: BinaryOp) -> &'static str {
+    use BinaryOp::*;
+    match op {
+        Add => "+",
+        Sub => "-",
+        Mul => "*",
+        Div => "/",
+        Rem => "%",
+        BitAnd => "&",
+        BitOr => "|",
+        BitXor => "^",
+        Shl => "<<",
+        Shr => ">>",
+        Eq => "==",
+        Ne => "!=",
+        Lt => "<",
+        Gt => ">",
+        Le => "<=",
+        Ge => ">=",
+        And => "and",
+        Or => "or",
+    }
+}
+
+fn py_unop(op: UnaryOp, operand: &str) -> String {
+    use UnaryOp::*;
+    match op {
+        Neg => format!("(-{operand})"),
+        Not => format!("(not {operand})"),
+        Deref | Ref | RefMut => operand.to_string(),
+    }
+}
+
+fn py_literal(lit: &Literal) -> String {
+    match &lit.kind {
+        LiteralKind::Str { value, .. } => format!("{value:?}"),
+        LiteralKind::Bool(b) => {
+            if *b {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        LiteralKind::Int { value, .. } => value.to_string(),
+        LiteralKind::Float { value, .. } => {
+            let s = value.to_string();
+            if s.contains('.') || s.contains('e') || s.contains('E') {
+                s
+            } else {
+                format!("{s}.0")
+            }
+        }
+        LiteralKind::Char(c) => format!("{c:?}"),
+    }
+}
+
+/// format! → f-string（占位值经 `_dhv_str` 走 interp display 规范）。
 fn py_format_macro(args: &MacroArgs) -> String {
     let mut template: Option<String> = None;
     let mut template_quote = '"';
@@ -1554,22 +1937,18 @@ fn py_format_macro(args: &MacroArgs) -> String {
     let mut seen_template = false;
     for tt in &args.tokens {
         match tt {
-            // 顶层逗号 = 实参分组边界
             TokenTree::Token(Token::Punct(p), _) if p == "," => {
-                // v0.2.65 修正：模板字面量后的首逗号不产生空组（此前空组进入
-                // 实参表 → f-string 占位 `{}` 空表达式 = E999 实测 ×5 文件）
                 if !cur.is_empty() {
                     arg_groups.push(std::mem::take(&mut cur));
                 }
             }
-            // 首个字符串字面量 = 模板（剥离引号，记录引号风格）
             TokenTree::Token(Token::Literal(l), _)
                 if !seen_template && matches!(l.kind, LiteralKind::Str { .. }) =>
             {
                 let raw = l.raw.as_str();
                 if raw.len() >= 2 {
-                    template_quote = raw.chars().next().unwrap();
-                    template = Some(raw[1..raw.len() - 1].to_string());
+                    template_quote = raw.chars().next().unwrap_or('"');
+                    template = Some(py_str_value(l));
                 }
                 seen_template = true;
             }
@@ -1582,9 +1961,34 @@ fn py_format_macro(args: &MacroArgs) -> String {
     let Some(tpl) = template else {
         return "\"\"".into();
     };
-    let arg_texts: Vec<String> = arg_groups.iter().map(|g| py_token_expr(g)).collect();
+    let arg_texts: Vec<String> = arg_groups
+        .iter()
+        .map(|g| format!("_dhv_str({})", py_token_expr(g)))
+        .collect();
+    let (f_body, plain_body, placeholders) = py_template(&tpl, &arg_texts);
+    if placeholders == 0 {
+        format!("{template_quote}{plain_body}{template_quote}")
+    } else {
+        let quote = if f_body.contains(template_quote) {
+            if template_quote == '"' {
+                '\''
+            } else {
+                '"'
+            }
+        } else {
+            template_quote
+        };
+        format!("f{quote}{f_body}{quote}")
+    }
+}
 
-    // 模板走两遍语义：f-string 形态（花括号转义）与 plain 形态（花括号字面）
+fn py_print_macro(args: &MacroArgs) -> String {
+    let inner = py_format_macro(args);
+    format!("print({inner})")
+}
+
+/// 模板两遍扫描：f-string 形态（花括号转义）与 plain 形态（花括号字面）。
+fn py_template(tpl: &str, args: &[String]) -> (String, String, usize) {
     let mut f_body = String::new();
     let mut plain_body = String::new();
     let mut placeholders = 0usize;
@@ -1605,14 +2009,12 @@ fn py_format_macro(args: &MacroArgs) -> String {
                 i += 2;
             }
             '{' if next == Some('}') => {
-                // {} 占位 —— 消耗下一个实参
-                if placeholders < arg_texts.len() {
+                if placeholders < args.len() {
                     f_body.push('{');
-                    f_body.push_str(&arg_texts[placeholders]);
+                    f_body.push_str(&args[placeholders]);
                     f_body.push('}');
                     placeholders += 1;
                 } else {
-                    // 实参不足：占位原样保留（运行期可见的诚实降级）
                     f_body.push_str("{}");
                 }
                 plain_body.push_str("{}");
@@ -1635,27 +2037,10 @@ fn py_format_macro(args: &MacroArgs) -> String {
             }
         }
     }
-    if placeholders == 0 {
-        // 无占位 → 普通字符串字面量（花括号无需转义）
-        format!("{template_quote}{plain_body}{template_quote}")
-    } else {
-        // 引号冲突回避：f-string 体内含同款引号时换用另一种（3.12 前不允许嵌套）
-        let quote = if f_body.contains(template_quote) {
-            if template_quote == '"' {
-                '\''
-            } else {
-                '"'
-            }
-        } else {
-            template_quote
-        };
-        format!("f{quote}{f_body}{quote}")
-    }
+    (f_body, plain_body, placeholders)
 }
 
-/// vec! 宏 → 列表字面量（v0.2.65：此前兜底 `vec_macro()` 引用未定义函数 F821）
 fn py_vec_macro(args: &MacroArgs) -> String {
-    // token 形状：单个 Bracket delimited（剥皮）或扁平 token 列表（直接收编）
     let toks: Vec<TokenTree> = if args.tokens.len() == 1 {
         match &args.tokens[0] {
             TokenTree::Delimited {
@@ -1668,11 +2053,6 @@ fn py_vec_macro(args: &MacroArgs) -> String {
     } else {
         args.tokens.clone()
     };
-    // v0.2.72.3（H1 Rust 尾账）：重复形态 vec![expr; n] → [expr] * n ——
-    // H1/H2 把 repeat 语料补进 kernel-tour 后，rust 车道的 python 产物实测
-    // `[0;3]`（invalid-syntax，ruff 门禁 CI 红灯）。与 dhv-ts H1 修复同语义：
-    // 顶层分号处 desugar（嵌套构造是 Delimited 原子 token，顶层扫描天然不
-    // 误伤 `vec![vec![1;2]; 3]` 的内层分号）；输出形与 ArrayRepeat 分支同款。
     let mut semi_at: Option<usize> = None;
     for (i, tt) in toks.iter().enumerate() {
         if let TokenTree::Token(Token::Punct(p), _) = tt {
@@ -1685,7 +2065,7 @@ fn py_vec_macro(args: &MacroArgs) -> String {
     if let Some(i) = semi_at {
         let elem = py_token_expr(&toks[..i]);
         let count = py_token_expr(&toks[i + 1..]);
-        return format!("[{}] * {}", elem, count);
+        return format!("[{}] * ({})", elem, count);
     }
     let mut groups: Vec<Vec<TokenTree>> = Vec::new();
     let mut cur: Vec<TokenTree> = Vec::new();
@@ -1706,14 +2086,8 @@ fn py_vec_macro(args: &MacroArgs) -> String {
     format!("[{}]", items.join(", "))
 }
 
-/// 宏实参 token → python 表达式文本（token 级翻译）
-/// ----------------------------------------------------------------------------
-/// 识别常用形状（整式重写），其余按连接规则拼装（`::` → `.`、字面量原样）：
-///   · `x.len()` → `len(x)` · `x.to_string()` → `str(x)`
-///   · `String::from(x)` → `str(x)`（字面量直出）
-///   · `self.title` / `m.calls` 等字段链 → 直连
+/// 宏实参 token → Python 表达式文本（必要形状识别 + 通用连接）。
 fn py_token_expr(tokens: &[TokenTree]) -> String {
-    // 形状 1：recv.<len|to_string>()（4 token 精确匹配，空实参括号）
     if tokens.len() == 4 {
         if let (
             TokenTree::Token(Token::Ident(recv), _),
@@ -1730,12 +2104,12 @@ fn py_token_expr(tokens: &[TokenTree]) -> String {
                 match m.as_str() {
                     "len" => return format!("len({})", py_ident(recv)),
                     "to_string" | "to_str" => return format!("str({})", py_ident(recv)),
+                    "clone" => return format!("_dhv_clone({})", py_ident(recv)),
                     _ => {}
                 }
             }
         }
     }
-    // 形状 2：String::from(x)（字面量直出避免 str("lit") 冗余）
     if tokens.len() == 4 {
         if let (
             TokenTree::Token(Token::Ident(h), _),
@@ -1752,7 +2126,7 @@ fn py_token_expr(tokens: &[TokenTree]) -> String {
                 if inner.len() == 1 {
                     if let TokenTree::Token(Token::Literal(l), _) = &inner[0] {
                         if matches!(l.kind, LiteralKind::Str { .. }) {
-                            return l.raw.clone();
+                            return py_literal(l);
                         }
                     }
                 }
@@ -1760,15 +2134,43 @@ fn py_token_expr(tokens: &[TokenTree]) -> String {
             }
         }
     }
-    // 通用连接：Ident 直出（py_ident 关键字避让）· `::` → `.` · 字面量 raw · 分组递归
     let mut out = String::new();
+    // `A::B` 的首段是类型命名空间（枚举变体 / 关联函数）—— Python 侧变体类与
+    // 函数都在模块顶层，落最后一段；记录上一段 ident 的起点以便回退。
+    let mut last_ident_start: Option<usize> = None;
+    let mut prev_was_path_sep = false;
     for tt in tokens {
         match tt {
             TokenTree::Token(tok, _) => match tok {
-                Token::Ident(s) | Token::RawIdent(s) => out.push_str(&py_ident(s)),
-                Token::Literal(l) => out.push_str(&l.raw),
-                Token::Label(s) => out.push_str(s),
-                Token::Punct(s) => out.push_str(if s == "::" { "." } else { s }),
+                Token::Ident(s) | Token::RawIdent(s) => {
+                    if prev_was_path_sep {
+                        if let Some(start) = last_ident_start {
+                            out.truncate(start);
+                        }
+                    }
+                    last_ident_start = Some(out.len());
+                    out.push_str(&py_ident(s));
+                    prev_was_path_sep = false;
+                }
+                Token::Literal(l) => {
+                    if matches!(l.kind, LiteralKind::Str { .. }) {
+                        out.push_str(&py_literal(l));
+                    } else {
+                        out.push_str(&l.raw);
+                    }
+                    prev_was_path_sep = false;
+                }
+                Token::Label(s) => {
+                    out.push_str(s);
+                    prev_was_path_sep = false;
+                }
+                Token::Punct(s) if s == "::" => {
+                    prev_was_path_sep = true;
+                }
+                Token::Punct(s) => {
+                    out.push_str(s);
+                    prev_was_path_sep = false;
+                }
             },
             TokenTree::Delimited {
                 delim,
@@ -1789,23 +2191,10 @@ fn py_token_expr(tokens: &[TokenTree]) -> String {
     out
 }
 
-// ────────────────────────────────────────────────────────────────
-// 字面量转译
-// ────────────────────────────────────────────────────────────────
-
-fn py_literal(lit: &Literal) -> String {
+fn py_str_value(lit: &Literal) -> String {
     match &lit.kind {
-        LiteralKind::Str { value, .. } => format!("{value:?}"),
-        LiteralKind::Bool(b) => {
-            if *b {
-                "True".into()
-            } else {
-                "False".into()
-            }
-        }
-        LiteralKind::Int { value, .. } => value.to_string(),
-        LiteralKind::Float { value, .. } => value.to_string(),
-        LiteralKind::Char(c) => format!("{c:?}"),
+        LiteralKind::Str { value, .. } => value.clone(),
+        _ => lit.raw.clone(),
     }
 }
 
@@ -1828,16 +2217,20 @@ pub fn snake_case(name: &str) -> String {
     out
 }
 
-// ────────────────────────────────────────────────────────────────
-// v0.2.65 工具：括号剥离 / 模式辅助 / 条件取反
-// ────────────────────────────────────────────────────────────────
+/// `snakeUpper`：`DefaultPriority` → `DEFAULT_PRIORITY`（常量 / 无负载变体单例名）。
+fn snake_upper(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_lower_or_digit = false;
+    for ch in name.chars() {
+        if ch.is_uppercase() && prev_lower_or_digit {
+            out.push('_');
+        }
+        out.extend(ch.to_uppercase());
+        prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+    }
+    out
+}
 
-/// 语句位外层括号剥离（ruff UP034「多余括号」治理，与 dhv-ts pyStripOuter 同源算法）。
-///
-/// 二元/一元表达式全括号化发射（`Binary → (a op b)`）在语句位（return /
-/// 调用实参 / 赋值 RHS）产生冗余包裹。仅剥「完整覆盖整个串的一层括号」：
-///   · 深度探测：内层任何位置深度归零后再度上升 = 不是单层包裹，不剥；
-///   · 元组保护：顶层逗号（`(a, b)`）的括号是语义，绝不剥。
 fn py_strip_outer(s: &str) -> String {
     let t = s.trim();
     if t.len() < 2 || !t.starts_with('(') || !t.ends_with(')') {
@@ -1849,14 +2242,13 @@ fn py_strip_outer(s: &str) -> String {
         match ch {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 => return t.to_string(), // 元组字面量 —— 括号是语义
+            ',' if depth == 0 => return t.to_string(),
             _ => {}
         }
     }
     inner.trim().to_string()
 }
 
-/// 简单名探测（while-let scrutinee 缓存判定：简单名每次迭代重读即单次求值语义）
 fn py_is_simple_name(s: &str) -> bool {
     let t = s.trim();
     !t.is_empty()
@@ -1867,7 +2259,6 @@ fn py_is_simple_name(s: &str) -> bool {
         && t.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// while-let 循环退出条件的取反（常见形态直译，避免双重否定）
 fn py_negate(cond: &str) -> String {
     let t = cond.trim();
     if let Some(name) = t.strip_suffix(" is not None") {
@@ -1880,26 +2271,23 @@ fn py_negate(cond: &str) -> String {
         return "False".into();
     }
     if t.starts_with("isinstance(") && t.ends_with(')') {
-        return format!("not {}", t);
+        return format!("not {t}");
     }
-    format!("not ({})", t)
+    format!("not ({t})")
 }
 
-/// 路径是否为 Option::Some 构造形态（[Some] / [Option, Some]）
 fn py_is_some_path(path: &crate::ast::Path) -> bool {
     let segs: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
     (segs.len() == 1 && segs[0] == "Some")
         || (segs.len() == 2 && segs[0] == "Option" && segs[1] == "Some")
 }
 
-/// 路径是否为 Option::None 形态（[None] / [Option, None]）
 fn py_is_none_path(path: &crate::ast::Path) -> bool {
     let segs: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
     (segs.len() == 1 && segs[0] == "None")
         || (segs.len() == 2 && segs[0] == "Option" && segs[1] == "None")
 }
 
-/// let 语句的 Some(x) 模式 → 绑定名（python 的 Option = 裸值/None，直接绑定）
 fn py_some_bind(pat: &Pattern) -> Option<String> {
     if let PatternKind::TupleStruct { path, elems, .. } = &pat.kind {
         if py_is_some_path(path) && elems.len() == 1 {
@@ -1912,28 +2300,130 @@ fn py_some_bind(pat: &Pattern) -> Option<String> {
 }
 
 // ────────────────────────────────────────────────────────────────
-// v0.2.65：python 产物跨文件引用收尾（emit 后置处理）
+// 运行期助手（每个 python 产物自带一份，与 dhv-ts languagePrelude('python') 同文）
 // ────────────────────────────────────────────────────────────────
-//
-// dhv(Rust) 的 emit 是「一项一文件」：跨文件类型引用（main.py 引用
-// meter.py 的 Meter）此前裸引用 → F821 未定义名（status_line/provider/
-// first_ok/describe 实测）。本收尾与 dhv-ts 的 finalizePython 同思路：
-//   1. 全 python 产物建注册表（顶层名 → 模块 stem）；
-//   2. 逐文件扫描代码（剥离注释/字符串）中的跨文件引用；
-//   3. 注入 `from <module> import <names>`（按模块分组、isort 排序、
-//      与文件既有导入合并重排 —— I001 友好）；
-//   4. `isinstance(x, Ok/Err)` 的 Result 变体 → 注入桩类
-//      （`class Ok:` + `_fields/__getitem__`，与枚举 tuple 变体投射同构）。
-//
-// 局限（诚实边界）：运行期 parity（prelude 助手/_dhv_str 显示语义）不在
-// 本批范围 —— dhv(Rust) python 产物是静态投射门禁目标（ruff 全绿），
-// 活体运行请用 dhv-ts（nativeRuntime）。
 
-/// 收尾入口：由 codegen::CodegenContext::emit 在产出全部文件后调用（仅处理 python）
+/// 运行期助手（每块一段；按正文实际使用裁剪 —— pyright strict 的
+/// reportUnusedFunction 会抓未引用的私有函数）。
+const HELPER_UNWRAP: &str = "def _dhv_unwrap(x: Any) -> Any:  # noqa: ANN401
+    if x is None:
+        raise RuntimeError(\"dhv: unwrap on None\")
+    return x";
+
+const HELPER_EXPECT: &str = "def _dhv_expect(x: Any, msg: str) -> Any:  # noqa: ANN401
+    if x is None:
+        raise RuntimeError(f\"dhv: {msg}\")
+    return x";
+
+const HELPER_GET: &str = "def _dhv_get(c: Any, k: Any) -> Any:  # noqa: ANN401
+    try:
+        return c[k]
+    except (IndexError, KeyError):
+        return None";
+
+const HELPER_POP: &str = "def _dhv_pop(v: Any) -> Any:  # noqa: ANN401
+    return v.pop() if v else None";
+
+const HELPER_CLONE: &str = "def _dhv_clone(x: Any) -> Any:  # noqa: ANN401
+    if isinstance(x, list):
+        return cast(\"list[Any]\", x)  # type: ignore[redundant-cast]
+    if isinstance(x, dict):
+        return cast(\"dict[Any, Any]\", x)  # type: ignore[redundant-cast]
+    return x";
+
+const HELPER_FLOAT_STR: &str = "def _dhv_float_str(x: float) -> str:
+    if x == float(\"inf\"):
+        return \"Infinity\"
+    if x == float(\"-inf\"):
+        return \"-Infinity\"
+    if x - x != 0:
+        return \"NaN\"
+    a = -x if x < 0 else x
+    if x == int(x):
+        if a < 1e16:
+            return str(int(x))
+        if a < 1e21:
+            return f\"{x:.0f}\"
+        return repr(x)
+    if 1e-7 <= a < 1e-4:
+        s = f\"{x:.20f}\".rstrip(\"0\").rstrip(\".\")
+        return s if s else \"0\"
+    r = repr(x)
+    if \"e\" in r:
+        r = r.replace(\"e-0\", \"e-\").replace(\"e+0\", \"e+\")
+    return r";
+
+const HELPER_STR: &str = "def _dhv_str(x: Any) -> str:  # noqa: ANN401
+    # interp display 规范：bool 小写；整值浮点 JS 风格（3.0 → '3'）；
+    # Vec 逗号连接无括号；None → Option::None 显示；dict → HashMap { k: v }
+    if x is True:
+        return \"true\"
+    if x is False:
+        return \"false\"
+    if x is None:
+        return \"None\"
+    if isinstance(x, float):
+        return _dhv_float_str(x)
+    if isinstance(x, list):
+        vec_items = cast(\"list[Any]\", x)  # type: ignore[redundant-cast]
+        return \", \".join(_dhv_str(v) for v in vec_items)
+    if isinstance(x, dict):
+        map_items = cast(\"dict[Any, Any]\", x)  # type: ignore[redundant-cast]
+        return (
+            \"HashMap { \"
+            + \", \".join((_dhv_debug(k) + \": \" + _dhv_debug(v)) for k, v in map_items.items())
+            + \" }\"
+        )
+    return str(x)";
+
+const HELPER_DEBUG: &str = "def _dhv_debug(x: Any) -> str:  # noqa: ANN401
+    if isinstance(x, str):
+        return json.dumps(x)
+    return _dhv_str(x)";
+
+/// 按正文用量组装助手块（`_dhv_float_str` / `_dhv_str` / `_dhv_debug` 互相引用，
+/// 恒为一组；其余仅在正文出现时注入）。
+fn py_helpers(code: &str) -> String {
+    let mut blocks: Vec<&str> = Vec::new();
+    if py_word_used(code, "_dhv_unwrap") {
+        blocks.push(HELPER_UNWRAP);
+    }
+    if py_word_used(code, "_dhv_expect") {
+        blocks.push(HELPER_EXPECT);
+    }
+    if py_word_used(code, "_dhv_get") {
+        blocks.push(HELPER_GET);
+    }
+    if py_word_used(code, "_dhv_pop") {
+        blocks.push(HELPER_POP);
+    }
+    if py_word_used(code, "_dhv_clone") {
+        blocks.push(HELPER_CLONE);
+    }
+    blocks.push(HELPER_FLOAT_STR);
+    blocks.push(HELPER_STR);
+    blocks.push(HELPER_DEBUG);
+    let mut out = String::from("# @dhv:generated — 运行期助手（不可手改，下次编译覆盖）");
+    for b in blocks {
+        out.push_str(
+            "
+
+
+",
+        );
+        out.push_str(b);
+    }
+    out.push('\n');
+    out
+}
+
+// ────────────────────────────────────────────────────────────────
+// 收尾：跨文件引用 + 导入按需化 + E501 文件级豁免
+// ────────────────────────────────────────────────────────────────
+
+/// 收尾入口：由 `codegen::CodegenContext::emit` 在产出全部文件后调用（仅处理 python）。
 pub fn finalize_crossrefs(files: &mut [crate::codegen::GeneratedFile]) {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    // ---- 1. 注册表：顶层名 → 模块 stem ----
+    // 1. 注册表：顶层名 → 模块 stem（跨文件 from-import 的事实源）
     let mut registry: BTreeMap<String, String> = BTreeMap::new();
     for f in files.iter().filter(|f| f.lang == "python") {
         let stem = py_module_stem(&f.path);
@@ -1942,12 +2432,12 @@ pub fn finalize_crossrefs(files: &mut [crate::codegen::GeneratedFile]) {
         }
     }
 
-    // ---- 2. 逐文件：扫描引用 → 注入导入/桩类 ----
+    // 2. 逐文件收尾
     for f in files.iter_mut().filter(|f| f.lang == "python") {
         let own_defs: BTreeSet<String> = py_top_level_defs(&f.content).into_iter().collect();
-        let code = py_code_only(&f.content); // 剥离注释与字符串字面量
+        let code = py_code_only(&f.content); // 剥离注释 / 字符串（保留 f-string 占位）
 
-        // 需要导入的跨文件名（按模块分组）
+        // 跨文件引用（按模块分组）
         let mut needed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (name, module) in &registry {
             if own_defs.contains(name) {
@@ -1960,29 +2450,28 @@ pub fn finalize_crossrefs(files: &mut [crate::codegen::GeneratedFile]) {
                     .insert(name.clone());
             }
         }
-        // Result 变体桩（Ok/Err 被引用且未在本文件定义）
+        // Result / Option 变体桩（被引用且未在本文件定义、也未跨文件导入）
+        let imported: BTreeSet<String> = needed.values().flatten().cloned().collect();
         let mut stubs: Vec<&str> = Vec::new();
-        for v in ["Ok", "Err"] {
-            if !own_defs.contains(v) && py_word_used(&code, v) {
+        for v in ["Ok", "Err", "Some"] {
+            if !own_defs.contains(v) && !imported.contains(v) && py_word_used(&code, v) {
                 stubs.push(v);
             }
         }
-        if needed.is_empty() && stubs.is_empty() {
-            continue; // 自包含文件零改动
-        }
-        f.content = py_rebuild_head(&f.content, &needed, &stubs);
+
+        let rebuilt = py_rebuild(&f.content, &needed, &stubs, code.contains("@dataclass"));
+        f.content = rebuilt;
     }
 }
 
-/// 投射路径 → 模块 stem（flat import 语义：同目录互引，与 dhv-ts 约定一致）
 fn py_module_stem(path: &str) -> String {
-    path.rsplit(['/'])
+    path.rsplit('/')
         .next()
         .map(|s| s.strip_suffix(".py").unwrap_or(s).to_string())
         .unwrap_or_default()
 }
 
-/// 顶层定义名收集：`^class X` / `^(async )?def X` / `^X: T = ` / `^X = `
+/// 顶层定义名收集：`^class X` / `^(async )?def X` / `^X: T = ` / `^X = `。
 fn py_top_level_defs(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in content.lines() {
@@ -2003,7 +2492,6 @@ fn py_top_level_defs(content: &str) -> Vec<String> {
                 }
             }
         } else {
-            // 常量/别名：^NAME: T = v 或 ^NAME = v（仅列首、标识符形态）
             let valid_start = t
                 .chars()
                 .next()
@@ -2014,12 +2502,8 @@ fn py_top_level_defs(content: &str) -> Vec<String> {
                     .find(|c: char| !(c.is_alphanumeric() || c == '_'))
                     .unwrap_or(t.len());
                 let name = &t[..name_end];
-                let rest = &t[name_end..];
-                let rest_trim = rest.trim_start();
-                if (rest_trim.starts_with("= ")
-                    || rest_trim.starts_with(": ")
-                    || rest_trim == "="
-                    || rest_trim.starts_with(": "))
+                let rest = t[name_end..].trim_start();
+                if (rest.starts_with("= ") || rest.starts_with(": ") || rest == "=")
                     && !name.is_empty()
                     && name != "if"
                     && name != "while"
@@ -2033,26 +2517,21 @@ fn py_top_level_defs(content: &str) -> Vec<String> {
     out
 }
 
-/// 代码视图：整行注释剔除 + 行内注释截断 + 字符串字面量内容抹除
-///（@dhv:hsl-mirror 镜像注释里的名字不构成引用 —— 与 dhv-ts F401 修复同源）。
-/// f-string 的占位表达式（`f"{expr}"` 的 `{expr}`）是代码 —— 保留；
-/// 普通串与 f-string 字面段抹除（main.py 实测：跨引用藏在 f-string 占位里，
-/// 一并抹除 → status_line/WorkStatus/Verdict 漏注入 F821）。
 #[derive(PartialEq)]
 enum PyScan {
     Code,
     /// (引号, 是否 f-string)
     Str(char, bool),
-    /// f-string 占位表达式（深度计数 + 宿主串引号，出占位回 Str）
+    /// f-string 占位表达式（深度计数 + 宿主串引号）
     Placeholder(i32, char),
 }
 
 fn py_code_only(content: &str) -> String {
     let mut out = String::new();
-    'line: for line in content.lines() {
+    for line in content.lines() {
         let t = line.trim_start();
         if t.starts_with('#') {
-            continue; // 整行注释
+            continue;
         }
         let mut cleaned = String::new();
         let mut state = PyScan::Code;
@@ -2061,7 +2540,7 @@ fn py_code_only(content: &str) -> String {
             match state {
                 PyScan::Code => {
                     if c == '#' {
-                        continue 'line; // 行内注释截断
+                        break; // 行内注释截断（保留注释前的代码 —— 签名里的类型引用要靠它接线）
                     }
                     if c == '"' || c == '\'' {
                         state = PyScan::Str(c, false);
@@ -2069,7 +2548,7 @@ fn py_code_only(content: &str) -> String {
                         continue;
                     }
                     if matches!(c, 'f' | 'F') && matches!(chars.peek(), Some('"' | '\'')) {
-                        chars.next(); // 吞引号，进 f-string
+                        chars.next();
                         state = PyScan::Str('"', true);
                         cleaned.push(' ');
                         cleaned.push(' ');
@@ -2078,14 +2557,13 @@ fn py_code_only(content: &str) -> String {
                     if (c == 'r' || c == 'b' || c == 'R' || c == 'B')
                         && matches!(chars.peek(), Some('"' | '\'' | 'f' | 'F' | 'r' | 'b'))
                     {
-                        // 前缀组合（rb/rf…）首字符：留给下一轮处理
                         continue;
                     }
                     cleaned.push(c);
                 }
                 PyScan::Str(q, is_f) => {
                     if c == '\\' {
-                        chars.next(); // 转义对抹除
+                        chars.next();
                         cleaned.push(' ');
                         cleaned.push(' ');
                         continue;
@@ -2098,7 +2576,7 @@ fn py_code_only(content: &str) -> String {
                     if is_f {
                         match c {
                             '{' if chars.peek() == Some(&'{') => {
-                                chars.next(); // {{ 字面转义
+                                chars.next();
                                 cleaned.push(' ');
                                 cleaned.push(' ');
                             }
@@ -2109,27 +2587,25 @@ fn py_code_only(content: &str) -> String {
                             _ => cleaned.push(' '),
                         }
                     } else {
-                        cleaned.push(' '); // 普通串内容抹除
+                        cleaned.push(' ');
                     }
                 }
-                PyScan::Placeholder(depth, q) => {
-                    match c {
-                        '{' => {
-                            state = PyScan::Placeholder(depth + 1, q);
-                            cleaned.push('{');
-                        }
-                        '}' => {
-                            if depth <= 1 {
-                                state = PyScan::Str(q, true); // 回 f-string 字面段
-                                cleaned.push('}');
-                            } else {
-                                state = PyScan::Placeholder(depth - 1, q);
-                                cleaned.push('}');
-                            }
-                        }
-                        _ => cleaned.push(c), // 占位表达式 = 代码，保留
+                PyScan::Placeholder(depth, q) => match c {
+                    '{' => {
+                        state = PyScan::Placeholder(depth + 1, q);
+                        cleaned.push('{');
                     }
-                }
+                    '}' => {
+                        if depth <= 1 {
+                            state = PyScan::Str(q, true);
+                            cleaned.push('}');
+                        } else {
+                            state = PyScan::Placeholder(depth - 1, q);
+                            cleaned.push('}');
+                        }
+                    }
+                    _ => cleaned.push(c),
+                },
             }
         }
         out.push_str(&cleaned);
@@ -2138,8 +2614,7 @@ fn py_code_only(content: &str) -> String {
     out
 }
 
-/// 词边界引用探测（`X.attr` 形态的 attr 不算裸名使用 —— 属性访问经由
-/// 宿主对象解析，import 该名反而 F401「导入未用」，main.py 实测）
+/// 词边界引用探测（`X.attr` 形态的 attr 不算裸名使用）。
 fn py_word_used(code: &str, word: &str) -> bool {
     if word.is_empty() {
         return false;
@@ -2149,7 +2624,6 @@ fn py_word_used(code: &str, word: &str) -> bool {
     let mut i = 0;
     while i + w.len() <= bytes.len() {
         if &bytes[i..i + w.len()] == w {
-            // `.` 前缀 = 属性访问位（宿主对象已解析，裸名导入反而未用）
             let before_ok = i == 0
                 || !(bytes[i - 1].is_ascii_alphanumeric()
                     || bytes[i - 1] == b'_'
@@ -2166,43 +2640,73 @@ fn py_word_used(code: &str, word: &str) -> bool {
     false
 }
 
-/// 头部重排：源映射注释头之后 = 导入块（既有 + 注入合并 isort 排序）→ 桩类 → 原文
-fn py_rebuild_head(
+/// 头部重组：docstring 之后 = 指令 → future → stdlib → 跨文件导入 → 变体桩 → 正文 → 助手。
+fn py_rebuild(
     content: &str,
-    needed: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    needed: &BTreeMap<String, BTreeSet<String>>,
     stubs: &[&str],
+    uses_dataclass: bool,
 ) -> String {
     let lines: Vec<&str> = content.lines().collect();
-    // 1. 头部：前导注释行（源映射围栏头 + generated 标记），以及紧跟其后的模块
-    //    docstring —— D100 要求 docstring 是模块首个语句，导入必须排在它后面
-    let mut head_end = 0;
-    while head_end < lines.len() && lines[head_end].trim_start().starts_with('#') {
-        head_end += 1;
+    let Some(marker) = lines
+        .iter()
+        .position(|l| l.trim() == "# __DHV_PY_IMPORTS__")
+    else {
+        return content.to_string();
+    };
+    // 正文代码视图（剥离注释 / 字符串，保留 f-string 占位）—— 助手裁剪与导入按需共用
+    let code = py_code_only(content);
+    let mut head: Vec<String> = lines[..marker].iter().map(|s| s.to_string()).collect();
+    // 去掉 head 尾部空行（重排时统一控制空行）
+    while head.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        head.pop();
     }
-    if head_end < lines.len() && lines[head_end].trim_start().starts_with("\"\"\"") {
-        head_end += 1;
+    // 正文 = marker 之后；把助手插到镜像围栏之前（保持镜像注释连续）
+    let mut body: Vec<String> = lines[marker + 1..].iter().map(|s| s.to_string()).collect();
+    while body.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        body.remove(0);
     }
-    // 2. 既有导入块（连续 from/import 行；其后空行归入分隔，不计入 rest）
-    let mut idx = head_end;
-    let mut existing_imports: Vec<String> = Vec::new();
-    while idx < lines.len() {
-        let t = lines[idx].trim_end();
-        if t.starts_with("from ") || t.starts_with("import ") {
-            existing_imports.push(t.to_string());
-            idx += 1;
-        } else {
-            break;
-        }
+    let mirror_at = body
+        .iter()
+        .position(|l| l.contains("@dhv:hsl-mirror"))
+        .unwrap_or(body.len());
+    let mut body_out: Vec<String> = body[..mirror_at].to_vec();
+    while body_out
+        .last()
+        .map(|l| l.trim().is_empty())
+        .unwrap_or(false)
+    {
+        body_out.pop();
     }
-    // 导入块后的空行（既有两空行约定）跳过
-    while idx < lines.len() && lines[idx].trim().is_empty() {
-        idx += 1;
+    if !body_out.is_empty() {
+        body_out.push(String::new());
+        body_out.push(String::new());
     }
-    // 3. 注入导入（按模块分组、名排序）
-    let mut injected: Vec<String> = Vec::new();
+    body_out.extend(py_helpers(&code).lines().map(|s| s.to_string()));
+    if mirror_at < body.len() {
+        body_out.push(String::new());
+        body_out.push(String::new());
+        body_out.extend(body[mirror_at..].iter().cloned());
+    }
+
+    // stdlib：json / Any / cast 由助手固定使用；dataclass / Protocol / enum 按正文用量
+    let mut std_from: Vec<String> = Vec::new();
+    if uses_dataclass {
+        std_from.push("from dataclasses import dataclass".into());
+    }
+    if py_word_used(&code, "Enum") || py_word_used(&code, "auto") {
+        std_from.push("from enum import Enum, auto".into());
+    }
+    if py_word_used(&code, "Protocol") {
+        std_from.push("from typing import Any, Protocol, cast".into());
+    } else {
+        std_from.push("from typing import Any, cast".into());
+    }
+
+    let mut third_party: Vec<String> = Vec::new();
     for (module, names) in needed {
         let names_sorted: Vec<&String> = names.iter().collect();
-        injected.push(format!(
+        third_party.push(format!(
             "from {} import {}",
             module,
             names_sorted
@@ -2212,95 +2716,76 @@ fn py_rebuild_head(
                 .join(", ")
         ));
     }
-    // 4. 合并 + isort 排序（按模块名）
-    let mut all_imports: Vec<String> = existing_imports;
-    all_imports.extend(injected);
-    all_imports.sort_by_key(|l| py_import_key(l));
 
-    // 5. 分区（isort 语义：stdlib 在前、本地/三方在后，区间一空行 ——
-    //    provider.py 实测：typing + prompt 混排单区被 I001 拒）
-    let (stdlib, local): (Vec<&String>, Vec<&String>) =
-        all_imports.iter().partition(|l| py_is_stdlib_import(l));
-    // 6. 重组
-    let mut out = String::new();
-    for l in &lines[..head_end] {
-        out.push_str(l);
-        out.push('\n');
+    let mut out: Vec<String> = head;
+    out.push(String::new());
+    out.push("# mypy: disable-error-code=\"no-any-return\"".into());
+    out.push("from __future__ import annotations".into());
+    if !std_from.is_empty() || !third_party.is_empty() {
+        out.push(String::new());
     }
-    for l in &stdlib {
-        out.push_str(l);
-        out.push('\n');
+    out.push("import json".into());
+    out.extend(std_from);
+    if !third_party.is_empty() {
+        out.push(String::new());
+        out.extend(third_party);
     }
-    if !stdlib.is_empty() && !local.is_empty() {
-        out.push('\n'); // 区间一空行（isort 分区规范）
-    }
-    for l in &local {
-        out.push_str(l);
-        out.push('\n');
-    }
-    out.push('\n'); // 导入块后两空行（isort 规范）
-    out.push('\n');
-    for v in stubs {
-        out.push_str(&format!(
-            "class {v}:\n    def __init__(self, *args):\n        self._fields = args\n    def __getitem__(self, index):\n        return self._fields[index]\n\n\n"
-        ));
-    }
-    for l in &lines[idx..] {
-        out.push_str(l);
-        out.push('\n');
-    }
-    out
-}
-
-/// isort 排序键：模块名（`from X import …` 取 X；`import X` 取 X）
-fn py_import_key(line: &str) -> String {
-    if let Some(rest) = line.strip_prefix("from ") {
-        rest.split(" import")
-            .next()
-            .unwrap_or(rest)
-            .trim()
-            .to_lowercase()
-    } else if let Some(rest) = line.strip_prefix("import ") {
-        rest.trim().to_lowercase()
+    if !stubs.is_empty() {
+        out.push(String::new());
+        out.push(String::new());
+        for v in stubs {
+            out.push(format!("class {v}:  # noqa: D101"));
+            out.push(
+                "    def __init__(self, f0: Any = None) -> None:  # noqa: D107, ANN401".to_string(),
+            );
+            out.push("        self.f0 = f0".into());
+            out.push(String::new());
+        }
+        out.push(String::new());
     } else {
-        line.to_lowercase()
+        // isort/ruff I001：导入块之后 —— 顶层 def/class → 两空行；语句/注释 → 一空行
+        let first = body_out
+            .iter()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| l.trim_start().to_string());
+        let needs_two = first
+            .map(|l| {
+                l.starts_with("def ")
+                    || l.starts_with("async def ")
+                    || l.starts_with("class ")
+                    || l.starts_with('@')
+            })
+            .unwrap_or(true);
+        out.push(String::new());
+        if needs_two {
+            out.push(String::new());
+        }
     }
-}
+    out.extend(body_out);
 
-/// isort 分区判定：本后端自产导入（dataclasses/typing/enum）与常见 stdlib
-fn py_is_stdlib_import(line: &str) -> bool {
-    const STDLIB: &[&str] = &[
-        "dataclasses",
-        "typing",
-        "enum",
-        "math",
-        "json",
-        "collections",
-        "itertools",
-        "functools",
-        "re",
-        "os",
-        "sys",
-        "time",
-        "random",
-        "pathlib",
-        "__future__",
-    ];
-    let module = if let Some(rest) = line.strip_prefix("from ") {
-        rest.split(" import")
-            .next()
-            .unwrap_or(rest)
-            .trim()
-            .to_string()
-    } else if let Some(rest) = line.strip_prefix("import ") {
-        rest.trim()
-            .split(['.', ' '])
-            .next()
-            .unwrap_or(rest)
-            .trim()
-            .to_string()
-    } else {
-        return false;
+    // E501 文件级豁免：ruff 按显示宽度（全角计 2）；flake8 按字符数
+    let display_width = |s: &str| -> usize {
+        s.chars()
+            .map(|c| if (c as u32) > 0x1100 { 2 } else { 1 })
+            .sum()
     };
-    STDLIB.contains(&module.as_str())
+    let mut directives: Vec<&str> = Vec::new();
+    if out.iter().any(|l| display_width(l) > 140) {
+        directives.push("# ruff: noqa: E501");
+    }
+    if out.iter().any(|l| l.chars().count() > 140) {
+        directives.push("# flake8: noqa: E501");
+    }
+    if !directives.is_empty() {
+        // 指令块放在 docstring 后的空行之后（black：docstring 与注释之间必须有空行）
+        let doc = out.iter().position(|l| l.starts_with("\"\"\"DHV"));
+        let at = doc.map(|i| i + 2).unwrap_or(0);
+        for (offset, d) in directives.iter().enumerate() {
+            out.insert(at + offset, (*d).to_string());
+        }
+    }
+
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
 }

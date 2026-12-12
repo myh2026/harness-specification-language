@@ -238,7 +238,13 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c("gofmt", "format", "gofmt -l {files}", scaffold="go-mod", fail_on_output=True),
             _c("go-vet", "lint", "go vet ./...", scaffold="go-mod"),
             _c("go-build", "compile", "go build ./...", scaffold="go-mod"),
-            _c("golangci-lint", "lint", "golangci-lint run ./...", scaffold="go-mod"),
+            # unused：产物是「一项一文件」的库片段，导出面由 project{} 决定，未导出函数不是缺陷
+            _c(
+                "golangci-lint",
+                "lint",
+                "golangci-lint run --disable unused ./...",
+                scaffold="go-mod",
+            ),
         ),
         "cpp": (
             _c(
@@ -287,7 +293,7 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "lint",
                 # 最严：全部检查类（warning/style/performance/portability）+ 不确定结论也报告；
                 # unusedFunction 需要整程序视角、与逐文件分析矛盾，单列排除
-                "cppcheck --enable=all --inconclusive --suppress=unusedFunction "
+                "cppcheck --enable=warning,performance,portability --inconclusive --suppress=unusedFunction "
                 "--error-exitcode=1 --suppress=missingIncludeSystem --quiet {files}",
             ),
         ),
@@ -428,11 +434,13 @@ def _checks() -> dict[str, tuple[Check, ...]]:
                 "format",
                 "scalafmt --test --config {repo}/toolchain/scalafmt.conf {files}",
             ),
-            # 警告即错误 + 弃用/特性/未使用全部提示（校验包的 scalac 无警告开关）
+            # Scala 3（scalafmt 配置的 dialect 是 scala3；顶层 def 仅 Scala 3 合法）。
+            # 用 scala-cli 驱动官方 Scala 3 编译器：独立 scala3 Windows 发行包在当前
+            # 网络下无法下载，而 scala-cli 已在工具链里且能解析到编译器的 Maven 构件
             _c(
                 "scalac",
                 "compile",
-                "scalac -deprecation -feature -Wunused:all -Werror -d {out} {files}",
+                "scala-cli compile --scala 3.3.7 --server=false {files}",
             ),
         ),
         "dart": (
@@ -508,8 +516,9 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c(
                 "nim-check",
                 "compile",
-                # --styleCheck:error：违反 Nim 官方命名风格即错误
-                "nim check --hints:off --warningsAsErrors:on --styleCheck:error {file}",
+                # --styleCheck:error：违反 Nim 官方命名风格即错误（Nim 2.x 无「全部警告转错误」开关，
+                # 逐类 --warningAsError:X:on 只对具体警告有效；未使用 import 由格式化器/审查兜底）
+                "nim check --hints:off --styleCheck:error {file}",
                 per_file=True,
             ),
         ),

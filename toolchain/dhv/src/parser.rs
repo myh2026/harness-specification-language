@@ -2723,49 +2723,44 @@ fn block_body_content(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Vec<RawC
     let src = sess.src;
     let body_span = pair.as_span();
     let base = body_span.start();
-    // 收集（深度遍历）所有 interpolation
-    let mut interps: Vec<(usize, usize, Pair<'_, Rule>)> = Vec::new();
-    collect_interpolations(&pair, &mut interps);
-    interps.sort_by_key(|(s, _, _)| *s);
+    // 文本级扫描 `{{ expr }}`：JSON / XML 这类花括号嵌套的结构里，文法层会把
+    // `{{…}}` 先归入嵌套花括号（block_nested_brace），interpolation 规则匹配不到 ——
+    // 此前 JSON 产物原样留下 `{{MAX_TURNS}}`（json-tool/prettier 双端分歧实测）。
+    // 不依赖文法层的插值识别：按原文找定界符，内层用与宏实参同一套表达式解析器。
+    // 解析失败的 `{{…}}` 原样保留为文本（文档里合法的双花括号不受影响）。
     let mut parts = Vec::new();
-    let mut cursor = base;
-    for (start, end, ipair) in interps {
-        if start > cursor {
-            parts.push(RawContentPart::Text(src[cursor..start].to_string()));
+    let mut cursor = 0usize; // 相对 body 起点的偏移
+    let body = &src[body_span.start()..body_span.end()];
+    let mut search = 0usize;
+    while let Some(open) = body[search..].find("{{") {
+        let open = search + open;
+        let Some(close) = body[open + 2..].find("}}") else {
+            break;
+        };
+        let inner_start = open + 2;
+        let inner_end = inner_start + close;
+        let inner = &body[inner_start..inner_end];
+        if let Some(mut exprs) = parse_macro_arg_exprs(f, inner, base + inner_start) {
+            if exprs.len() == 1 {
+                let expr = exprs.remove(0);
+                if open > cursor {
+                    parts.push(RawContentPart::Text(body[cursor..open].to_string()));
+                }
+                parts.push(RawContentPart::Interpolation {
+                    span: expr.span,
+                    expr,
+                });
+                cursor = inner_end + 2;
+                search = cursor;
+                continue;
+            }
         }
-        let ip_span = pair_span(&ipair, f);
-        let expr_pair = sole(ipair.into_inner());
-        let e = expr(expr_pair, sess);
-        parts.push(RawContentPart::Interpolation {
-            expr: e,
-            span: ip_span,
-        });
-        cursor = end;
+        search = inner_start; // 解析不了：跳过这个 `{{`，继续找后面的
     }
-    if cursor < body_span.end() {
-        parts.push(RawContentPart::Text(
-            src[cursor..body_span.end()].to_string(),
-        ));
+    if cursor < body.len() {
+        parts.push(RawContentPart::Text(body[cursor..].to_string()));
     }
     parts
-}
-
-fn collect_interpolations<'i>(
-    pair: &Pair<'i, Rule>,
-    out: &mut Vec<(usize, usize, Pair<'i, Rule>)>,
-) {
-    for p in pair.clone().into_inner() {
-        match p.as_rule() {
-            Rule::interpolation => {
-                let s = p.as_span();
-                out.push((s.start(), s.end(), p));
-            }
-            // block_body 的直接子是 block_element（named 包裹层），需递归穿透
-            // （v0.2.10 修复：此前未穿透 block_element，{{...}} 全部沦为 Text 原文）
-            Rule::block_nested_brace | Rule::block_element => collect_interpolations(&p, out),
-            _ => {}
-        }
-    }
 }
 
 // ============================================================================

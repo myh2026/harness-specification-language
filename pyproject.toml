@@ -28,6 +28,7 @@ dev = [
     "pyyaml>=6.0.4",
     "reuse>=4.0",
     "ruff>=0.17.6",
+    "shellcheck-py>=0.11.0.1",
     "taplo>=0.9.3",
     # pre-commit 的传递依赖钉在 21.14.x（pip-audit 报告 6 条 PYSEC）；显式提到已修复版本
     "virtualenv>=21.16.0",

@@ -109,6 +109,28 @@ def test_build_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert set(tool_env(None, None)) - set(os.environ) <= set(bare.env) - set(os.environ)
 
 
+def test_build_runner_windows_serializes_formatters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows 上矩阵默认串行格式化（并发拉起 JVM / 守护进程会连带终止调用进程）。"""
+    args = build_parser().parse_args([])
+    on_windows = build_runner(args)
+    assert on_windows.env["DHV_FORMAT_JOBS"] == "1"
+    # 调用方显式设置时尊重既有值
+    monkeypatch.setenv("DHV_FORMAT_JOBS", "4")
+    assert build_runner(args).env["DHV_FORMAT_JOBS"] == "4"
+    # 非 Windows 不注入（Linux CI 保持并发；环境里已有的值原样继承）
+    monkeypatch.setattr("hq.cli.IS_WINDOWS", False)
+    monkeypatch.delenv("DHV_FORMAT_JOBS", raising=False)
+    assert "DHV_FORMAT_JOBS" not in build_runner(args).env
+
+
+def test_runner_real_subprocess_uses_new_process_group(tmp_path: Path) -> None:
+    """默认 spawn 走真实 subprocess：独立进程组的参数被接受，命令正常返回。"""
+    from hq.engine import Runner
+
+    code, out = Runner(timeout=30).run(["cmd", "/c", "echo ok"], tmp_path)
+    assert code == 0 and "ok" in out
+
+
 def test_all_pass(tmp_path: Path) -> None:
     code, lines = go(tmp_path, all_passing(), "--lane", "ts")
     assert code == 0 and lines[-1] == "✓ 矩阵门禁通过"

@@ -74,6 +74,8 @@ impl FnLike for FnSig {
     }
 }
 
+/// Scala / Swift / Elixir
+pub mod extra;
 /// Erlang / OCaml / F# / Julia
 pub mod ml;
 /// JavaScript / PHP / Lua / Perl
@@ -139,6 +141,10 @@ static GROUPS: &[Group] = &[
     Group {
         langs: ml::LANGS,
         emit_item: ml::emit_item,
+    },
+    Group {
+        langs: extra::LANGS,
+        emit_item: extra::emit_item,
     },
 ];
 

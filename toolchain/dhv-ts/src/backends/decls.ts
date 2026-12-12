@@ -275,6 +275,9 @@ function typedParam(p: P, name: string, ty: A.HType): string {
     // R 是动态语言：函数形参不带类型（`function(action: Action)` 是语法错误，Rscript 实测）
     case 'r':
       return name;
+    // Julia 的带类型形参是 `name::T`（`name: T` 被解析成关键字参数标签，julia include 实测）
+    case 'julia':
+      return `${name}::${p.ty(ty)}`;
     default:
       return `${name}: ${p.ty(ty)}`;
   }
@@ -336,7 +339,7 @@ function fnHeader(
   // 命名约定：Java / Kotlin / Haskell / C# / Scala 的方法名必须是 camelCase
   // （checkstyle MethodName、ktlint / detekt FunctionNaming、hlint Use camelCase 实测）；
   // python / rust / go 保持 snake_case。HSL 源名与围栏块名不受影响（sync 仍按原名回写）。
-  const name = ['java', 'kotlin', 'haskell', 'csharp', 'scala', 'groovy', 'dart'].includes(L)
+  const name = ['java', 'kotlin', 'haskell', 'csharp', 'scala', 'groovy', 'dart', 'nim'].includes(L)
     ? camel(fn.name)
     : fn.name;
   const params = p.params(fn, true);
@@ -1436,7 +1439,9 @@ function structDecl(
     }
     case 'cpp': {
       out.push(`struct ${name} {`);
-      for (const f of fields) out.push(`    ${p.ty(f.ty)} ${f.name};`);
+      // 值初始化：契约 struct 的字段在桩函数体里不会被赋值，裸声明会让 cppcheck
+      // 报 uninitMemberVarNoCtor（真实警告，非 style）
+      for (const f of fields) out.push(`    ${p.ty(f.ty)} ${f.name}{};`);
       out.push('};');
       break;
     }
@@ -1741,7 +1746,7 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, _pi: ProjectedItem): strin
       for (const v of vs) {
         const vfields = variantFields(v);
         out.push(`struct ${v.name} {`);
-        for (const f of vfields) out.push(`    ${p.ty(f.ty)} ${f.name};`);
+        for (const f of vfields) out.push(`    ${p.ty(f.ty)} ${f.name}{};`);
         out.push('};');
       }
       out.push(`using ${name} = std::variant<${vs.map((v) => v.name).join(', ')}>;`);
@@ -2899,8 +2904,10 @@ export function fnDecl(
       break;
     }
     case 'nim': {
+      // Nim 官方命名风格是 camelCase：`--styleCheck:error` 下 snake_case 的 proc 名
+      // 直接判定为错误（nim check 实测）
       out.push(
-        `proc ${fn.name}*(${fn.params
+        `proc ${camel(fn.name)}*(${fn.params
           .filter((x) => !x.self)
           .map((x) => `${patternName(x.pat) ?? 'arg'}: ${x.ty ? p.ty(x.ty) : 'auto'}`)
           .join(', ')})${fn.ret ? `: ${p.ty(fn.ret)}` : ''} =`,

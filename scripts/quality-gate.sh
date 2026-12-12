@@ -76,12 +76,22 @@ step "test-quality --strict（测试代码质量门禁）"
 step "markdownlint-cli2"
 ./toolchain/node_modules/.bin/markdownlint-cli2
 
+# ---- 4. 文档 / 配置 ---------------------------------------------------------
+step "markdownlint-cli2"
+./toolchain/node_modules/.bin/markdownlint-cli2
+
 step "yamllint（GitHub Actions 工作流）"
 $UV yamllint .github
 
-# actionlint / zizmor 都是 uv 锁定的 dev 依赖：本地与 CI 版本一致，不存在「没装就跳过」
+# actionlint / zizmor / shellcheck 都是 uv 锁定的 dev 依赖：本地与 CI 版本一致，
+# 不存在「没装就跳过」
 step "actionlint（工作流语法 + 表达式 + shell）"
 $UV actionlint -no-color
+
+# 仓库自带脚本：warning 及以上为门禁（style 级历史噪音不计）。脚本本身就是 CI 入口，
+# 未定义函数 / cd 失败 / 未加引号这类问题必须为 0
+step "shellcheck（仓库脚本，warning 级）"
+$UV shellcheck -S warning scripts/*.sh toolchain/tests/*.sh
 
 step "zizmor（工作流安全审计：模板注入 / 权限 / action 钉版 / 缓存投毒 …）"
 # 任何级别的发现都非零退出。有令牌时联网审计（多出依赖 GitHub 元数据的规则）；

@@ -5,14 +5,163 @@
 //!   loop/closure/return/break/continue/array/array-repeat/struct/tuple/
 //!   block/async-block/try/await/cast/native/macro
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use crate::ast::*;
 use crate::codegen::{CodegenBackend, CodegenContext};
 
 pub struct RustBackend;
 
+/// 文件级线接上下文：`set_file_context` 记录本语言全部投射（项名 → 物理路径），
+/// `emit_item` 按 `codegen::type_refs` 求出跨文件引用后暂存 `use` 行，
+/// `file_preamble` 在围栏之前输出。thread_local 与 emit 的单线程模型一致
+///（与 go/csharp 等后端的文件上下文钩子同生命周期）。
+#[derive(Default)]
+struct RustFileCtx {
+    target: String,
+    crate_base: String,
+    projections: BTreeMap<String, String>,
+    use_lines: Vec<String>,
+}
+
+thread_local! {
+    static FILE_CTX: RefCell<RustFileCtx> = const { RefCell::new(RustFileCtx::new()) };
+}
+
+impl RustFileCtx {
+    const fn new() -> Self {
+        Self {
+            target: String::new(),
+            crate_base: String::new(),
+            projections: BTreeMap::new(),
+            use_lines: Vec::new(),
+        }
+    }
+}
+
+/// 全部产物的最深公共目录（rust 脚手架的 crate 根）。
+/// 与 dhv-ts `commonDirOf` 同规则：按 `/` 分段取最长公共前缀（不含文件名）。
+fn common_dir_of(paths: impl Iterator<Item = String>) -> String {
+    let mut common: Option<Vec<String>> = None;
+    for path in paths {
+        let mut dirs: Vec<String> = path.split('/').map(str::to_string).collect();
+        dirs.pop(); // 去掉文件名
+        common = Some(match common {
+            None => dirs,
+            Some(prev) => {
+                let mut i = 0;
+                while i < prev.len() && i < dirs.len() && prev[i] == dirs[i] {
+                    i += 1;
+                }
+                prev[..i].to_vec()
+            }
+        });
+    }
+    common.unwrap_or_default().join("/")
+}
+
+/// rust 模块路径约定：`crate::<相对 crate 根的目录链>::<stem>`。
+/// 非法标识符段返回 `None`（诚实跳过，生成物仍有编译错误可定位）。
+fn rust_module_path(target_file: &str, base: &str) -> Option<String> {
+    let rel = if !base.is_empty() {
+        target_file
+            .strip_prefix(base)
+            .and_then(|r| r.strip_prefix('/'))
+            .unwrap_or(target_file)
+    } else {
+        target_file
+    };
+    let stem = rel.strip_suffix(".rs").unwrap_or(rel);
+    let parts: Vec<&str> = stem.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    for p in &parts {
+        let mut chars = p.chars();
+        let first_ok = chars
+            .next()
+            .map(|c| c.is_ascii_alphabetic() || c == '_')
+            .unwrap_or(false);
+        if !first_ok || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+    }
+    Some(parts.join("::"))
+}
+
+impl RustBackend {
+    /// 跨文件类型接线：签名 / 表达式 / 模式里引用、且已投射到本语言**另一个**文件的
+    /// 类型名，按 `use crate::<模块路径>::{A, B};` 存入文件上下文（围栏之前输出）。
+    fn prepare_imports(&self, item: &Item) {
+        let refs = crate::codegen::type_refs(item);
+        let own_name = item.name().map(|n| n.name.clone());
+        let mut by_mod: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        FILE_CTX.with(|cell| {
+            let c = cell.borrow();
+            for name in refs {
+                if Some(&name) == own_name.as_ref() {
+                    continue;
+                }
+                let Some(path) = c.projections.get(&name) else {
+                    continue;
+                };
+                if path == &c.target {
+                    continue;
+                }
+                let Some(module) = rust_module_path(path, &c.crate_base) else {
+                    continue;
+                };
+                by_mod.entry(module).or_default().push(name);
+            }
+        });
+        let mut lines = Vec::new();
+        for (module, mut names) in by_mod {
+            names.sort();
+            names.dedup();
+            lines.push(format!("use crate::{module}::{{{}}};", names.join(", ")));
+        }
+        FILE_CTX.with(|cell| cell.borrow_mut().use_lines = lines);
+    }
+}
+
 impl CodegenBackend for RustBackend {
     fn lang(&self) -> &'static str {
         "rust"
+    }
+
+    fn set_file_context(
+        &self,
+        target_path: &str,
+        projections: &crate::codegen::Projections,
+        _data_enums: &std::collections::BTreeSet<String>,
+    ) {
+        let proj = projections.get("rust").cloned().unwrap_or_default();
+        let base = common_dir_of(proj.values().cloned());
+        FILE_CTX.with(|cell| {
+            let mut c = cell.borrow_mut();
+            c.target = target_path.to_string();
+            c.crate_base = base;
+            c.projections = proj;
+            c.use_lines.clear();
+        });
+    }
+
+    fn file_preamble(&self, _ctx: &CodegenContext, _target_path: &str) -> String {
+        let mut out = String::from(
+            "#![allow(dead_code, unused_variables, unused_imports, unused_parens, \
+             clippy::needless_return, clippy::redundant_field_names, \
+             non_shorthand_field_patterns, clippy::double_parens, clippy::assign_op_pattern, \
+             async_fn_in_trait)]\n\
+             use std::collections::HashMap;\n",
+        );
+        FILE_CTX.with(|cell| {
+            for line in &cell.borrow().use_lines {
+                out.push_str(line);
+                out.push('\n');
+            }
+        });
+        out
     }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
@@ -21,6 +170,7 @@ impl CodegenBackend for RustBackend {
             "// {}\n",
             crate::sourcemap::generated_header("rust")
         ));
+        self.prepare_imports(item);
         match item {
             Item::Struct(s) => {
                 out.push_str("#[derive(Debug, Clone)]\n");
@@ -424,7 +574,7 @@ fn emit_stmt_expr_rs(expr: &Expr, pad: &str) -> String {
                 "{}while let {} = {} {{\n",
                 pad,
                 rs_pattern(pattern),
-                emit_expr_rs(expr)
+                rs_while_let_scrutinee(pattern, expr)
             ));
             out.push_str(&emit_block_rs(body, pad.len() / 4 + 1, true));
             out.push_str(&format!("{}}}\n", pad));
@@ -441,7 +591,7 @@ fn emit_stmt_expr_rs(expr: &Expr, pad: &str) -> String {
                 "{}for {} in {} {{\n",
                 pad,
                 rs_pattern(pattern),
-                emit_expr_rs(iter)
+                rs_for_iter(iter)
             ));
             out.push_str(&emit_block_rs(body, pad.len() / 4 + 1, true));
             out.push_str(&format!("{}}}\n", pad));
@@ -573,6 +723,33 @@ fn rs_pattern(pat: &Pattern) -> String {
             format!("{} {} {}", rs_pattern(lo), op, rs_pattern(hi))
         }
     }
+}
+
+/// `for x in <简单变量>` → `for x in &<变量>`：Vec 按值迭代会移动，后续再用即 E0382；
+/// 借用在体内只读（HSL 的 for 体不修改被迭代表，与 dhv-ts 的 for-of 语义一致）。
+fn rs_for_iter(iter: &Expr) -> String {
+    match &iter.kind {
+        ExprKind::Path(p) if p.segments.len() == 1 => format!("&{}", emit_expr_rs(iter)),
+        _ => emit_expr_rs(iter),
+    }
+}
+
+/// `while let Some(x) = opt.get(i)`：`Option<&T>` 解构出的绑定是 `&T`，与函数体的
+/// 值语义（返回 T）冲突 —— `.cloned()` 取得 owned 值（与 dhv-ts rust 后端同规则）。
+fn rs_while_let_scrutinee(pattern: &Pattern, expr: &Expr) -> String {
+    let is_some = matches!(
+        &pattern.kind,
+        PatternKind::TupleStruct { path, .. }
+            if matches!(path.last().name.as_str(), "Some")
+    );
+    if is_some {
+        if let ExprKind::MethodCall { method, .. } = &expr.kind {
+            if method.name == "get" {
+                return format!("{}.cloned()", emit_expr_rs(expr));
+            }
+        }
+    }
+    emit_expr_rs(expr)
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -781,7 +958,7 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
                 "{}while let {} = {} {{ {} }}",
                 label_str,
                 rs_pattern(pattern),
-                emit_expr_rs(expr),
+                rs_while_let_scrutinee(pattern, expr),
                 emit_block_rs(body, 0, true)
             )
         }
@@ -799,7 +976,7 @@ pub fn emit_expr_rs(expr: &Expr) -> String {
                 "{}for {} in {} {{ {} }}",
                 label_str,
                 rs_pattern(pattern),
-                emit_expr_rs(iter),
+                rs_for_iter(iter),
                 emit_block_rs(body, 0, true)
             )
         }

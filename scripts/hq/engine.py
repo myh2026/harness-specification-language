@@ -265,6 +265,13 @@ class Runner:
 
         def worker() -> None:
             try:
+                extra: dict[str, object] = {}
+                # Windows：子进程放进独立进程组 —— 工具链里的 JVM / 守护进程会按控制台
+                # 进程组广播事件（npm-groovy-lint 的 CodeNarc 服务实测），同组时会把
+                # 调用它的 Python 一起带走（无输出、退出码 0）。默认 spawn 才加；
+                # 测试注入的假 spawn 保持原签名。
+                if self.spawn is subprocess.run and hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+                    extra["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
                 box["done"] = self.spawn(
                     list(argv),
                     cwd=str(cwd),
@@ -274,6 +281,7 @@ class Runner:
                     encoding="utf-8",
                     errors="replace",
                     timeout=self.timeout,
+                    **extra,
                 )
             except BaseException as err:  # noqa: BLE001 - 归类交给主线程，这里只负责带回去
                 box["err"] = err

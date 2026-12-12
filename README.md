@@ -289,6 +289,11 @@ project {
 - **[Quarter Tests](.github/workflows/quarter-tests.yml)（每 15 分钟快车道）**：实装工具链（cargo build --release + dhv 二进制冒烟）→ 4 个项目（nova 静态检查 / dsh 剧本端到端 / sentry 三关回归：check + scripted 分诊 + 预算耗尽失败路径 / backends-demo 投射）→ 38 后端全测（[tests/verify_backends.ts](toolchain/tests/verify_backends.ts)：全文件语法校验 + 零告警 + 注册表 38 后端 ↔ 产物语言集合双向全覆盖 + 静态 json 内容级真解析）；
 - **[Scheduled Tests](.github/workflows/scheduled-tests.yml)（每日 UTC 20:30 / 北京 04:30 全量深水区）**：dhv-ts 全量套件（用例数随套件演进，以 `run-all.ts` 末尾汇总为准；含 python 产物 ruff 门禁 · 双工具链车道）+ 示例回归 + IDE 校验 + cargo test + 双编译器一致性。
 
+生成物矩阵另有一条**容器车道**（[language-containers.yml](.github/workflows/language-containers.yml)，手动 / 每周一）：
+本地装不上的目标语言工具（crystal / elixir / erlang / julia / nim / swift / ghc / scalac …）改在各自官方镜像里跑原生检查。
+`scripts/container-matrix.sh` 先把四份语料 emit 一次，再按「语言 | 镜像 | 检查命令」表逐语言 `docker run`；
+本地没有 Docker 时退出码 2（环境不具备），有失败则 1。它补齐本机棘轮基线（`tests/hq-baseline.json`）记录的缺席项，不阻塞日常 PR。
+
 > 定时工作流的失败跟踪：两个工作流各用独立标签（`quarter-tests-failure` / `scheduled-test-failure`），
 > 恢复全绿只关闭自己开的跟踪 Issue（此前共用标签，每日全绿的 Scheduled Tests 会把 Quarter Tests 的 Issue 关掉）。
 

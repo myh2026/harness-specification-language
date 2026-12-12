@@ -89,7 +89,7 @@ emit_artifacts() {
 
 # 分片选择：按语言名的稳定顺序取模，分片之间不重叠
 shard_hit() {
-  local lang="$1" idx="$2" total="$3"
+  local idx="$1"
   [ -z "$SHARD" ] && return 0
   local n="${SHARD%%/*}" d="${SHARD##*/}"
   [ $(( idx % d + 1 )) -eq "$n" ]
@@ -117,7 +117,7 @@ main() {
       for o in "${ONLY[@]}"; do [ "$o" = "$lang" ] && want=1; done
       [ "$want" = 0 ] && { skip=$((skip + 1)); continue; }
     fi
-    shard_hit "$lang" "$i" "${TABLE[@]}" || { skip=$((skip + 1)); continue; }
+    shard_hit "$i" || { skip=$((skip + 1)); continue; }
 
     echo "== $lang（$image）"
     # 每个语料的产物挂到 /w，命令在 /w 下执行（通配按语料展开）

@@ -118,10 +118,14 @@ jobs:
           VER: ${{ steps.ver.outputs.version }}
         run: |
           if [ "$SKIP" == "true" ]; then
-            echo "### CD: no-op ✅" >> $GITHUB_STEP_SUMMARY
-            echo "v${VER} already released." >> $GITHUB_STEP_SUMMARY
+            {
+              echo "### CD: no-op ✅"
+              echo "v${VER} already released."
+            } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "### CD: released 🚀" >> $GITHUB_STEP_SUMMARY
-            echo "Tagged v${VER} → Release workflow running" >> $GITHUB_STEP_SUMMARY
-            echo "(5 targets + sha256sums)." >> $GITHUB_STEP_SUMMARY
+            {
+              echo "### CD: released 🚀"
+              echo "Tagged v${VER} → Release workflow running"
+              echo "(5 targets + sha256sums)."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi

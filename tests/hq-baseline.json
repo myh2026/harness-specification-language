@@ -1,5 +1,4 @@
 {
- "cpp/cppcheck": "missing",
  "crystal/crystal-build": "missing",
  "crystal/crystal-format": "missing",
  "d/dfmt": "missing",
@@ -8,19 +7,13 @@
  "elixir/mix-format": "missing",
  "erlang/erlc": "missing",
  "erlang/erlfmt": "missing",
- "go/golangci-lint": "missing",
- "groovy/groovyc": "missing",
  "haskell/fourmolu": "missing",
  "haskell/ghc": "missing",
- "julia/julia-include": "missing",
- "julia/meta-parseall": "missing",
  "lua/luacheck": "missing",
- "nim/nim-check": "missing",
  "objectivec/compile": "fail",
  "ocaml/ocamlformat": "missing",
  "perl/perlcritic": "missing",
  "ruby/rubocop": "missing",
- "scala/scalac": "missing",
  "swift/swift-format": "missing",
  "swift/swiftc": "missing"
 }

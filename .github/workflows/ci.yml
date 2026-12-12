@@ -193,13 +193,13 @@ jobs:
       - name: Extract dhv version
         id: dhv
         working-directory: toolchain/dhv
-        run: echo "version=$(grep -oP '(?<=^version = ")\d+\.\d+\.\d+' Cargo.toml)" >> $GITHUB_OUTPUT
+        run: echo "version=$(grep -oP '(?<=^version = ")\d+\.\d+\.\d+' Cargo.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Extract dhv-ts version
         id: dhv-ts
         working-directory: toolchain/dhv-ts
         run: |
-          echo "version=$(grep -oP '(?<="version": ")\d+\.\d+\.\d+' package.json)" >> $GITHUB_OUTPUT
+          echo "version=$(grep -oP '(?<="version": ")\d+\.\d+\.\d+' package.json)" >> "$GITHUB_OUTPUT"
 
       # 步骤输出先进 env 再进脚本：不把 ${{ }} 展开直接拼进 shell（防模板注入）
       - name: Verify versions match

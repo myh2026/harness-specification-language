@@ -202,6 +202,9 @@ project {
     Action          -> "gen/d/action.d"                : d,
     // 同上：F# 每个文件是独立 module，describe.fs 需要 open Action 才能引用该类型
     Action          -> "gen/fsharp/Action.fs"          : fsharp,
+    // 同上：groovyc 一次编译整组文件，describe.groovy 的签名引用 Action —— 不投射
+    // 该类型则 unable to resolve class Action（真机 groovyc 实测）
+    Action          -> "gen/groovy/Action.groovy"      : groovy,
     Verdict         -> "gen/python/verdict.py"         : python,
     Verdict         -> "gen/typescript/verdict.ts"     : typescript,
     Verdict         -> "gen/go/verdict.go"             : go,

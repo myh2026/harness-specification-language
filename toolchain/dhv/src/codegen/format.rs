@@ -642,6 +642,16 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
     )
 }
 
+/// 并发度（`DHV_FORMAT_JOBS` 可覆盖；缺省 4）。串行 = 1：调用方在受限环境里
+/// （如 Windows 管道下）发现并发拉起多个 JVM / 守护进程会连带终止调用进程时用。
+fn format_jobs() -> usize {
+    std::env::var("DHV_FORMAT_JOBS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(CONCURRENCY)
+}
+
 /// 批量格式化（有界并发：各语言的格式化器互不相干，JVM / node 类工具冷启动慢，串行会让
 /// 一次几百个产物的 emit 多花几分钟）。结果与 `files` 同下标 —— 输出顺序不随完成先后变。
 /// 表里没有该语言、或模式为 none 的，如实记 `None`。
@@ -660,11 +670,12 @@ pub fn format_all(files: &[(PathBuf, String)], table: &FormatTable) -> Vec<Forma
     let next = AtomicUsize::new(0);
     // 格式化器及其守护进程不得继承 dhv 自己的标准句柄（见 StdHandleSeal）
     let _seal = seal_std_handles();
+    let jobs = format_jobs().min(files.len()).max(1);
     let slots = std::sync::Mutex::new(&mut outcomes);
     std::thread::scope(|scope| {
         // 各 worker 只持有共享引用：游标原子自增，结果按下标写入各自的槽位
         let (next, slots, none) = (&next, &slots, &none);
-        for _ in 0..CONCURRENCY.min(files.len()) {
+        for _ in 0..jobs {
             scope.spawn(move || loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some((abs, lang)) = files.get(i) else {

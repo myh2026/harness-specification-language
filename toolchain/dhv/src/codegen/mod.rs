@@ -594,10 +594,10 @@ impl CodegenContext {
         backends.insert("csharp".into(), Box::new(csharp_backend::CSharpBackend));
         backends.insert("java".into(), Box::new(java_backend::JavaBackend));
         backends.insert("kotlin".into(), Box::new(kotlin_backend::KotlinBackend));
-        backends.insert("swift".into(), Box::new(swift_backend::SwiftBackend));
-        backends.insert("scala".into(), Box::new(scala_backend::ScalaBackend));
+        // swift / scala / elixir 不再走旧专用后端：它们的声明形态已由契约层
+        // （contract_tier::extra）按 dhv-ts decls.ts 逐语言移植，并与 TS 金标准逐行对拍。
+        // 旧 *_backend.rs 保留为参考实现，不再注册。
         backends.insert("dart".into(), Box::new(dart_backend::DartBackend));
-        backends.insert("elixir".into(), Box::new(elixir_backend::ElixirBackend));
         backends.insert("cpp".into(), Box::new(cpp_backend::CppBackend));
         backends.insert("ruby".into(), Box::new(ruby_backend::RubyBackend));
         backends.insert("rust".into(), Box::new(rust_backend::RustBackend));
@@ -801,20 +801,29 @@ impl CodegenContext {
             };
             match result {
                 Ok(content) => {
-                    // 围栏位置与镜像按项的真实 span 生成（此前恒为入口文件第 1 行、无镜像）
-                    let wrapped = crate::sourcemap::wrap_with_mirror(
-                        &self.source_ref_of(eff_item, &target_name),
-                        &content,
-                        &proj.lang.name,
-                        self.source_text_of(eff_item).as_deref(),
-                    );
-                    // 文件级前导 / 收尾在围栏之外：语言强制要求的最前 / 最后的语句
-                    let framed = format!(
-                        "{}{}{}",
-                        backend.file_preamble(self, &proj.path),
-                        wrapped,
-                        backend.file_postscript(self, &proj.path)
-                    );
+                    // 静态格式（yaml / json / toml / ini / xml / markdown）是**数据**而不是
+                    // 代码：不注入 source-map 围栏 —— 围栏注释在 JSON / INI / XML 里不是
+                    // 合法语法（json-tool / prettier 实测），与 dhv-ts 的静态后端一致。
+                    // 代码后端才需要围栏（dhv sync 的回写依据）。
+                    let framed = if backend.is_static_backend() {
+                        let body = content.trim_end();
+                        format!("{}\n", body)
+                    } else {
+                        // 围栏位置与镜像按项的真实 span 生成
+                        let wrapped = crate::sourcemap::wrap_with_mirror(
+                            &self.source_ref_of(eff_item, &target_name),
+                            &content,
+                            &proj.lang.name,
+                            self.source_text_of(eff_item).as_deref(),
+                        );
+                        // 文件级前导 / 收尾在围栏之外：语言强制要求的最前 / 最后的语句
+                        format!(
+                            "{}{}{}",
+                            backend.file_preamble(self, &proj.path),
+                            wrapped,
+                            backend.file_postscript(self, &proj.path)
+                        )
+                    };
                     outputs.push(GeneratedFile {
                         path: proj.path.clone(),
                         lang: proj.lang.name.clone(),
