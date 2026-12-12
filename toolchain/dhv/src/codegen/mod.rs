@@ -51,6 +51,343 @@ pub enum Scale {
     Microkernel,
 }
 
+/// 全程序投射登记表：语言 → 项名 → 物理路径。跨文件接线的事实源：
+/// 一个文件签名里引用的类型若已投射到本语言的**另一个**文件，就必须显式导入。
+pub type Projections = BTreeMap<String, BTreeMap<String, String>>;
+
+/// 一个项引用的用户类型名集合
+type Refs = std::collections::BTreeSet<String>;
+
+/// 走访一个项，收集其引用的全部用户类型名（与 dhv-ts emit.ts 的 `collectTypeRefs`
+/// 同规则）：类型路径的根段、多段路径表达式 / 模式的首段、结构体字面量的路径根、
+/// trait impl 的两侧。graph 不参与 —— 它的脚手架是通用骨架，类型名只出现在镜像注释里。
+pub fn type_refs(item: &Item) -> std::collections::BTreeSet<String> {
+    let mut out = Refs::new();
+    walk_item(item, &mut out);
+    out
+}
+
+fn first_segment(path: &Path) -> &str {
+    path.segments
+        .first()
+        .map(|s| s.name.as_str())
+        .unwrap_or_default()
+}
+
+fn walk_type(ty: Option<&Type>, out: &mut Refs) {
+    let Some(ty) = ty else { return };
+    match &ty.kind {
+        TypeKind::Path(p) => {
+            out.insert(first_segment(&p.path).to_string());
+            for arg in &p.generic_args {
+                if let GenericArg::Type(t) = arg {
+                    walk_type(Some(t), out);
+                }
+            }
+        }
+        TypeKind::Ref { inner, .. } | TypeKind::Paren(inner) => walk_type(Some(inner), out),
+        TypeKind::Tuple(items) => items.iter().for_each(|t| walk_type(Some(t), out)),
+        TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => walk_type(Some(elem), out),
+        TypeKind::FnPtr { params, ret } => {
+            params.iter().for_each(|t| walk_type(Some(t), out));
+            walk_type(ret.as_deref(), out);
+        }
+        TypeKind::DynTrait(bounds) | TypeKind::ImplTrait(bounds) => {
+            for b in bounds {
+                walk_type(Some(&b.ty), out);
+            }
+        }
+        TypeKind::Never | TypeKind::Infer => {}
+    }
+}
+
+fn walk_pattern(pat: Option<&Pattern>, out: &mut Refs) {
+    let Some(pat) = pat else { return };
+    match &pat.kind {
+        // 单段路径模式是绑定或裸变体名，不构成类型引用
+        PatternKind::Path(p) if p.segments.len() >= 2 => {
+            out.insert(first_segment(p).to_string());
+        }
+        PatternKind::Ident { sub, .. } => walk_pattern(sub.as_deref(), out),
+        PatternKind::Struct { path, fields, .. } => {
+            out.insert(first_segment(path).to_string());
+            fields
+                .iter()
+                .for_each(|f| walk_pattern(f.pattern.as_ref(), out));
+        }
+        PatternKind::TupleStruct { path, elems, .. } => {
+            out.insert(first_segment(path).to_string());
+            elems.iter().for_each(|p| walk_pattern(Some(p), out));
+        }
+        PatternKind::Tuple { elems, .. } | PatternKind::Or(elems) => {
+            elems.iter().for_each(|p| walk_pattern(Some(p), out));
+        }
+        PatternKind::Range { lo, hi, .. } => {
+            walk_pattern(Some(lo), out);
+            walk_pattern(Some(hi), out);
+        }
+        PatternKind::Literal(_)
+        | PatternKind::Path(_)
+        | PatternKind::Wildcard
+        | PatternKind::Rest => {}
+    }
+}
+
+/// 宏树只收多段路径（`Action::CallTool`）与结构体字面量头（`Quantity {`）—— 与 dhv-ts 同口径
+fn walk_token_tree(tokens: &[TokenTree], out: &mut Refs) {
+    let ident_before = |i: usize| -> Option<&str> {
+        match tokens.get(i.checked_sub(1)?)? {
+            TokenTree::Token(Token::Ident(name), _) => Some(name),
+            _ => None,
+        }
+    };
+    for (i, tree) in tokens.iter().enumerate() {
+        match tree {
+            TokenTree::Token(Token::Ident(name), _) => {
+                let is_path = matches!(
+                    (tokens.get(i + 1), tokens.get(i + 2)),
+                    (
+                        Some(TokenTree::Token(Token::Punct(sep), _)),
+                        Some(TokenTree::Token(Token::Ident(_), _))
+                    ) if sep == "::"
+                );
+                if is_path {
+                    out.insert(name.clone());
+                }
+            }
+            TokenTree::Delimited {
+                tokens: inner,
+                delim: Delimiter::Brace,
+                ..
+            } => {
+                if let Some(name) = ident_before(i) {
+                    out.insert(name.to_string());
+                }
+                walk_token_tree(inner, out);
+            }
+            TokenTree::Delimited { tokens: inner, .. } => walk_token_tree(inner, out),
+            TokenTree::Token(_, _) => {}
+        }
+    }
+}
+
+fn walk_fn_like(params: &[Param], ret: Option<&Type>, body: Option<&BlockExpr>, out: &mut Refs) {
+    for prm in params {
+        if let ParamKind::Pattern(pat) = &prm.kind {
+            walk_pattern(Some(pat), out);
+        }
+        walk_type(Some(&prm.ty), out);
+    }
+    walk_type(ret, out);
+    if let Some(body) = body {
+        walk_block(body, out);
+    }
+}
+
+fn walk_block(block: &BlockExpr, out: &mut Refs) {
+    for stmt in &block.stmts {
+        walk_stmt(stmt, out);
+    }
+    walk_expr(block.tail.as_deref(), out);
+}
+
+fn walk_stmt(stmt: &Stmt, out: &mut Refs) {
+    match stmt {
+        Stmt::Let(let_) => {
+            walk_pattern(Some(&let_.pattern), out);
+            walk_type(let_.ty.as_ref(), out);
+            walk_expr(let_.init.as_ref(), out);
+            if let Some(else_block) = &let_.else_block {
+                walk_block(else_block, out);
+            }
+        }
+        Stmt::Item(item) => walk_item(item, out),
+        Stmt::Expr { expr, .. } => walk_expr(Some(expr), out),
+        Stmt::Empty(_) => {}
+    }
+}
+
+fn walk_expr(expr: Option<&Expr>, out: &mut Refs) {
+    let Some(expr) = expr else { return };
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Native(_) => {}
+        // 多段路径表达式（`Action::Stop` / `Prompt::new`）的首段是类型命名空间
+        ExprKind::Path(p) if p.segments.len() >= 2 => {
+            out.insert(first_segment(p).to_string());
+        }
+        ExprKind::Path(_) => {}
+        ExprKind::Binary { lhs, rhs, .. } => {
+            walk_expr(Some(lhs), out);
+            walk_expr(Some(rhs), out);
+        }
+        ExprKind::Unary { operand, .. } => walk_expr(Some(operand), out),
+        ExprKind::Call { callee, args } => {
+            walk_expr(Some(callee), out);
+            args.iter().for_each(|a| walk_expr(Some(a), out));
+        }
+        ExprKind::MethodCall {
+            receiver,
+            generic_args,
+            args,
+            ..
+        } => {
+            walk_expr(Some(receiver), out);
+            for arg in generic_args {
+                if let GenericArg::Type(t) = arg {
+                    walk_type(Some(t), out);
+                }
+            }
+            args.iter().for_each(|a| walk_expr(Some(a), out));
+        }
+        ExprKind::Field { base, .. } => walk_expr(Some(base), out),
+        ExprKind::Index { base, index } => {
+            walk_expr(Some(base), out);
+            walk_expr(Some(index), out);
+        }
+        ExprKind::Slice { base, range } => {
+            walk_expr(Some(base), out);
+            walk_expr(range.lo.as_deref(), out);
+            walk_expr(range.hi.as_deref(), out);
+        }
+        ExprKind::Range(range) => {
+            walk_expr(range.lo.as_deref(), out);
+            walk_expr(range.hi.as_deref(), out);
+        }
+        ExprKind::Try(inner) | ExprKind::Await(inner) => walk_expr(Some(inner), out),
+        ExprKind::Cast { expr, ty } => {
+            walk_expr(Some(expr), out);
+            walk_type(Some(ty), out);
+        }
+        ExprKind::Assign { lhs, rhs } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+            walk_expr(Some(lhs), out);
+            walk_expr(Some(rhs), out);
+        }
+        ExprKind::Closure {
+            params, ret, body, ..
+        } => {
+            walk_fn_like(params, ret.as_ref(), None, out);
+            walk_expr(Some(body), out);
+        }
+        ExprKind::If { cond, then, else_ } => {
+            walk_expr(Some(cond), out);
+            walk_block(then, out);
+            walk_expr(else_.as_deref(), out);
+        }
+        ExprKind::IfLet {
+            pattern,
+            expr,
+            then,
+            else_,
+        } => {
+            walk_pattern(Some(pattern), out);
+            walk_expr(Some(expr), out);
+            walk_block(then, out);
+            walk_expr(else_.as_deref(), out);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            walk_expr(Some(scrutinee), out);
+            for arm in arms {
+                walk_pattern(Some(&arm.pattern), out);
+                walk_expr(arm.guard.as_ref(), out);
+                walk_expr(Some(&arm.body), out);
+            }
+        }
+        ExprKind::Loop { body, .. }
+        | ExprKind::While { body, .. }
+        | ExprKind::WhileLet { body, .. }
+        | ExprKind::For { body, .. }
+        | ExprKind::AsyncBlock { body, .. } => walk_block(body, out),
+        ExprKind::Block(block) => walk_block(block, out),
+        ExprKind::Break { value, .. } => walk_expr(value.as_deref(), out),
+        ExprKind::Return(value) => walk_expr(value.as_deref(), out),
+        ExprKind::Tuple(items) | ExprKind::Array(items) => {
+            items.iter().for_each(|e| walk_expr(Some(e), out));
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            walk_expr(Some(elem), out);
+            walk_expr(Some(count), out);
+        }
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
+            out.insert(first_segment(path).to_string());
+            fields.iter().for_each(|f| walk_expr(f.value.as_ref(), out));
+            walk_expr(spread.as_deref(), out);
+        }
+        ExprKind::Macro { args, .. } => walk_token_tree(&args.tokens, out),
+        ExprKind::Continue { .. } => {}
+    }
+}
+
+fn walk_item(item: &Item, out: &mut Refs) {
+    match item {
+        Item::Struct(s) => match &s.kind {
+            StructKind::Named(fields) | StructKind::Tuple(fields) => {
+                fields.iter().for_each(|f| walk_type(Some(&f.ty), out));
+            }
+            StructKind::Unit => {}
+        },
+        Item::Enum(e) => {
+            for v in &e.variants {
+                match &v.fields {
+                    StructKind::Named(fields) | StructKind::Tuple(fields) => {
+                        fields.iter().for_each(|f| walk_type(Some(&f.ty), out));
+                    }
+                    StructKind::Unit => {}
+                }
+            }
+        }
+        Item::Trait(t) => {
+            for ti in &t.items {
+                match ti {
+                    TraitItem::FnSig(sig) => walk_fn_like(&sig.params, sig.ret.as_ref(), None, out),
+                    TraitItem::Fn(f) => {
+                        walk_fn_like(&f.params, f.ret.as_ref(), f.body.as_ref(), out)
+                    }
+                    TraitItem::Const(c) => {
+                        walk_type(Some(&c.ty), out);
+                        walk_expr(Some(&c.value), out);
+                    }
+                    TraitItem::TypeAlias(a) => walk_type(Some(&a.ty), out),
+                }
+            }
+        }
+        Item::Impl(i) => {
+            if let Some(trait_ty) = &i.trait_ty {
+                walk_type(Some(trait_ty), out);
+            }
+            walk_type(Some(&i.self_ty), out);
+            for it in &i.items {
+                match it {
+                    ImplItem::Fn(f) => {
+                        walk_fn_like(&f.params, f.ret.as_ref(), f.body.as_ref(), out);
+                    }
+                    ImplItem::Const(c) => {
+                        walk_type(Some(&c.ty), out);
+                        walk_expr(Some(&c.value), out);
+                    }
+                    ImplItem::TypeAlias(a) => walk_type(Some(&a.ty), out),
+                }
+            }
+        }
+        Item::Fn(f) => walk_fn_like(&f.params, f.ret.as_ref(), f.body.as_ref(), out),
+        Item::Const(c) => {
+            walk_type(Some(&c.ty), out);
+            walk_expr(Some(&c.value), out);
+        }
+        Item::TypeAlias(a) => walk_type(Some(&a.ty), out),
+        // graph 脚手架是通用插件注册表 / 循环骨架，类型名只出现在镜像注释里，不参与接线
+        Item::Graph(_)
+        | Item::StaticResource(_)
+        | Item::Import(_)
+        | Item::Export(_)
+        | Item::MacroRules(_)
+        | Item::MacroCall { .. } => {}
+    }
+}
+
 impl Scale {
     pub fn from_mode(mode: &ScaleMode) -> Self {
         match mode {
@@ -76,13 +413,14 @@ pub trait CodegenBackend {
             self.lang()
         ))
     }
-    /// 投射前的文件上下文（目标路径 + 程序级函数/常量所在文件 + 带数据枚举名）。
-    /// 需要「文件级」信息的后端覆写（Java：顶层 fn/const 要包进与文件同名的持有类，
-    /// 跨文件调用要限定持有类名 —— 默认包无法 static import）。
+    /// 投射前的文件上下文（目标路径 + 全程序投射登记表 + 带数据枚举名）。
+    /// 需要「文件级」信息的后端覆写：跨文件类型接线（Java：顶层 fn/const 要包进与文件同名
+    /// 的持有类，跨文件调用要限定持有类名 —— 默认包无法 static import；dart / zig / d /
+    /// nim / crystal / fsharp / ocaml：签名引用的类型在别的文件，必须显式导入）。
     fn set_file_context(
         &self,
         _target_path: &str,
-        _homes: &BTreeMap<String, String>,
+        _projections: &Projections,
         _data_enums: &std::collections::BTreeSet<String>,
     ) {
     }
@@ -191,9 +529,19 @@ pub struct CodegenContext {
     /// FileId → (路径, 源码)：0 = 根文件，1.. = 依赖模块（linker 同序）。
     /// 用于把项的真实 span 还原成围栏的「文件:行」与 HSL 源镜像。
     pub file_sources: Vec<(String, String)>,
+    /// 全程序 AST 项（入口文件顶层，export 已解包前的原样）。跨文件内联的事实源：
+    /// cpp 后端把被签名引用、但未单独投射的类型按 AST 原地内联（ODR 兼容，与 dhv-ts 的
+    /// `allTypes` 兜底同思路）。
+    pub all_items: Vec<Item>,
 }
 
 impl CodegenContext {
+    /// 按名查全程序 AST 里的顶层项（cpp 内联兜底用）
+    pub fn find_item(&self, name: &str) -> Option<&Item> {
+        self.all_items
+            .iter()
+            .find(|i| i.name().map(|n| n.name == name).unwrap_or(false))
+    }
     /// 项在围栏里的源位置：真实模块文件 + 真实行号（此前恒为入口文件第 1 行）
     pub fn source_ref_of(&self, item: &Item, block: &str) -> SourceRef {
         let span = item.span();
@@ -276,6 +624,14 @@ impl CodegenContext {
             backends,
             consts: BTreeMap::new(),
             file_sources,
+            all_items: ast
+                .items
+                .iter()
+                .filter_map(|top| match top {
+                    TopLevel::Item(item) => Some(item.clone()),
+                    _ => None,
+                })
+                .collect(),
         };
         ctx.collect_consts(ast);
         ctx
@@ -385,17 +741,15 @@ impl CodegenContext {
             }
         }
 
-        // 文件级上下文（Java）：程序级函数/常量名 → 所在文件的类名（文件 stem）；
-        // 带数据的枚举（sealed interface + record 形态）—— 供变体构造/模式按类型处理。
-        let mut java_homes: BTreeMap<String, String> = BTreeMap::new();
+        // 文件级上下文：全程序投射登记表（语言 → 项名 → 物理路径），供后端做跨文件接线
+        // （Java 据此限定持有类名；dart / zig / d / nim / crystal / fsharp / ocaml 据此生成
+        // 导入行）；带数据的枚举（sealed interface + record 形态）—— 供变体构造 / 模式按类型处理。
+        let mut projections = Projections::new();
         for p in &all_projections {
-            if p.lang.name == "java" {
-                let stem = std::path::Path::new(&p.path)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                java_homes.insert(p.target.last().name.clone(), stem);
-            }
+            projections
+                .entry(p.lang.name.clone())
+                .or_default()
+                .insert(p.target.last().name.clone(), p.path.clone());
         }
         let mut data_enums: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for top in &file.items {
@@ -440,7 +794,7 @@ impl CodegenContext {
                 Item::Export(exported) => &exported.item,
                 other => other,
             };
-            backend.set_file_context(&proj.path, &java_homes, &data_enums);
+            backend.set_file_context(&proj.path, &projections, &data_enums);
             let result = match eff_item {
                 Item::StaticResource(res) => backend.emit_static_resource(self, res),
                 _ => backend.emit_item(self, eff_item),
@@ -480,5 +834,66 @@ impl CodegenContext {
         } else {
             Err(errors)
         }
+    }
+}
+
+#[cfg(test)]
+mod type_refs_tests {
+    use super::*;
+
+    /// 走查规则：类型位置、多段路径、结构体字面量、模式、trait impl 两侧都算引用；
+    /// 单段路径（绑定 / 裸函数名）与 graph 不算。
+    /// 解析与走查都在大栈线程里跑：测试线程默认栈放不下「match + 宏调用」这种函数的
+    /// 递归下降深度（CLI 主线程 8 MB 栈无此问题，真实管线走子进程，不受影响）。
+    #[test]
+    fn type_refs_follow_the_dhv_ts_collection_rules() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(type_refs_collection_rules)
+            .expect("起大栈线程")
+            .join()
+            .expect("走查不应 panic");
+    }
+
+    fn type_refs_collection_rules() {
+        let src = r#"
+            struct Prompt { system: String }
+            enum Action { CallTool { name: String }, Stop }
+            trait Provider { fn generate(&self, p: Prompt) -> Result<String, String>; }
+            impl Provider for Prompt {
+                fn generate(&self, p: Prompt) -> String { String::from("x") }
+            }
+            fn describe(action: Action, other: Prompt) -> String {
+                let p = Prompt { system: String::from("a") };
+                match action {
+                    Action::CallTool { name } => format!("{}", name),
+                    Action::Stop => String::from("stop"),
+                    _ => other.system.clone(),
+                }
+            }
+            const K: i64 = 3;
+        "#;
+        let file = crate::parser::parse(0, src).unwrap_or_else(|d| panic!("解析失败：{d:?}"));
+        let mut fn_refs = Vec::new();
+        let mut impl_refs = Vec::new();
+        let mut const_refs = Vec::new();
+        let mut struct_refs = Vec::new();
+        for top in &file.items {
+            if let TopLevel::Item(item) = top {
+                match item {
+                    Item::Fn(_) => fn_refs = type_refs(item).into_iter().collect(),
+                    Item::Impl(_) => impl_refs = type_refs(item).into_iter().collect(),
+                    Item::Const(_) => const_refs = type_refs(item).into_iter().collect(),
+                    Item::Struct(_) => struct_refs = type_refs(item).into_iter().collect(),
+                    _ => {}
+                }
+            }
+        }
+        // 形参类型 + 结构体字面量 + 多段路径（String::from）+ 结构体模式
+        assert_eq!(fn_refs, ["Action", "Prompt", "String"]);
+        // trait impl 两侧 + 方法签名与函数体
+        assert_eq!(impl_refs, ["Prompt", "Provider", "String"]);
+        assert_eq!(const_refs, ["i64"]);
+        assert_eq!(struct_refs, ["String"]);
     }
 }

@@ -62,17 +62,29 @@ fn current_loop_label() -> Option<String> {
     LOOP_LABELS.with(|s| s.borrow().last().cloned())
 }
 
-/// 由 mod.rs 在投射每个文件前设置
+/// 由 mod.rs 在投射每个文件前设置：程序级函数 / 常量名 → 其所在 Java 文件的类名
 pub fn set_file_context(
     target_path: &str,
-    homes: &BTreeMap<String, String>,
+    projections: &crate::codegen::Projections,
     data_enums: &std::collections::BTreeSet<String>,
 ) {
     let holder = java_class_name(target_path);
+    let homes = projections
+        .get("java")
+        .map(|m| {
+            m.iter()
+                .filter_map(|(name, path)| {
+                    std::path::Path::new(path)
+                        .file_stem()
+                        .map(|s| (name.clone(), s.to_string_lossy().into_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     FILE_CTX.with(|c| {
         *c.borrow_mut() = FileCtx {
             holder,
-            homes: homes.clone(),
+            homes,
             data_enums: data_enums.clone(),
         }
     });
@@ -124,10 +136,10 @@ impl CodegenBackend for JavaBackend {
     fn set_file_context(
         &self,
         target_path: &str,
-        homes: &BTreeMap<String, String>,
+        projections: &crate::codegen::Projections,
         data_enums: &std::collections::BTreeSet<String>,
     ) {
-        set_file_context(target_path, homes, data_enums);
+        set_file_context(target_path, projections, data_enums);
     }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {

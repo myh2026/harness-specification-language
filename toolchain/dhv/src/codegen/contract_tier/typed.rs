@@ -8,23 +8,13 @@
 // 旧 contract.rs 模板。
 // ============================================================================
 
-use super::Cx;
+use super::{Cx, Emitted};
 use crate::ast::Item;
 
 /// 本组已移植的语言（空 = 全部回落旧模板）
 pub(super) const LANGS: &[&str] = &[];
 
-/// 文件级前导：围栏之前必须最先出现的内容（VB 的 `Module Dhv<Stem>` …）
-pub(super) fn file_preamble(_cx: &Cx) -> String {
-    String::new()
-}
-
-/// 单个逻辑项的声明（围栏内的正文）
-pub(super) fn emit_item(_cx: &Cx, _item: &Item) -> Result<String, String> {
+/// 投射一个逻辑项：围栏外的文件级前导 / 收尾 + 围栏内的声明正文
+pub(super) fn emit_item(_cx: &Cx, _item: &Item) -> Result<Emitted, String> {
     Err("typed 组契约打印器尚未移植任何语言".into())
-}
-
-/// 文件级收尾：围栏之后的内容（VB 的 `End Module` …）
-pub(super) fn file_postscript(_cx: &Cx) -> String {
-    String::new()
 }

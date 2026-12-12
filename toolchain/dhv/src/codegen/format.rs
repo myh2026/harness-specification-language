@@ -328,10 +328,33 @@ fn find_program(name: &str) -> Option<PathBuf> {
     roots.into_iter().find_map(|root| hit(&root))
 }
 
-/// 组装格式化器进程。`.cmd` / `.bat` 垫片由 std 原生处理（2024 年 BatBadBut 修复之后的
-/// std：自动经 `cmd.exe /e:ON /v:OFF /d /c` 转发并转义 `%` / `!` / 引号），
-/// 这里不自己拼命令行
-fn build_command(program: &Path, argv: &[String], cwd: &Path, piped_stdin: bool) -> Command {
+/// 校验一条待执行的格式化器命令（信任边界：命令来自仓库内的 formatters.tsv，
+/// 程序名经 find_program 在 PATH 上解析成已存在的文件；这里是最后一道拒绝）。
+///
+/// 拒绝的内容：
+/// - 程序路径不是已存在的文件（防把裸字串当命令交给系统去搜索）
+/// - 参数含 NUL / CR / LF（会截断或伪造命令行）
+///
+/// 返回 `Err(原因)` 时调用方如实记 `error`，不执行任何进程。
+fn validate_formatter_invocation(program: &Path, argv: &[String]) -> Result<(), String> {
+    if !program.is_file() {
+        return Err(format!("格式化器不是已存在的文件：{}", program.display()));
+    }
+    for arg in argv {
+        if arg.contains(['\0', '\n', '\r']) {
+            return Err(format!(
+                "格式化器参数含控制字符（拒绝执行）：{}",
+                arg.escape_debug()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 组装格式化器进程（已通过 [`validate_formatter_invocation`] 的命令）。
+/// `.cmd` / `.bat` 垫片由 std 原生处理（2024 年 BatBadBut 修复之后的 std：自动经
+/// `cmd.exe /e:ON /v:OFF /d /c` 转发并转义 `%` / `!` / 引号），这里不自己拼命令行
+fn formatter_process(program: &Path, argv: &[String], cwd: &Path, piped_stdin: bool) -> Command {
     let stdin = if piped_stdin {
         Stdio::piped()
     } else {
@@ -478,16 +501,24 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
         let _ = std::fs::write(abs, &before);
     };
 
-    // 依次取备选程序里 PATH 上的第一个；都不在 = None（如实记 missing）
-    let spawn_first =
-        |programs: &[&str], argv: &[String], piped_stdin: bool| -> std::io::Result<Option<Child>> {
-            let Some(program) = programs.iter().find_map(|p| find_program(p)) else {
-                return Ok(None);
-            };
-            build_command(&program, argv, &cwd, piped_stdin)
-                .spawn()
-                .map(Some)
+    // 依次取备选程序里 PATH 上的第一个；都不在 = None（如实记 missing）。
+    // 信任边界：程序与参数来自仓库内的 formatters.tsv（include_str!），解析结果必须先过
+    // validate_formatter_invocation 才允许执行 —— 不可信输入（控制字符 / 非文件路径）一律拒绝。
+    let spawn_first = |programs: &[&str],
+                       argv: &[String],
+                       piped_stdin: bool|
+     -> Result<Option<Child>, (bool, String)> {
+        let Some(program) = programs.iter().find_map(|p| find_program(p)) else {
+            return Ok(None);
         };
+        if let Err(reason) = validate_formatter_invocation(&program, argv) {
+            return Err((false, reason));
+        }
+        formatter_process(&program, argv, &cwd, piped_stdin)
+            .spawn()
+            .map(Some)
+            .map_err(|e| (true, e.to_string()))
+    };
     let mut child = match spawn_first(&programs, &argv, spec.mode == Mode::Stdin) {
         Ok(Some(child)) => child,
         Ok(None) => {
@@ -496,7 +527,8 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
                 format!("PATH 上未找到 {}", programs.join(" / ")),
             )
         }
-        Err(e) => return fail(FormatStatus::Error, e.to_string()),
+        // (是否启动失败, 原因)：启动失败记 Error，校验拒绝同样记 Error
+        Err((_, reason)) => return fail(FormatStatus::Error, reason),
     };
     // stdin 模式：独立线程喂入（子进程不读 stdin 时也不会卡住写端）
     if spec.mode == Mode::Stdin {
@@ -565,9 +597,9 @@ pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> Forma
                     format!("PATH 上未找到 {}（收尾步）", post_programs.join(" / ")),
                 );
             }
-            Err(e) => {
+            Err((_, reason)) => {
                 restore();
-                return fail(FormatStatus::Error, e.to_string());
+                return fail(FormatStatus::Error, reason);
             }
         };
         let post_out = match wait_with_timeout(post_child, timeout) {
@@ -732,7 +764,7 @@ mod tests {
 
     #[test]
     fn plain_commands_keep_program_args_and_cwd() {
-        let cmd = build_command(
+        let cmd = formatter_process(
             Path::new("gofmt"),
             &["-w".to_string(), "a b.go".to_string()],
             Path::new("out/dir"),
@@ -748,24 +780,17 @@ mod tests {
     }
 
     #[test]
-    fn batch_shims_are_passed_through_to_std_unquoted() {
-        // `.cmd` / `.bat` 的转发与转义交给 std（BatBadBut 修复后的原生支持）：
-        // 这里只保证程序名与参数原样进入 Command，不自作主张拼命令行
-        let cmd = build_command(
-            Path::new(r"C:\tools\node_modules\.bin\prettier.cmd"),
-            &["--write".to_string(), "say \"hi\"".to_string()],
-            Path::new("."),
-            false,
-        );
-        assert_eq!(
-            cmd.get_program().to_string_lossy(),
-            r"C:\tools\node_modules\.bin\prettier.cmd"
-        );
-        let args: Vec<_> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, ["--write", "say \"hi\""]);
+    fn trust_boundary_rejects_non_files_and_control_characters() {
+        // 程序必须是已存在的文件：裸字串（交给系统去 PATH 搜索）一律拒绝
+        let exe = std::env::current_exe().expect("测试二进制路径");
+        assert!(validate_formatter_invocation(&exe, &["--version".to_string()]).is_ok());
+        assert!(validate_formatter_invocation(Path::new("gofmt"), &[]).is_err());
+        // 参数不得含 NUL / CR / LF（可截断或伪造命令行）
+        for bad in ["a\0b", "a\nb", "a\rb"] {
+            let err = validate_formatter_invocation(&exe, &[bad.to_string()])
+                .expect_err("控制字符必须被拒绝");
+            assert!(err.contains("控制字符"), "{err}");
+        }
     }
 
     #[cfg(windows)]

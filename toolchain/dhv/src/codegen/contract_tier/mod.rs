@@ -27,6 +27,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use super::{CodegenBackend, CodegenContext};
 use crate::ast::*;
@@ -83,54 +84,61 @@ pub mod shell;
 pub mod typed;
 
 thread_local! {
-    /// 当前生成文件的目标 stem（trait 的 emit_item 不带目标路径，线程局部传递）
-    static TARGET_STEM: RefCell<String> = const { RefCell::new(String::new()) };
+    /// 当前生成文件的上下文（trait 的 emit_item / file_preamble 不带目标路径，线程局部传递）：
+    /// 目标路径、本语言的投射登记表（项名 → 物理路径）、本次投射算出的文件级前后缀
+    static FILE: RefCell<FileState> = const {
+        RefCell::new(FileState {
+            path: String::new(),
+            homes: BTreeMap::new(),
+            emitted: None,
+        })
+    };
 }
 
-fn set_target_stem(target_path: &str) {
-    let stem = std::path::Path::new(target_path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    TARGET_STEM.with(|c| *c.borrow_mut() = stem);
+/// 当前生成文件的状态（线程局部）
+struct FileState {
+    /// 目标物理路径（如 `gen/fsharp/Action.fs`）
+    path: String,
+    /// 本语言的投射登记表：项名 → 物理路径
+    homes: BTreeMap<String, String>,
+    /// 本次投射的文件级前后缀（emit_item 算出，file_preamble / file_postscript 取用）
+    emitted: Option<Emitted>,
 }
 
-fn target_stem() -> String {
-    TARGET_STEM.with(|c| c.borrow().clone())
+/// 一个投射文件的完整产物
+#[derive(Clone, Default)]
+pub(crate) struct Emitted {
+    /// 围栏之前：语言强制最先出现的语句（php 的 `<?php`、bash 的 shebang、F# 的 module …）
+    /// 与跨文件导入行。位于可编辑区之外
+    pub preamble: String,
+    /// 围栏之内的正文：该项的声明
+    pub body: String,
+    /// 围栏之后：VB 的 `End Module`、perl 的 `1;` …
+    pub postscript: String,
 }
 
-/// 一组语言的入口：三个函数同一种签名，分发表按语言 id 查表
+/// 一组语言的入口：同一种签名的投射函数，分发表按语言 id 查表
 struct Group {
     langs: &'static [&'static str],
-    preamble: fn(&Cx) -> String,
-    emit_item: fn(&Cx, &Item) -> Result<String, String>,
-    postscript: fn(&Cx) -> String,
+    emit_item: fn(&Cx, &Item) -> Result<Emitted, String>,
 }
 
 static GROUPS: &[Group] = &[
     Group {
         langs: script::LANGS,
-        preamble: script::file_preamble,
         emit_item: script::emit_item,
-        postscript: script::file_postscript,
     },
     Group {
         langs: shell::LANGS,
-        preamble: shell::file_preamble,
         emit_item: shell::emit_item,
-        postscript: shell::file_postscript,
     },
     Group {
         langs: typed::LANGS,
-        preamble: typed::file_preamble,
         emit_item: typed::emit_item,
-        postscript: typed::file_postscript,
     },
     Group {
         langs: ml::LANGS,
-        preamble: ml::file_preamble,
         emit_item: ml::emit_item,
-        postscript: ml::file_postscript,
     },
 ];
 
@@ -150,6 +158,11 @@ impl ContractBackend {
             legacy: LegacyBackend::new(spec),
         }
     }
+
+    /// 本后端语言的投射登记表：项名 → 物理路径
+    fn homes(&self, projections: &super::Projections) -> BTreeMap<String, String> {
+        projections.get(self.spec.id).cloned().unwrap_or_default()
+    }
 }
 
 impl CodegenBackend for ContractBackend {
@@ -160,32 +173,51 @@ impl CodegenBackend for ContractBackend {
     fn set_file_context(
         &self,
         target_path: &str,
-        _homes: &std::collections::BTreeMap<String, String>,
+        projections: &super::Projections,
         _data_enums: &std::collections::BTreeSet<String>,
     ) {
-        set_target_stem(target_path);
+        FILE.with(|f| {
+            *f.borrow_mut() = FileState {
+                path: target_path.to_string(),
+                homes: self.homes(projections),
+                emitted: None,
+            }
+        });
     }
 
     fn file_preamble(&self, _ctx: &CodegenContext, _target_path: &str) -> String {
-        let cx = Cx::new(&self.spec, &target_stem());
-        group_of(self.spec.id)
-            .map(|g| (g.preamble)(&cx))
-            .unwrap_or_default()
+        FILE.with(|f| {
+            f.borrow()
+                .emitted
+                .as_ref()
+                .map(|e| e.preamble.clone())
+                .unwrap_or_default()
+        })
     }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
-        let cx = Cx::new(&self.spec, &target_stem());
         match group_of(self.spec.id) {
-            Some(g) => (g.emit_item)(&cx, item),
-            None => self.legacy.emit_item(ctx, item),
+            Some(g) => {
+                let cx = Cx::current(&self.spec);
+                let emitted = (g.emit_item)(&cx, item)?;
+                FILE.with(|f| f.borrow_mut().emitted = Some(emitted.clone()));
+                Ok(emitted.body)
+            }
+            None => {
+                FILE.with(|f| f.borrow_mut().emitted = None);
+                self.legacy.emit_item(ctx, item)
+            }
         }
     }
 
     fn file_postscript(&self, _ctx: &CodegenContext, _target_path: &str) -> String {
-        let cx = Cx::new(&self.spec, &target_stem());
-        group_of(self.spec.id)
-            .map(|g| (g.postscript)(&cx))
-            .unwrap_or_default()
+        FILE.with(|f| {
+            f.borrow()
+                .emitted
+                .as_ref()
+                .map(|e| e.postscript.clone())
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -196,16 +228,58 @@ impl CodegenBackend for ContractBackend {
 /// 契约层打印上下文
 pub(crate) struct Cx {
     pub lang: LangSpec,
-    /// 本文件的目标 stem（如 `Prompt`）；按目标路径取
+    /// 本文件的目标物理路径（如 `gen/fsharp/Action.fs`）
+    pub path: String,
+    /// 本文件的目标 stem（如 `Action`）
     pub stem: String,
+    /// 本语言的投射登记表：项名 → 物理路径（跨文件接线用）
+    pub homes: BTreeMap<String, String>,
 }
 
 impl Cx {
-    pub fn new(lang: &LangSpec, stem: &str) -> Self {
+    /// 取当前生成文件的上下文（mod.rs 在投射前经 set_file_context 设置）
+    fn current(lang: &LangSpec) -> Self {
+        FILE.with(|f| {
+            let f = f.borrow();
+            let stem = std::path::Path::new(&f.path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Self {
+                lang: *lang,
+                path: f.path.clone(),
+                stem,
+                homes: f.homes.clone(),
+            }
+        })
+    }
+
+    /// 单测用：不经线程局部上下文，直接构造一个「位于 `stem` 文件」的打印上下文
+    #[cfg(test)]
+    pub(crate) fn for_test(lang: &str, stem: &str) -> Self {
         Self {
-            lang: *lang,
+            lang: *langs::resolve(lang).expect("语言已注册"),
+            path: format!("gen/{lang}/{stem}.x"),
             stem: stem.to_string(),
+            homes: BTreeMap::new(),
         }
+    }
+
+    /// 本项引用、且已投射到本语言**另一个文件**的类型：(类型名, 那个文件的路径)，按类型名
+    /// 排序。与 dhv-ts importHeaderForTypeDeps 的收集规则同构 —— 各语言打印器据此生成
+    /// 自己的导入行（d 的 `import x : T;`、nim 的 `from x import T`、F# 的 `open XTypes` …）。
+    pub fn foreign_types(&self, item: &Item) -> Vec<(String, String)> {
+        let own = item.name().map(|n| n.name.as_str()).unwrap_or_default();
+        super::type_refs(item)
+            .into_iter()
+            .filter(|name| name != own)
+            .filter_map(|name| {
+                self.homes
+                    .get(&name)
+                    .filter(|path| **path != self.path)
+                    .map(|path| (name, path.clone()))
+            })
+            .collect()
     }
 
     pub fn id(&self) -> &'static str {
@@ -808,7 +882,7 @@ mod tests {
     use super::*;
 
     fn cx(lang: &str, stem: &str) -> Cx {
-        Cx::new(langs::resolve(lang).expect("语言已注册"), stem)
+        Cx::for_test(lang, stem)
     }
 
     fn path(name: &str, args: &[&str]) -> Type {
