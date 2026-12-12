@@ -3,27 +3,36 @@
 # scripts/quality-gate.sh —— 提交 / 推送前必须跑的质量门禁（单一入口）
 # ============================================================================
 # 用法：
-#   bash scripts/quality-gate.sh fast    # 提交前（约 1–2 分钟；默认）
-#   bash scripts/quality-gate.sh full    # 推送前 / CI（约 20 分钟，含全部测试套件）
+#   bash scripts/quality-gate.sh fast    # 提交前（约 1–3 分钟；默认）
+#   bash scripts/quality-gate.sh full    # 推送前（本机约 1 小时；含全部测试套件）
 #
 # 全部检查都是「现成的官方工具」，本脚本只按顺序调用、不做等价实现：
 #   uv lock --check · reuse lint · ruff check/format · mypy --strict · pytest(100% 分支覆盖)
 #   prettier/ESLint（TS）· test-quality · markdownlint-cli2 · yamllint · actionlint ·
-#   zizmor（工作流安全审计）· cargo fmt --check · cargo clippy -D warnings
-# full 额外：供应链审计（cargo-deny · pip-audit · bun audit · gitleaks）· cargo test ·
-#   conformance（双引擎对拍）· run-all（256 例）· 38 语言生成物矩阵（--strict）
+#   zizmor（工作流安全审计）· 仓库脚本 shellcheck · cargo fmt --check ·
+#   cargo clippy -D warnings
+# full 额外：供应链审计（cargo-deny · pip-audit · bun audit · gitleaks）· dhv release
+#   构建 · cargo test · conformance（双引擎对拍）· run-all（257 例）· 38 语言生成物矩阵
+#   （四语料 × ts / rust 双车道，棘轮基线）
 #
 # 本脚本也是 CI 的 quality / supply-chain job 的入口：本地与 CI 是同一份清单。
 #
 # 环境变量（全部可选）：
-#   HSL_HQ_TOOLS_ROOT  工具链根（矩阵 / 校验包用到的 jar / 可执行目录）
-#   HSL_HQ_TOOLS       jar / phar 所在根（HSL_HQ_TOOLS_ROOT/hq）
+#   HSL_HQ_TOOLS_ROOT  工具链根（矩阵 / 校验包用到的可执行目录）
+#   HSL_HQ_TOOLS       jar / phar 所在根
+#     两者未设置时取本仓库的本地 git 配置（不入库；钩子与手工运行共用同一份）：
+#       git config hsl.toolsRoot D:/cccp/hsl-build
+#       git config hsl.tools      D:/cccp/hsl-build/hq
 #   UV_*               uv 的缓存 / 安装目录（本仓库约定全部落在 D 盘）
 # ============================================================================
 set -euo pipefail
 
 MODE="${1:-fast}"
-ROOT="$(git rev-parse --show-toplevel)"
+# 根路径取 POSIX 形式（/d/...），不用 git rev-parse 在 Windows 上给出的 D:/... 形式：
+# Git Bash 只会把 POSIX 路径正确转换后交给原生子进程（bun / uv / cargo）。D:/ 形式
+# 拼进 PATH 后在盘符冒号处被切断，仓库的 .venv/Scripts 实际没挂上 —— run-all 里的
+# ruff 断言于是被当成「ruff 未安装」跳过。
+ROOT="$(cd "$(git rev-parse --show-toplevel)" && pwd)"
 cd "$ROOT"
 
 step() { printf '\n=== %s\n' "$*"; }
@@ -76,10 +85,6 @@ step "test-quality --strict（测试代码质量门禁）"
 step "markdownlint-cli2"
 ./toolchain/node_modules/.bin/markdownlint-cli2
 
-# ---- 4. 文档 / 配置 ---------------------------------------------------------
-step "markdownlint-cli2"
-./toolchain/node_modules/.bin/markdownlint-cli2
-
 step "yamllint（GitHub Actions 工作流）"
 $UV yamllint .github
 
@@ -109,10 +114,24 @@ step "cargo clippy -D warnings"
 
 # ---- 6. full 模式：供应链审计 + 全部测试套件 + 生成物矩阵 --------------------
 if [ "$MODE" = "full" ]; then
+  # 工具链根：环境变量优先，缺省读本地 git 配置（hsl.toolsRoot / hsl.tools）。漏设的
+  # 代价是矩阵阶段把几十个工具报成「缺席」，而且要到最后一个阶段才暴露 —— 开头先说明
+  HSL_HQ_TOOLS_ROOT="${HSL_HQ_TOOLS_ROOT:-$(git config --get hsl.toolsRoot || true)}"
+  HSL_HQ_TOOLS="${HSL_HQ_TOOLS:-$(git config --get hsl.tools || true)}"
+  if [ -z "$HSL_HQ_TOOLS_ROOT" ]; then
+    printf '⚠ 未设置工具链根（HSL_HQ_TOOLS_ROOT 或 git config hsl.toolsRoot）：矩阵阶段的工具链目录不会并入 PATH\n'
+  fi
+
   step "供应链审计（cargo-deny · pip-audit · bun audit · gitleaks）"
   # 退出码 2 = 有工具缺席（本地没装全，逐项打印过「跳过」），不算门禁失败；
   # 退出码 1 = 真有审计失败 → 门禁失败。CI 的 supply-chain job 直接跑脚本本体（缺席即失败）
   HSL_SC_OPTIONAL=1 bash scripts/supply-chain.sh || [ "$?" -eq 2 ]
+
+  step "dhv release 构建（对拍 / rust 车道用当前源码）"
+  # rust 车道、双引擎对拍、run-all 的双端码集合用例都从 toolchain/dhv/target/release
+  # 取 dhv：先按当前源码构建（cargo 自己判断新鲜度），不拿旧二进制得出假结论。落点固定
+  # 在那个位置 —— 消费者写死的就是它 —— 所以不吃 CARGO_TARGET_DIR 的重定向。
+  ( cd toolchain/dhv && unset CARGO_TARGET_DIR && cargo build --release "${CARGO_NET[@]}" )
 
   step "cargo test（Rust 引擎）"
   ( cd toolchain/dhv && cargo test "${CARGO_NET[@]}" )
@@ -123,17 +142,15 @@ if [ "$MODE" = "full" ]; then
   step "run-all（HSL 严格测试套件）"
   bun toolchain/tests/hsl/run-all.ts
 
-  # 38 语言生成物矩阵：四份官方语料 × ts 车道（dhv-ts 引擎），棘轮模式 ——
-  # tests/hq-baseline.json 记录了本机确实装不上的工具（objectivec 无 Foundation SDK 等），
-  # 任何「基线外」的新失败或缺席都会让门禁失败。
-  # rust 车道（dhv 编译器的生成器）仍在追平 ts 车道，单独用
-  #   cd scripts && uv run python -m hq --lane rust …
-  # 查看；追平后并入此处。--strict 模式留给装齐 38 语言工具的 CI 容器矩阵。
-  step "38 语言生成物矩阵（四语料 × ts 车道，棘轮基线）"
+  # 38 语言生成物矩阵：四份官方语料 × 双车道（dhv-ts 解释器 / dhv 编译器），棘轮模式 ——
+  # tests/hq-baseline.json 只记录本机确实装不上的工具（objectivec 无 Foundation SDK 等），
+  # 任何「基线外」的新失败或缺席都会让门禁失败。--strict 模式留给装齐 38 语言工具的
+  # CI 容器矩阵（.github/workflows/language-containers.yml）。
+  step "38 语言生成物矩阵（四语料 × ts / rust 双车道，棘轮基线）"
   EXTRA=()
-  [ -n "${HSL_HQ_TOOLS_ROOT:-}" ] && EXTRA+=(--tools-root "$HSL_HQ_TOOLS_ROOT")
-  [ -n "${HSL_HQ_TOOLS:-}" ] && EXTRA+=(--tools "$HSL_HQ_TOOLS")
-  ( cd scripts && $UV python -m hq --lane ts "${EXTRA[@]}" )
+  [ -n "$HSL_HQ_TOOLS_ROOT" ] && EXTRA+=(--tools-root "$HSL_HQ_TOOLS_ROOT")
+  [ -n "$HSL_HQ_TOOLS" ] && EXTRA+=(--tools "$HSL_HQ_TOOLS")
+  ( cd scripts && $UV python -m hq --lane ts --lane rust "${EXTRA[@]}" )
 fi
 
 printf '\n✓ 质量门禁通过（%s）\n' "$MODE"

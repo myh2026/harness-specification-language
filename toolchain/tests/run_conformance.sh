@@ -33,10 +33,14 @@ PASS_COUNT=0
 FAIL_COUNT=0
 declare -a DISAGREEMENTS=()
 
-if [[ ! -x "$DHV" ]]; then
-  echo "== cargo build (release) =="
-  (cd dhv && cargo build --release) || { echo "dhv 构建失败"; exit 1; }
-fi
+# 每次都构建（cargo 自己判断新鲜度，已是最新的话不到一秒）。此前「二进制存在就跳过
+# 构建」：release 目录里躺着旧产物时，对拍拿旧引擎照样跑出一片假绿。
+# 落点固定为 dhv/target/release —— run_value_conformance.ts / run-all.ts /
+# scripts/hq / scripts/ruff-gate.ts 取二进制的位置都写死在这里，所以不吃
+# CARGO_TARGET_DIR 的重定向。
+echo "== cargo build (release) =="
+(cd dhv && unset CARGO_TARGET_DIR && cargo build --release --locked) \
+  || { echo "dhv 构建失败"; exit 1; }
 
 # 结论: pass / fail（仅看退出码，忽略诊断文案差异）
 conclusion_dhv() { "$DHV" check "$1" >/dev/null 2>&1 && echo pass || echo fail; }

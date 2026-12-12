@@ -7,7 +7,7 @@
 
 ```bash
 bash scripts/quality-gate.sh fast     # 每次 git commit 之前（约 1–2 分钟）
-bash scripts/quality-gate.sh full     # 每次 git push 之前（约 20 分钟，含全部测试套件）
+bash scripts/quality-gate.sh full     # 每次 git push 之前（本机约 1 小时，含全部测试套件）
 ```
 
 仓库已配置 `core.hooksPath=.githooks`，`git commit` 会自动执行 fast 门禁（失败即拒绝提交）；
@@ -15,12 +15,20 @@ bash scripts/quality-gate.sh full     # 每次 git push 之前（约 20 分钟�
 
 fast 门禁覆盖：`uv lock --check`、`reuse lint`、`ruff check`（ALL 规则集）、
 `ruff format --check`、`mypy --strict`、`pytest`（100% 分支覆盖）、`prettier --check`、
-`ESLint`、`test-quality --strict`、`markdownlint-cli2`、`yamllint`、`actionlint`（若安装）、
-`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`。
+`ESLint`、`test-quality --strict`、`markdownlint-cli2`、`yamllint`、`actionlint`、
+`shellcheck`、`zizmor`、`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`。
 
-full 门禁额外覆盖：`cargo test`、`toolchain/tests/run_conformance.sh`（双引擎对拍）、
-`toolchain/tests/hsl/run-all.ts`（HSL 严格测试套件）、38 语言生成物矩阵
-（`scripts/hq`，`--strict`）。
+full 门禁额外覆盖：供应链审计、`cargo build --release`（dhv）、`cargo test`、
+`toolchain/tests/run_conformance.sh`（双引擎对拍）、`toolchain/tests/hsl/run-all.ts`
+（HSL 严格测试套件）、38 语言生成物矩阵（`scripts/hq`，四语料 × ts / rust 双车道，
+棘轮基线见 `tests/hq-baseline.json`；`--strict` 留给装齐工具的 CI 容器矩阵）。
+
+full 的矩阵阶段需要工具链根：环境变量 `HSL_HQ_TOOLS_ROOT` / `HSL_HQ_TOOLS`，未设置时读
+本仓库的本地 git 配置（不入库）：`git config hsl.toolsRoot <工具链根>`、
+`git config hsl.tools <jar / phar 根>`。
+
+dhv 的 release 二进制只认 `toolchain/dhv/target/release`（对拍、矩阵 rust 车道都从那里取）；
+门禁每次都先按当前源码构建，手工跑 rust 车道前也要先 `cargo build --release`。
 
 ## 2. 生成物必须过目标语言的官方门禁
 
