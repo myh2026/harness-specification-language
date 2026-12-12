@@ -1,0 +1,59 @@
+# ============================================================================
+# .github/workflows/language-containers.yml —— 38 语言容器矩阵（官方镜像原生检查）
+# ----------------------------------------------------------------------------
+# 本地 hq 矩阵装不上的工具（crystal / elixir / erlang / julia / nim / swift /
+# ghc / scalac …）在对应语言的官方镜像里跑：TS 引擎先 emit 一次四份语料，
+# 再由 scripts/container-matrix.sh 把产物挂进各语言镜像执行原生检查。
+#
+# 触发：手动（workflow_dispatch）与每周一次。不挂 pull_request —— 容器矩阵是
+# 「补齐验收」，与本地棘轮基线（tests/hq-baseline.json）互补，不阻塞日常 PR。
+# ============================================================================
+name: 容器语言矩阵
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1" # 每周一 03:00 UTC
+
+permissions: {}
+
+concurrency:
+  group: language-containers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  containers:
+    name: 语言容器 ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1", "2", "3", "4"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: emit 四份语料（ts 引擎，一次）
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bash scripts/container-matrix.sh --shard "$SHARD/4" --emit-only
+
+      - name: 各语言官方镜像内跑原生检查
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: bash scripts/container-matrix.sh --shard "$SHARD/4" --no-emit
+
+      - name: 汇总
+        if: always()
+        run: echo "shard ${{ matrix.shard }} 结束，详见上一步日志"
