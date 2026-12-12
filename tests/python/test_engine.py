@@ -4,6 +4,7 @@
 
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -114,13 +115,36 @@ class Script:
 
 def test_runner_run_outcomes() -> None:
     default = Runner()
-    assert default.env == {} and default.timeout == 600
+    assert default.env == {} and default.timeout == 600 and default.grace == 30
     code, out = Runner(spawn=Script()).run(["p"], Path())
     assert (code, out) == (0, "outerr")
     code, out = Runner(spawn=Script(OSError("nope"))).run(["p"], Path(), {"X": "1"})
     assert code == 1 and out == "OSError: nope"
     code, out = Runner(spawn=Script(subprocess.TimeoutExpired("p", 1))).run(["p"], Path())
     assert code == 1 and "TimeoutExpired" in out
+    # 与「超时 / 无法启动」无关的异常原样上抛（emit 的调用方按类型分别处理）
+    with pytest.raises(ValueError, match="boom"):
+        Runner(spawn=Script(ValueError("boom"))).run(["p"], Path())
+
+
+@pytest.mark.parametrize("argv", [["slow-tool", "x"], []])
+def test_runner_run_gives_up_when_the_output_pipe_is_never_returned(argv: list[str]) -> None:
+    # 子进程超时后仍不交还输出管道（常驻进程继承了句柄）：宽限一过按失败处理，
+    # 不能让整个矩阵停在这一步
+    release = threading.Event()
+
+    def stuck(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        release.wait(10)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    try:
+        code, out = Runner(spawn=stuck, timeout=0, grace=0).run(argv, Path())
+    finally:
+        release.set()
+    assert code == 1
+    assert "TimeoutExpired" in out and "0s" in out and "输出管道" in out
+    assert (argv[0] if argv else "?") in out
 
 
 def test_emit_groups_and_errors(tmp_path: Path, fake: Fake) -> None:

@@ -16,13 +16,17 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 from .table import CHECKS, REPO, Check
 
 PASS, FAIL, MISSING = "pass", "fail", "missing"
+# 子进程超时之后，主线程额外等待「交还输出管道」的宽限秒数（见 Runner.run）
+RUN_GRACE_SECONDS = 30
 LANES: dict[str, tuple[str, ...]] = {
     # 引擎车道 → emit 命令模板（{entry} 入口 .hsl，{out} 产物目录，{dhv} dhv 可执行文件）
     "ts": (
@@ -203,6 +207,7 @@ class Runner:
         spawn: ``subprocess.run`` 兼容的可调用对象。
         which: ``shutil.which`` 兼容的可调用对象。
         timeout: 单条检查的超时秒数。
+        grace: 超时之后等待输出管道交还的宽限秒数。
     """
 
     def __init__(
@@ -212,6 +217,7 @@ class Runner:
         spawn: Spawn = subprocess.run,
         which: Which = shutil.which,
         timeout: int = 600,
+        grace: int = RUN_GRACE_SECONDS,
     ) -> None:
         """初始化执行器.
 
@@ -220,6 +226,7 @@ class Runner:
             spawn: ``subprocess.run`` 兼容的可调用对象。
             which: ``shutil.which`` 兼容的可调用对象。
             timeout: 单条检查的超时秒数。
+            grace: 超时之后等待输出管道交还的宽限秒数。
         """
         self.env: dict[str, str] = dict(env or {})
         self.spawn = spawn
@@ -231,11 +238,17 @@ class Runner:
             else which
         )
         self.timeout = timeout
+        self.grace = grace
 
     def run(
         self, argv: Sequence[str], cwd: Path, extra_env: Mapping[str, str] | None = None
     ) -> tuple[int, str]:
         """执行一条命令，返回 ``(退出码, 合并输出)``；超时 / 无法启动按失败处理.
+
+        子进程在工作线程里跑，主线程只等到「超时 + 宽限」为止。
+        ``subprocess.run`` 超时杀掉直接子进程后还会再收一次输出，这一次读取没有截止时间：
+        工具拉起的常驻进程若继承了输出管道（Windows 上句柄会这样传下去），整个矩阵就
+        永远停在这一步。宽限过后仍未交还的按超时失败处理 —— 一条检查失败，不拖死全场。
 
         Args:
             argv: 参数列表。
@@ -244,20 +257,43 @@ class Runner:
 
         Returns:
             退出码与合并后的输出（stdout 在前）。
+
+        Raises:
+            BaseException: ``spawn`` 抛出的、不属于「超时 / 无法启动」的异常原样上抛。
         """
-        try:
-            done = self.spawn(
-                list(argv),
-                cwd=str(cwd),
-                env={**self.env, **(extra_env or {})},
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=self.timeout,
+        box: dict[str, BaseException | subprocess.CompletedProcess[str]] = {}
+
+        def worker() -> None:
+            try:
+                box["done"] = self.spawn(
+                    list(argv),
+                    cwd=str(cwd),
+                    env={**self.env, **(extra_env or {})},
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=self.timeout,
+                )
+            except BaseException as err:  # noqa: BLE001 - 归类交给主线程，这里只负责带回去
+                box["err"] = err
+
+        # 守护线程：卡死的子进程不参与解释器退出时的 join
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        thread.join(self.timeout + self.grace)
+        if thread.is_alive():
+            head = Path(argv[0]).name if argv else "?"
+            return 1, (
+                f"TimeoutExpired: {head} 在 {self.timeout + self.grace}s 内没有交还输出管道"
+                "（工具拉起的常驻进程继承了输出管道？）"
             )
-        except (OSError, subprocess.TimeoutExpired) as err:
-            return 1, f"{type(err).__name__}: {err}"
+        if "err" in box:
+            err = cast("BaseException", box["err"])
+            if isinstance(err, (OSError, subprocess.TimeoutExpired)):
+                return 1, f"{type(err).__name__}: {err}"
+            raise err
+        done = cast("subprocess.CompletedProcess[str]", box["done"])
         return int(done.returncode), (done.stdout or "") + (done.stderr or "")
 
     # ---- emit ---------------------------------------------------------

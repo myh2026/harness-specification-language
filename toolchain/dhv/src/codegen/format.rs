@@ -328,51 +328,15 @@ fn find_program(name: &str) -> Option<PathBuf> {
     roots.into_iter().find_map(|root| hit(&root))
 }
 
-/// cmd.exe 批处理垫片的参数引用（与 dhv-ts 的 quoteCmd 相同：整体加引号，内部引号加倍）
-#[cfg(windows)]
-fn quote_cmd(arg: &str) -> String {
-    format!("\"{}\"", arg.replace('"', "\"\""))
-}
-
-/// 经 cmd.exe 转发批处理垫片时的原始命令行尾：`/d /s /c "<垫片>" "<参数>"…`
-/// （`/s` 让 cmd 只剥最外层一对引号，其余引号原样留给垫片）
-#[cfg(windows)]
-fn batch_raw_tail(program: &str, argv: &[String]) -> String {
-    let quoted = std::iter::once(quote_cmd(program))
-        .chain(argv.iter().map(|a| quote_cmd(a)))
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("/d /s /c \"{quoted}\"")
-}
-
-/// 组装格式化器进程。`.cmd` / `.bat` 不能被直接 exec：经 `cmd.exe /d /s /c` 转发，
-/// 参数整体作为一条原始命令行传入（等价于 node 的 `windowsVerbatimArguments: true`）
+/// 组装格式化器进程。`.cmd` / `.bat` 垫片由 std 原生处理（2024 年 BatBadBut 修复之后的
+/// std：自动经 `cmd.exe /e:ON /v:OFF /d /c` 转发并转义 `%` / `!` / 引号），
+/// 这里不自己拼命令行
 fn build_command(program: &Path, argv: &[String], cwd: &Path, piped_stdin: bool) -> Command {
     let stdin = if piped_stdin {
         Stdio::piped()
     } else {
         Stdio::null()
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let is_batch = program
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-        if is_batch {
-            // 参数全部折进那一条原始命令行：不能再单独追加，否则会落到 /c 的命令串之外
-            let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-            let mut via_cmd = Command::new(comspec);
-            via_cmd.raw_arg(batch_raw_tail(&program.to_string_lossy(), argv));
-            via_cmd
-                .current_dir(cwd)
-                .stdin(stdin)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            return via_cmd;
-        }
-    }
     let mut cmd = Command::new(program);
     cmd.args(argv)
         .current_dir(cwd)
@@ -381,6 +345,85 @@ fn build_command(program: &Path, argv: &[String], cwd: &Path, piped_stdin: bool)
         .stderr(Stdio::piped());
     cmd
 }
+
+/// Windows 上子进程默认继承本进程的**全部**可继承句柄（std 的 `Command` 走
+/// `bInheritHandles=TRUE`，不带句柄白名单）。dhv 自己的 stdout / stderr 是调用方
+/// （CI、矩阵脚本）在等 EOF 的管道 —— 格式化器再拉起的常驻守护进程（npm-groovy-lint 的
+/// CodeNarcServer）一旦继承到它，调用方就永远等不到 EOF：emit 早已结束，脚本却挂到被杀
+/// （harness 实测 600 s 超时后仍卡在 communicate）。
+/// 批量格式化期间把三个标准句柄改成不可继承，结束时恢复原状。
+#[cfg(windows)]
+#[derive(Default)]
+struct StdHandleSeal {
+    /// 原先可继承、需要在结束时恢复的句柄
+    restore: Vec<std::os::windows::io::RawHandle>,
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::os::windows::io::RawHandle;
+
+    extern "system" {
+        fn GetHandleInformation(handle: RawHandle, flags: *mut u32) -> i32;
+        fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+    }
+
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+
+    pub fn is_inheritable(handle: RawHandle) -> bool {
+        let mut flags = 0u32;
+        // SAFETY: handle 是本进程的有效标准句柄；flags 指向可写的本地变量
+        unsafe { GetHandleInformation(handle, &mut flags) != 0 && flags & HANDLE_FLAG_INHERIT != 0 }
+    }
+
+    pub fn set_inheritable(handle: RawHandle, on: bool) -> bool {
+        // SAFETY: 同上；只改 HANDLE_FLAG_INHERIT 这一位
+        unsafe {
+            SetHandleInformation(
+                handle,
+                HANDLE_FLAG_INHERIT,
+                if on { HANDLE_FLAG_INHERIT } else { 0 },
+            ) != 0
+        }
+    }
+}
+
+#[cfg(windows)]
+impl StdHandleSeal {
+    fn seal() -> Self {
+        use std::os::windows::io::AsRawHandle;
+        let mut seal = StdHandleSeal::default();
+        for handle in [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ] {
+            if win32::is_inheritable(handle) && win32::set_inheritable(handle, false) {
+                seal.restore.push(handle);
+            }
+        }
+        seal
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StdHandleSeal {
+    fn drop(&mut self) {
+        for handle in &self.restore {
+            win32::set_inheritable(*handle, true);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn seal_std_handles() -> StdHandleSeal {
+    StdHandleSeal::seal()
+}
+
+/// POSIX 上 std 的 `Command` 把其余描述符一律 close-on-exec，子进程只拿到显式接入的三路
+/// 管道，dhv 自己的标准句柄不会这样泄漏 —— 无需封印
+#[cfg(not(windows))]
+fn seal_std_handles() {}
 
 /// 用目标语言的官方格式化器格式化 `abs`（原地改写或 stdin → stdout 回写）
 pub fn format_file(spec: &FormatterSpec, abs: &Path, timeout: Duration) -> FormatOutcome {
@@ -583,6 +626,8 @@ pub fn format_all(files: &[(PathBuf, String)], table: &FormatTable) -> Vec<Forma
     outcomes.resize_with(files.len(), || None);
     let timeout = format_timeout();
     let next = AtomicUsize::new(0);
+    // 格式化器及其守护进程不得继承 dhv 自己的标准句柄（见 StdHandleSeal）
+    let _seal = seal_std_handles();
     let slots = std::sync::Mutex::new(&mut outcomes);
     std::thread::scope(|scope| {
         // 各 worker 只持有共享引用：游标原子自增，结果按下标写入各自的槽位
@@ -702,43 +747,45 @@ mod tests {
         assert_eq!(cmd.get_current_dir(), Some(Path::new("out/dir")));
     }
 
-    #[cfg(windows)]
     #[test]
-    fn batch_shims_are_routed_through_cmd_exe_with_verbatim_quoting() {
-        let tail = batch_raw_tail(
-            r"C:\tools\node_modules\.bin\prettier.cmd",
-            &[
-                "--write".to_string(),
-                "a b.js".to_string(),
-                "say \"hi\"".to_string(),
-            ],
+    fn batch_shims_are_passed_through_to_std_unquoted() {
+        // `.cmd` / `.bat` 的转发与转义交给 std（BatBadBut 修复后的原生支持）：
+        // 这里只保证程序名与参数原样进入 Command，不自作主张拼命令行
+        let cmd = build_command(
+            Path::new(r"C:\tools\node_modules\.bin\prettier.cmd"),
+            &["--write".to_string(), "say \"hi\"".to_string()],
+            Path::new("."),
+            false,
         );
         assert_eq!(
-            tail,
-            "/d /s /c \"\"C:\\tools\\node_modules\\.bin\\prettier.cmd\" \"--write\" \"a b.js\" \"say \"\"hi\"\"\"\""
+            cmd.get_program().to_string_lossy(),
+            r"C:\tools\node_modules\.bin\prettier.cmd"
         );
-        // 大小写不敏感：.CMD / .BAT 都按批处理垫片处理
-        let cmd = build_command(
-            Path::new(r"C:\tools\PRETTIER.CMD"),
-            &["--write".to_string()],
-            Path::new("."),
-            true,
-        );
-        let program = cmd.get_program().to_string_lossy().to_lowercase();
-        assert!(program.ends_with("cmd.exe"), "实际程序：{program}");
-        // 参数只以那一条原始命令行的形式存在，不会被再单独追加一遍
         let args: Vec<_> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        assert_eq!(args, ["--write", "say \"hi\""]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn std_handles_stop_being_inheritable_while_formatters_run() {
+        use std::os::windows::io::AsRawHandle;
+        let stdout = std::io::stdout().as_raw_handle();
+        let stderr = std::io::stderr().as_raw_handle();
+        let before = (win32::is_inheritable(stdout), win32::is_inheritable(stderr));
+        let seal = StdHandleSeal::seal();
+        assert!(!win32::is_inheritable(stdout));
+        assert!(!win32::is_inheritable(stderr));
+        // 只有原本可继承的才进恢复名单（原本不可继承的不被改）
+        assert_eq!(seal.restore.contains(&stdout), before.0);
+        assert_eq!(seal.restore.contains(&stderr), before.1);
+        drop(seal);
+        // 结束后恢复原状：原本可继承的仍可继承，原本不可继承的不被改
         assert_eq!(
-            args,
-            [batch_raw_tail(
-                r"C:\tools\PRETTIER.CMD",
-                &["--write".into()]
-            )]
+            (win32::is_inheritable(stdout), win32::is_inheritable(stderr)),
+            before
         );
-        let plain = build_command(Path::new(r"C:\tools\gofmt.exe"), &[], Path::new("."), false);
-        assert_eq!(plain.get_program().to_string_lossy(), r"C:\tools\gofmt.exe");
     }
 }
