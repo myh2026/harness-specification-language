@@ -876,9 +876,7 @@ fn emit_block_tail(be: &BlockExpr, indent: usize) -> String {
 
 fn cs_literal(lit: &Literal) -> String {
     match &lit.kind {
-        LiteralKind::Str { value, .. } => {
-            format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-        }
+        LiteralKind::Str { value, .. } => cs_str_lit(value),
         LiteralKind::Bool(b) => {
             if *b {
                 "true".into()
@@ -895,8 +893,43 @@ fn cs_literal(lit: &Literal) -> String {
                 format!("{}f", s.trim_end_matches('0'))
             }
         }
-        LiteralKind::Char(c) => format!("'{}'", c),
+        LiteralKind::Char(c) => cs_char_lit(*c),
     }
+}
+
+/// C# 字符串字面量转义：反斜杠在最前；换行 / 回车 / 制表必须折成转义序列 ——
+/// 解码后的模板值直接落盘会得到跨行的字符串字面量（`format!("a\nb")` 生成物语法错）
+fn cs_str_lit(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// C# char 字面量转义（裸 `'` 截断字面量）
+fn cs_char_lit(c: char) -> String {
+    let mut out = String::with_capacity(4);
+    out.push('\'');
+    match c {
+        '\'' => out.push_str("\\'"),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c => out.push(c),
+    }
+    out.push('\'');
+    out
 }
 
 fn cs_binop(op: &BinaryOp) -> &'static str {

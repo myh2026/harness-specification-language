@@ -2298,7 +2298,9 @@ fn ts_format_macro(args: &MacroArgs) -> String {
         .collect();
     let (body, placeholders) = format_template(&tpl, &arg_texts, "${");
     if placeholders == 0 {
-        ts_str(&body)
+        // 无占位 → 普通单引号串：拿解码后的模板只做花括号还原，再整体过 ts_str。
+        // 不能拿 body 再过一遍 ts_str —— body 已按模板字面量口径转义过，会二次转义
+        ts_str(&plain_template(&tpl))
     } else {
         format!("`{body}`")
     }
@@ -2509,6 +2511,17 @@ fn format_template(template: &str, args: &[String], placeholder_prefix: &str) ->
                 body.push_str("\\$");
                 i += 1;
             }
+            // 模板字面量里反斜杠是转义序列的起点：解码后的 `C:\tmp` 必须折回 `C:\\tmp`
+            // （否则 `\t` 被目标语言解释成制表符，`\u` / `\x` 这类直接语法错）
+            '\\' if placeholder_prefix == "${" => {
+                body.push_str("\\\\");
+                i += 1;
+            }
+            // 换行 / 回车折成转义序列：裸换行在模板里合法，但生成物不该被拆成多行
+            '\n' | '\r' if placeholder_prefix == "${" => {
+                body.push_str(if c == '\n' { "\\n" } else { "\\r" });
+                i += 1;
+            }
             _ => {
                 body.push(c);
                 i += 1;
@@ -2516,4 +2529,17 @@ fn format_template(template: &str, args: &[String], placeholder_prefix: &str) ->
         }
     }
     (body, placeholders)
+}
+
+/// 模板的花括号还原（`{{` → `{`，`}}` → `}`），不做任何转义 —— 给普通字符串形态用。
+fn plain_template(template: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if (c == '{' || c == '}') && chars.peek() == Some(&c) {
+            chars.next();
+        }
+        out.push(c);
+    }
+    out
 }

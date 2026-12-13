@@ -20,6 +20,7 @@ import {
   camel,
 } from './decls';
 import { validateGeneratedFile, validateStaticGeneratedFile } from './validate';
+import { escapeRegExp } from './escape';
 import { FormatMode, FormatOutcome, formatAll } from './format';
 import { VERSION } from '../version';
 
@@ -1114,13 +1115,14 @@ function preferConst(text: string): string {
       if (!m) return line;
       // `let x = …` 自身也命中赋值正则，需排除声明本身的这次「赋值」
       const name = m[1]!;
-      const selfDecl = new RegExp(`^\\s*let ${name}\\s*=`);
+      const escName = escapeRegExp(name); // 标识符可含 `$`：按字面量匹配，不当行尾锚点
+      const selfDecl = new RegExp(`^\\s*let ${escName}\\s*=`);
       const other = lines.some(
         (l) =>
           l !== line &&
           !l.trimStart().startsWith('//') && // 镜像围栏是注释，不是代码
           !selfDecl.test(l) &&
-          new RegExp(`(?<![\\w$.])${name}\\s*(?:[+\\-*/%]?=(?!=)|\\+\\+|--)`).test(l),
+          new RegExp(`(?<![\\w$.])${escName}\\s*(?:[+\\-*/%]?=(?!=)|\\+\\+|--)`).test(l),
       );
       return other ? line : line.replace(/^(\s*)let /, '$1const ');
     })
@@ -1157,7 +1159,7 @@ function pruneTsImports(text: string): string {
     const kept = m[1]!
       .split(',')
       .map((s) => s.trim())
-      .filter((n) => n.length > 0 && new RegExp(`\\b${n}\\b`).test(code));
+      .filter((n) => n.length > 0 && new RegExp(`\\b${escapeRegExp(n)}\\b`).test(code));
     if (kept.length > 0) out.push(`import { ${kept.join(', ')} } from '${m[2]}';`);
   }
   return out.join('\n');

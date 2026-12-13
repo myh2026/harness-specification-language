@@ -37,6 +37,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { LoadedProgram } from './linker';
 import { getLang, isStaticLangId, resolveLangId, listLangs } from './backends/registry';
+import { escapeRegExp } from './backends/escape';
 import { treeToTokens } from './interp';
 import { parseExprsFromTokens } from './parser';
 import { isStdPath, STD_MODULES } from './std';
@@ -636,7 +637,7 @@ export function checkProgram(program: LoadedProgram): Diag[] {
           if (trimmed.startsWith('import') || trimmed.startsWith('//') || trimmed.startsWith('*'))
             return false;
           void idx;
-          return new RegExp(`\\b${escapeRe(n)}\\b`).test(line);
+          return new RegExp(`\\b${escapeRegExp(n)}\\b`).test(line);
         });
         if (!used) diags.push(err('S-7', `import "${n}" 未使用`, item.span, file));
       }
@@ -678,10 +679,6 @@ export function checkProgram(program: LoadedProgram): Diag[] {
   }
   diags.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.col - b.col);
   return diags;
-}
-
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 const srcCache = new Map<string, string[]>();

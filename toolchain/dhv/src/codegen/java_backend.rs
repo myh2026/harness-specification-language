@@ -2051,8 +2051,9 @@ fn java_pattern_literal(lit: &Literal) -> String {
             }
             s
         }
-        LiteralKind::Str { value, .. } => format!("\"{}\"", value),
-        LiteralKind::Char(c) => format!("'{}'", c),
+        // 裸 value 直接拼进双引号 = 引号 / 反斜杠 / 换行原样落盘（"a "b"" 直接语法错）
+        LiteralKind::Str { value, .. } => java_str_lit(value),
+        LiteralKind::Char(c) => java_char_lit(*c),
     }
 }
 
@@ -2093,8 +2094,9 @@ fn java_literal(lit: &Literal) -> String {
             }
             s
         }
-        LiteralKind::Str { value, .. } => format!("\"{}\"", value),
-        LiteralKind::Char(c) => format!("'{}'", c),
+        // 裸 value 直接拼进双引号 = 引号 / 反斜杠 / 换行原样落盘（"a "b"" 直接语法错）
+        LiteralKind::Str { value, .. } => java_str_lit(value),
+        LiteralKind::Char(c) => java_char_lit(*c),
     }
 }
 
@@ -2251,6 +2253,22 @@ fn java_str_lit(s: &str) -> String {
         }
     }
     out.push('"');
+    out
+}
+
+/// Java char 字面量转义（裸 `'` 截断字面量；裸换行不在字符字面量的合法字符集内）
+fn java_char_lit(c: char) -> String {
+    let mut out = String::with_capacity(4);
+    out.push('\'');
+    match c {
+        '\'' => out.push_str("\\'"),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c => out.push(c),
+    }
+    out.push('\'');
     out
 }
 

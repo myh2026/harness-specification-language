@@ -135,7 +135,10 @@ operator_or_punct = {
 // v0.2.73：token 树收关键字。宏实参 / 属性实参 / 嵌套转写器里的 `as` / `dyn` / `fn` /
 // `impl` / `match` … 此前不是合法 token —— `vec![x as i64]`、`vec![Box::new(D{}) as Box<dyn T>]`、
 // 转写器里的 `{ impl $n { fn allowed(..) { .. } } }` 全部 E0001（dhv-ts 一直接受）。
-token = { keyword | identifier | raw_identifier | literal | label_token | operator_or_punct }
+// literal 排在 identifier 之前：原始字符串以 `r"` / `r#"` 起头，先试 identifier 会把 `r` 单独
+// 吃掉，余下的 `"C:\raw…"` 按普通字符串词法化（`\p` 不是合法转义）→ `format!(r"C:\raw {}")`
+// 报 E0001（dhv-ts 接受）。keyword 仍在最前（true / false 保持关键字身份）。
+token = { keyword | literal | raw_identifier | identifier | label_token | operator_or_punct }
 token_tree = { delim_token_tree | token }
 delim_token_tree = {
       "(" ~ token_tree* ~ ")"

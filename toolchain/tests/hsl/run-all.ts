@@ -7130,6 +7130,88 @@ test('类型闸门', 'S-20 结构体模式的未知字段（模式位；省略�
     `只有未知字段报 1 条（部分匹配合法）：${out.slice(0, 400)}`,
   );
 });
+// 转义与借用：format! 模板 / 普通字面量落盘前必须按目标语言转义（解码后的值直接拼进
+// 双引号会得到跨行字面量或非法转义序列）；借用标记在值语义语言里必须丢掉（python 的
+// `a + (&name)` 是 SyntaxError）。两处都是「矩阵语法校验绿灯但语义/语法错」的缺口。
+test('转义与借用', 'format! / 字面量转义（双引擎）+ 借用标记（ts 车道）—— 生成物可运行', () => {
+  const src = path.join(TMP, 'escape-probe.hsl');
+  fs.writeFileSync(
+    src,
+    `fn probe(name: String) -> String {
+    let a = String::from("C:\\\\tmp \\"q\\" \\n 's'");
+    let b = format!("path C:\\\\tmp {} 100% {{ok}} \\"q\\" \\n 's'", name);
+    let c = format!("\\n== header ==\\n");
+    let d = format!(r"C:\\raw\\path {}", name);
+    let f = a + &name;
+    a + &b + &c + &d + &f
+}
+
+export fn main() {
+    println!("{}", probe(String::from("x")));
+}
+
+project {
+    probe -> "gen/python/probe.py" : python,
+    probe -> "gen/java/Probe.java" : java,
+    probe -> "gen/csharp/Probe.cs" : csharp,
+    probe -> "gen/typescript/probe.ts" : typescript,
+}
+`,
+    'utf-8',
+  );
+  const NL = '\n';
+  const head = 'C:\\tmp "q" ' + NL + " 's'";
+  const templ = 'path C:\\tmp x 100% {ok} "q" ' + NL + " 's'";
+  const expect = head + templ + NL + '== header ==' + NL + 'C:\\raw\\path x' + head + 'x';
+  /** 跑生成的 python 的 probe('x')，返回其原样输出（Windows 的 stdout 会把 \n 翻成 \r\n，归一） */
+  const runPy = (dir: string): string => {
+    const py = collectPy(dir)[0];
+    assert(py, `emit 未产出 .py：${dir}`);
+    const out = execFileSync(
+      pyExe(),
+      [
+        '-c',
+        `import sys; sys.path.insert(0, r'${fwd(path.dirname(py!))}'); import probe; print(probe.probe('x'), end='')`,
+      ],
+      { encoding: 'utf-8', timeout: 60_000, env: { ...process.env, PYTHONUTF8: '1' } },
+    ) as string;
+    return out.replace(/\r\n/g, '\n');
+  };
+  // ts 车道
+  const tsDir = path.join(TMP, 'escape-ts');
+  fs.mkdirSync(tsDir, { recursive: true });
+  const tsEmit = run(['emit', src, '--out', tsDir, '--no-validate']);
+  assertEq(tsEmit.code, 0, `ts 车道 emit 失败：${tsEmit.stdout.slice(0, 300)}`);
+  assertEq(runPy(tsDir), expect, 'ts 车道生成的 python 输出与 interp 语义不一致');
+  const tsPy = fs.readFileSync(collectPy(tsDir)[0]!, 'utf-8');
+  assert(!tsPy.includes('(&'), 'ts 车道把借用标记落进了 python（`(&name)` 是语法错）');
+  // Rust 车道（二进制存在时）
+  if (!fs.existsSync(DHV_RUST)) {
+    console.log('        ⊘ 跳过 dhv(Rust) 车道：二进制不存在（先 cargo build --release）');
+    return;
+  }
+  const rsDir = path.join(TMP, 'escape-rs');
+  fs.mkdirSync(rsDir, { recursive: true });
+  execFileSync(DHV_RUST, ['emit', src, '--out', rsDir, '--format', 'off'], {
+    encoding: 'utf-8',
+    timeout: 120_000,
+  });
+  assertEq(runPy(rsDir), expect, 'Rust 车道生成的 python 输出与 interp 语义不一致');
+  const rsJava = fs.readFileSync(path.join(rsDir, 'gen/java/Probe.java'), 'utf-8');
+  const rsCs = fs.readFileSync(path.join(rsDir, 'gen/csharp/Probe.cs'), 'utf-8');
+  for (const [lang, text] of [
+    ['java', rsJava],
+    ['csharp', rsCs],
+  ] as const) {
+    assert(
+      text.includes('C:\\\\tmp \\"q\\" \\n'),
+      `${lang} 字符串字面量未转义反斜杠 / 引号 / 换行：${text.slice(0, 400)}`,
+    );
+  }
+  const rsTs = fs.readFileSync(path.join(rsDir, 'gen/typescript/probe.ts'), 'utf-8');
+  assert(rsTs.includes('C:\\\\tmp'), `typescript 模板字面量未转义反斜杠：${rsTs.slice(0, 400)}`);
+});
+
 // 双端码集合对拍（dhv(Rust) 二进制存在时在环；缺席则跳过 —— conformance §7 是权威）
 const DHV_RUST = path.join(
   ROOT,

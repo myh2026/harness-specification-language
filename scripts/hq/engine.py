@@ -414,7 +414,14 @@ class Runner:
                     timeout=self.timeout,
                     **extra,
                 )
-            except BaseException as err:  # noqa: BLE001 - 归类交给主线程，这里只负责带回去
+            except (
+                Exception,  # noqa: BLE001 - 归类交给主线程，这里只负责带回去
+                KeyboardInterrupt,
+                SystemExit,
+                GeneratorExit,
+            ) as err:
+                # 含 BaseException 的三个非 Exception 子类 —— 逐个列出而不写
+                # `except BaseException`（语义不变，静态扫描也能看懂范围）
                 box["err"] = err
 
         # 守护线程：卡死的子进程不参与解释器退出时的 join

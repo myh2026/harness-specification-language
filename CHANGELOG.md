@@ -183,6 +183,36 @@ sentry 项目 579 行 `LANG-NOTES` 的实测清单（真实写 harness 踩出来
   处被判错（9 处 `field: _, ..` 冗余模式、`let _seal = ()` 单元绑定、可改 `?` 的块、
   `Some(x).filter(|_| …)`）—— 全部按 lint 建议改写，行为不变。
 
+### 同批第五部分：代码扫描与语法探针暴露的转义 / 借用缺口
+
+- **代码扫描（CodeQL）在 PR diff 上 17 条高危**，根因都是「从源码 / 导入表取出的名字再拼进
+  正则或字符串时没有转义」：正则里名字的 `.` / `$` / 括号是元字符（括号不成对时 `new RegExp`
+  直接抛错）；`unimpl` 的单引号串只转义引号、不转义反斜杠；`format` 模板里解码后的反斜杠
+  被目标语言二次解释。dhv-ts 新增 `src/backends/escape.ts`（`escapeRegExp` /
+  `singleQuotedBody`），`checker` / `decls` / `emit` 的 8 处插值正则与 3 处单引号串统一走它；
+  `format` 字面量的 rust / go / cpp 分支补反斜杠折返；模板里的插值起始符改用常量拼接
+  （`\${` 在正则里是无效转义序列）。
+- **探针暴露的同类缺口（两引擎都受影响）**：
+  - **Python f-string**：模板此前把**解码后**的值直接落盘 —— `\n` 变真换行、`C:\tmp` 的
+    `\t` 变制表符、`C:\raw` 的 `\r` 变回车；且 `{{ok}}` 在 f-string 里写成 `{ok}`（运行时
+    NameError）。修：`py_template` 新增字面量段转义（反斜杠 / 控制字符 / 定界引号），字面
+    花括号在 f-string 里保持双写；定界引号按「模板里有的换另一种」，表达式段含该引号时退回
+    源引号（3.12 之前 f-string 的表达式内不许出现同种引号）。
+  - **TypeScript 模板字面量**：同样不转义反斜杠（`C:\tmp` 的 `\t` 变制表符、`\u` / `\x`
+    直接语法错）—— `format_template` 补 `\\` / `\n` / `\r`；无占位时改走普通串形态，
+    避免拿已转义的模板再过一遍字面量转义（二次转义）。
+  - **Java / C#**：普通字符串字面量直接把裸值拼进双引号（`"a "b""` 是语法错、换行原样
+    落盘即跨行字面量），char 字面量同样不转义 —— 统一走 `java_str_lit` /
+    `java_char_lit` / `cs_str_lit` / `cs_char_lit`。
+  - **dhv-ts 借用标记**：值语义语言里 `a + &name` 被原样落盘成 `(&name)`（python
+    `SyntaxError` 实测，整个函数退回 contract 桩）—— 借用 / 解引用只在 rust / go 保留，
+    其余语言按 interp 相同口径透明丢弃。
+  - **宏实参的原始字符串**：`format!(r"C:\raw\path {}")` 此前两引擎都不认 —— dhv 的文法
+    `token` 先试 identifier，`r` 被单独吃掉、余下按普通字符串词法化（`\p` 不是合法转义 →
+    E0001）；dhv-ts 的 `macroFmtString` 只认 string / str。两边都接受 rawstr 后双引擎一致。
+- **回归**：run-all 新增「转义与借用」组 —— 双引擎 emit 后**真跑**生成的 python，与 interp
+  语义逐字节比对；java / csharp / typescript 的字面量形态另做断言。
+
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 
 - **根因**：win32 下 loadProgram 的模块键为 `path.resolve` 反斜杠形态（`D:\a\…`），

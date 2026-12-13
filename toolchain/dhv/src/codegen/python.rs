@@ -1947,7 +1947,11 @@ fn py_format_macro(args: &MacroArgs) -> String {
             {
                 let raw = l.raw.as_str();
                 if raw.len() >= 2 {
-                    template_quote = raw.chars().next().unwrap_or('"');
+                    // 源字面量的引号（raw 带引号）；其余形态一律按双引号
+                    template_quote = match raw.chars().next() {
+                        Some('\'') => '\'',
+                        _ => '"',
+                    };
                     template = Some(py_str_value(l));
                 }
                 seen_template = true;
@@ -1965,19 +1969,29 @@ fn py_format_macro(args: &MacroArgs) -> String {
         .iter()
         .map(|g| format!("_dhv_str({})", py_token_expr(g)))
         .collect();
-    let (f_body, plain_body, placeholders) = py_template(&tpl, &arg_texts);
-    if placeholders == 0 {
-        format!("{template_quote}{plain_body}{template_quote}")
-    } else {
-        let quote = if f_body.contains(template_quote) {
-            if template_quote == '"' {
-                '\''
-            } else {
-                '"'
-            }
+    // 定界引号：源字面量的引号；模板里出现它就换另一种（生成物不多出转义）。但表达式段
+    // （{_dhv_str(…)}）里不能出现定界符 —— 3.12 之前 f-string 的表达式内不许出现同种
+    // 引号，也没法用反斜杠绕开 —— 实参里有它就退回源引号，模板里的引号由 py_template 转义
+    let other = |q: char| {
+        if q == '"' {
+            '\''
         } else {
-            template_quote
-        };
+            '"'
+        }
+    };
+    let args_have = |q: char| arg_texts.iter().any(|a| a.contains(q));
+    let mut quote = if tpl.contains(template_quote) {
+        other(template_quote)
+    } else {
+        template_quote
+    };
+    if args_have(quote) && !args_have(template_quote) {
+        quote = template_quote;
+    }
+    let (f_body, plain_body, placeholders) = py_template(&tpl, &arg_texts, quote);
+    if placeholders == 0 {
+        format!("{quote}{plain_body}{quote}")
+    } else {
         format!("f{quote}{f_body}{quote}")
     }
 }
@@ -1987,8 +2001,10 @@ fn py_print_macro(args: &MacroArgs) -> String {
     format!("print({inner})")
 }
 
-/// 模板两遍扫描：f-string 形态（花括号转义）与 plain 形态（花括号字面）。
-fn py_template(tpl: &str, args: &[String]) -> (String, String, usize) {
+/// 模板两遍扫描：f-string 形态（花括号保持双写）与 plain 形态（花括号还原成字面）。
+/// 字面量段落盘前按 Python 源码转义（见 `push_py_str_char`）—— `tpl` 是**解码后**的值，
+/// 直接 push 会把 `\n` 写成真实换行、把 `\\` 写成单个反斜杠（生成物语法错或值漂移）。
+fn py_template(tpl: &str, args: &[String], quote: char) -> (String, String, usize) {
     let mut f_body = String::new();
     let mut plain_body = String::new();
     let mut placeholders = 0usize;
@@ -1998,13 +2014,15 @@ fn py_template(tpl: &str, args: &[String]) -> (String, String, usize) {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         match c {
+            // 字面花括号：f-string 里必须保持双写（`{{ok}}` 写成 `{ok}` 会被当成替换字段，
+            // 运行时 NameError），普通串里还原成单个
             '{' if next == Some('{') => {
-                f_body.push('{');
+                f_body.push_str("{{");
                 plain_body.push('{');
                 i += 2;
             }
             '}' if next == Some('}') => {
-                f_body.push('}');
+                f_body.push_str("}}");
                 plain_body.push('}');
                 i += 2;
             }
@@ -2031,13 +2049,33 @@ fn py_template(tpl: &str, args: &[String]) -> (String, String, usize) {
                 i += 1;
             }
             _ => {
-                f_body.push(c);
-                plain_body.push(c);
+                push_py_str_char(&mut f_body, c, quote);
+                push_py_str_char(&mut plain_body, c, quote);
                 i += 1;
             }
         }
     }
     (f_body, plain_body, placeholders)
+}
+
+/// Python 字符串字面量的单字符转义：反斜杠在最前，其后换行 / 回车 / 制表 / NUL，
+/// 其余 C0 与 DEL 控制字符折成 `\xNN`，最后是定界引号。
+fn push_py_str_char(out: &mut String, c: char, quote: char) {
+    match c {
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        '\0' => out.push_str("\\0"),
+        c if c == quote => {
+            out.push('\\');
+            out.push(c);
+        }
+        c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+            out.push_str(&format!("\\x{:02x}", c as u32));
+        }
+        c => out.push(c),
+    }
 }
 
 fn py_vec_macro(args: &MacroArgs) -> String {

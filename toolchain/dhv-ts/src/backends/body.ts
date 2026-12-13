@@ -1236,6 +1236,12 @@ export class Body {
           const inner = v.startsWith('(') && v.endsWith(')') ? v.slice(1, -1) : v;
           return `(not ${inner})`;
         }
+        // 借用 / 解引用只有 rust（与沿用同一写法的 go）有对应的指针语义；其余语言原样输出
+        // `&name` / `*name` 是语法错或类型错（python `a + (&name)` SyntaxError 实测）——
+        // HSL 这边是值语义，借用标记直接丢掉（与 dhv 各后端同口径）
+        if ((e.op === '&' || e.op === '&mut' || e.op === '*') && L !== 'rust' && L !== 'go') {
+          return v;
+        }
         return `(${e.op}${v})`;
       }
       case 'assign': {
@@ -2178,14 +2184,28 @@ export class Body {
           .replace(/`/g, '\\`')
           .replace(/\$/g, '\\$')
           .replace(/\n/g, '\\n');
+      // rust / go / cpp 都是「双引号串里反斜杠是转义序列起点」的语言：正文里的反斜杠先折成
+      // `\\`（与上面 python / typescript 分支同一口径）—— 否则 `C:\tmp` 里的 `\t` 被目标
+      // 语言解释成制表符，`\U` 这类非法序列直接编译失败
       if (L === 'rust')
         return s
+          .replace(/\\/g, '\\\\')
           .replace(/"/g, '\\"')
           .replace(/\n/g, '\\n')
           .replace(/\{/g, '{{')
           .replace(/\}/g, '}}');
-      if (L === 'go') return s.replace(/%/g, '%%').replace(/"/g, '\\"').replace(/\n/g, '\\n');
-      return s.replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\{/g, '{{').replace(/\}/g, '}}');
+      if (L === 'go')
+        return s
+          .replace(/\\/g, '\\\\')
+          .replace(/%/g, '%%')
+          .replace(/"/g, '\\"')
+          .replace(/\n/g, '\\n');
+      return s
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, '\\n')
+        .replace(/\{/g, '{{')
+        .replace(/\}/g, '}}');
     };
     const argList = parts.filter((p) => p.arg !== undefined).map((p) => p.arg);
 
@@ -3481,7 +3501,9 @@ function splitTopLevel(toks: FlatTok[]): FlatTok[][] {
 
 function macroFmtString(groups: FlatTok[][]): string {
   const tok = groups[0]?.[0];
-  if (!tok || (tok.kind !== 'string' && tok.kind !== 'str'))
+  // rawstr 的 text 同样是不带引号的裸内容（原始字符串不处理转义）—— 此前不认它，
+  // `format!(r"C:\raw {}", x)` 整个函数退回 contract 桩（dhv 已接受同一写法）
+  if (!tok || (tok.kind !== 'string' && tok.kind !== 'str' && tok.kind !== 'rawstr'))
     throw new TranspileError('宏首参须字符串字面量');
   return tok.text;
 }

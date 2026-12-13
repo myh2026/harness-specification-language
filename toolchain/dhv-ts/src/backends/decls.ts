@@ -14,9 +14,13 @@
 
 import * as A from '../ast';
 import { LangSpec } from './registry';
+import { escapeRegExp, singleQuotedBody } from './escape';
 import { printType } from './typrint';
 import { transpileBody, TranspileError, languagePrelude } from './body';
 import { VERSION } from '../version';
+
+/** 生成物（TS / JS）模板字面量的插值起始符：拼进模板时用常量，不写 `\${`（无效的转义序列） */
+const INTERP = '${';
 
 // ---------------------------------------------------------------------------
 // 上下文与工具
@@ -134,7 +138,7 @@ function unimplFor(langId: string, indent: string, what: string, fn?: A.FnDef): 
   const msg = `dhv: ${what} — HSL 逻辑在 @dhv:source-map 围栏内，运行请用 dhv-ts 或 dhv 编译`;
   switch (langId) {
     case 'python':
-      return `${indent}raise NotImplementedError('${msg.replace(/'/g, "\\'")}')`;
+      return `${indent}raise NotImplementedError('${singleQuotedBody(msg)}')`;
     case 'typescript':
       return `${indent}throw new Error('${msg}');`;
     case 'javascript':
@@ -160,13 +164,13 @@ function unimplFor(langId: string, indent: string, what: string, fn?: A.FnDef): 
     case 'swift':
       return `${indent}fatalError("${msg}")`;
     case 'ruby':
-      return `${indent}raise NotImplementedError, '${msg.replace(/'/g, "\\'")}'`;
+      return `${indent}raise NotImplementedError, '${singleQuotedBody(msg)}'`;
     case 'php':
       return `${indent}throw new RuntimeException('${msg}');`;
     case 'lua':
-      return `${indent}error('${msg.replace(/'/g, "\\'")}')`;
+      return `${indent}error('${singleQuotedBody(msg)}')`;
     case 'perl':
-      return `${indent}die '${msg.replace(/'/g, "\\'")}';`;
+      return `${indent}die '${singleQuotedBody(msg)}';`;
     case 'bash':
       return `${indent}echo '${msg.replace(/'/g, "'\\''")}' >&2; return 1`;
     case 'powershell':
@@ -692,7 +696,7 @@ function finalizeHaskell(lines: string[]): string {
   const isImport = (l: string): boolean => /^import \S+/.test(l);
   // 正文（不含导入行）里出现的名字才算用量
   const bodyText = lines.filter((l) => !isImport(l)).join('\n');
-  const used = (name: string): boolean => new RegExp(`\\b${name}\\b`).test(bodyText);
+  const used = (name: string): boolean => new RegExp(`\\b${escapeRegExp(name)}\\b`).test(bodyText);
   const kept: string[] = [];
   for (const ln of lines) {
     const m = ln.match(/^import (\S+) \((.+)\)$/);
@@ -779,7 +783,7 @@ function finalizePython(lines: string[]): string {
     const bare = name.replace(/\s+as\s+\w+$/i, '');
     const local = name.replace(/^.*\s+as\s+/i, '');
     const probe = bare === local ? bare : local;
-    return new RegExp(`\\b${probe.replace(/\$/g, '\\$')}\\b`).test(bodyText);
+    return new RegExp(`\\b${escapeRegExp(probe)}\\b`).test(bodyText);
   };
 
   // ---- 3. 标准库按需（dataclass/field/math/typing 族 + 助手的 json/re） ----
@@ -829,7 +833,9 @@ function finalizePython(lines: string[]): string {
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
     if (kept.length > 0) thirdParty.push(`from ${mod} import ${kept.join(', ')}`);
   }
-  const keptPlain = [...plainImports].filter((m) => new RegExp(`\\b${m}\\.`).test(bodyText));
+  const keptPlain = [...plainImports].filter((m) =>
+    new RegExp(`\\b${escapeRegExp(m)}\\.`).test(bodyText),
+  );
   const stdPlain = keptPlain.filter((m) => stdlibPlain.has(m)).sort();
   for (const m of keptPlain.filter((m) => !stdlibPlain.has(m)).sort())
     thirdParty.push(`import ${m}`);
@@ -972,7 +978,7 @@ function pruneUnusedHelpers(lines: string[]): string[] {
         .filter((_, i) => i < b.start || i >= b.end)
         .map((l) => (l.trimStart().startsWith('#') ? '' : l))
         .join('\n');
-      return !new RegExp(`\\b${b.name}\\b`).test(code);
+      return !new RegExp(`\\b${escapeRegExp(b.name)}\\b`).test(code);
     });
     if (!victim) break;
     let end = victim.end;
@@ -1022,8 +1028,10 @@ function pruneUnusedImports(lines: string[]): string[] {
           .split(',')
           .map((s) => s.trim())
           .filter((s) => s.length > 0)
-          .some((name) => new RegExp(`\\b${name.split(/\s+as\s+/).pop()}\\b`).test(text))
-      : new RegExp(`\\b${plain![1]}\\.`).test(text);
+          .some((name) =>
+            new RegExp(`\\b${escapeRegExp(name.split(/\s+as\s+/).pop() ?? '')}\\b`).test(text),
+          )
+      : new RegExp(`\\b${escapeRegExp(plain![1]!)}\\.`).test(text);
     if (!used) drop.add(i);
   });
   if (drop.size === 0) return lines;
@@ -1115,9 +1123,7 @@ function trimGoImports(lines: string[]): string {
   const pkgs = Array.from(m[1].matchAll(/\t"([^"]+)"/g)).map((x) => x[1]);
   const after = text.slice(text.indexOf(importBlock) + importBlock.length);
   // 助手声明若被去重跳过，本文件可能不含 fmt. 等引用 —— import 集合按正文实际引用裁剪
-  const used = pkgs.filter((p) =>
-    new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.`).test(after),
-  );
+  const used = pkgs.filter((p) => new RegExp(`\\b${escapeRegExp(p)}\\.`).test(after));
   // 全部未用：直接省略 import 块（go：空 import 块 / 空白导入均非必要）
   const replacement =
     used.length === 0 ? '' : `import (\n${used.map((p) => `\t"${p}"`).join('\n')}\n)`;
@@ -1491,7 +1497,7 @@ function structDecl(
       if (fields.length === 0) {
         out.push(`  return {} as ${name};`);
       } else {
-        const parts = fields.map((f) => `${f.name}: \${_dhvStr(${f.name})}`).join(', ');
+        const parts = fields.map((f) => `${f.name}: ${INTERP}_dhvStr(${f.name})}`).join(', ');
         out.push(
           `  return { ${fields.map((f) => f.name).join(', ')}, toString() { return \`${name} { ${parts} }\`; } } as ${name};`,
         );
@@ -1509,7 +1515,7 @@ function structDecl(
       if (fields.length === 0) {
         out.push('  return {};');
       } else {
-        const parts = fields.map((f) => `${f.name}: \${_dhvStr(${f.name})}`).join(', ');
+        const parts = fields.map((f) => `${f.name}: ${INTERP}_dhvStr(${f.name})}`).join(', ');
         out.push(
           `  return { ${fields.map((f) => f.name).join(', ')}, toString() { return \`${name} { ${parts} }\`; } };`,
         );
