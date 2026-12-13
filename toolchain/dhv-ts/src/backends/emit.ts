@@ -1177,7 +1177,9 @@ function contractFallbacksOf(text: string): string[] | undefined {
 
 /** 项的 HSL 源码行（按相邻项行界近似切片） */
 function buildItemLineMap(ast: A.File): Map<A.Item, string[]> {
-  const lines = fs.readFileSync(ast.file, 'utf-8').split('\n');
+  // split(/\r?\n/)：CRLF 源文件（Windows 检出 / autocrlf）的行尾 \r 不能带进镜像围栏 ——
+  // 否则生成物在围栏内混入 CRLF，各语言格式化器的行尾检查（RuboCop EndOfLine 等）必报
+  const lines = fs.readFileSync(ast.file, 'utf-8').split(/\r?\n/);
   const sorted = [...ast.items]
     .filter((i) => i.span?.line)
     .sort((a, b) => a.span.line - b.span.line);

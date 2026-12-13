@@ -19,6 +19,7 @@ import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import cast
 
@@ -46,6 +47,18 @@ DETAIL_LIMIT = 1500
 
 Spawn = Callable[..., subprocess.CompletedProcess[str]]
 Which = Callable[[str], str | None]
+
+
+@dataclass(frozen=True)
+class Container:
+    """检查命令的执行场所：一个已在运行的容器（``docker exec``）.
+
+    仓库以同一路径挂进容器，检查表里的命令行（含绝对路径）原样可用；工具定位也在
+    容器内做。CI 的容器矩阵用它在各语言官方镜像里跑同一张检查表。
+    """
+
+    name: str
+    program: str = "docker"
 
 
 @dataclass(frozen=True)
@@ -208,9 +221,11 @@ class Runner:
         which: ``shutil.which`` 兼容的可调用对象。
         timeout: 单条检查的超时秒数。
         grace: 超时之后等待输出管道交还的宽限秒数。
+        container: 非 ``None`` 时检查命令经 ``docker exec`` 送进该容器执行。
+        checks: 只跑这些检查 id；``None`` = 该语言的全部检查。
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 — 执行器的配置注入点（env/spawn/which/timeout/grace/容器/检查筛选）
         self,
         *,
         env: Mapping[str, str] | None = None,
@@ -218,6 +233,8 @@ class Runner:
         which: Which = shutil.which,
         timeout: int = 600,
         grace: int = RUN_GRACE_SECONDS,
+        container: Container | None = None,
+        checks: frozenset[str] | None = None,
     ) -> None:
         """初始化执行器.
 
@@ -227,6 +244,8 @@ class Runner:
             which: ``shutil.which`` 兼容的可调用对象。
             timeout: 单条检查的超时秒数。
             grace: 超时之后等待输出管道交还的宽限秒数。
+            container: 检查命令的执行容器（``None`` = 本机）。
+            checks: 只跑这些检查 id（``None`` = 全部）。
         """
         self.env: dict[str, str] = dict(env or {})
         self.spawn = spawn
@@ -239,6 +258,19 @@ class Runner:
         )
         self.timeout = timeout
         self.grace = grace
+        self.container = container
+        self.checks = checks
+        if container is not None:
+            # 工具在不在，只有容器内说了算
+            self.which = partial(self._which_in, container)
+
+    def _which_in(self, box: Container, name: str) -> str | None:
+        """在容器内定位程序（``command -v``）；找不到或探测本身失败都算缺席."""
+        code, output = self.run(
+            [box.program, "exec", box.name, "sh", "-c", "command -v $1", "sh", name], REPO
+        )
+        hit = output.strip().splitlines()[-1] if output.strip() else ""
+        return hit if code == 0 and hit else None
 
     def run(
         self, argv: Sequence[str], cwd: Path, extra_env: Mapping[str, str] | None = None
@@ -395,6 +427,20 @@ class Runner:
         elif kind == "go-mod":
             # go 1.25：与校验包 full-suite/languages/go/go.mod 的语言版本一致
             (group.dir / "go.mod").write_text("module hqartifacts\n\ngo 1.25\n", encoding="utf-8")
+            # 生成物专用 GolangCI 设置（约定同其它脚手架）：HSL 的 if / else-if 链逐行
+            # 映射为 Go 的 if / else if（镜像围栏要能原样回写源码），staticcheck 的
+            # QF1003（建议改写成 tagged switch）对生成物没有意义 —— 按文本只在
+            # golangci-lint 的排除规则里关这一条，其余检查集合保持默认
+            (group.dir / ".golangci.yml").write_text(
+                'version: "2"\n'
+                "linters:\n"
+                "  exclusions:\n"
+                "    rules:\n"
+                "      - linters:\n"
+                "          - staticcheck\n"
+                '        text: "QF1003"\n',
+                encoding="utf-8",
+            )
         elif kind == "tsconfig":
             # strict 之外再加编译器提供的全部严格开关（最严口径）
             config = {
@@ -473,6 +519,30 @@ class Runner:
             (group.dir / ".hlint.yaml").write_text(
                 '- ignore: {name: "Use camelCase"}\n',
                 encoding="utf-8",
+            )
+        elif kind == "perlcritic":
+            # 生成物专用 Perl::Critic 设置（severity 1 = 全部策略）。关掉的五条都是「CPAN 模块 /
+            # 排版约定」，对契约桩文件没有意义；其余（含 strict / warnings 必须先于代码）全开：
+            #   RequireTidyCode —— 排版由格式化器表里的 perltidy 负责，策略比对的是 PBP 自带风格
+            #   RequireVersionVar —— 契约文件不是要发到 CPAN 的模块，没有 $VERSION
+            #   RequireExplicitPackage —— 产物是 .pl 脚本形态，函数平铺
+            #   RequireCarping —— 桩的 die 是「未翻译」的硬停，不是给调用方报错的库 API
+            #   RequireInterpolationOfMetachars —— 桩消息引用围栏标记名（@dhv:source-map），
+            #     单引号字符串不插值，策略按正则判成「疑似需要插值」
+            (group.dir / ".perlcriticrc").write_text(
+                "severity = 1\n"
+                "[-CodeLayout::RequireTidyCode]\n"
+                "[-Modules::RequireVersionVar]\n"
+                "[-Modules::RequireExplicitPackage]\n"
+                "[-ErrorHandling::RequireCarping]\n"
+                "[-ValuesAndExpressions::RequireInterpolationOfMetachars]\n",
+                encoding="utf-8",
+            )
+        elif kind == "ocamlformat":
+            # ocamlformat 从产物目录向上找 .ocamlformat；官方默认风格 + 行宽 100。
+            # 配置放在产物目录里（而不是工具根目录），容器车道里同样可用
+            (group.dir / ".ocamlformat").write_text(
+                "profile = default\nmargin = 100\n", encoding="utf-8"
             )
         elif kind == "groovylint":
             # contract 桩函数的参数按签名保留、函数体是未实现标记：UnusedMethodParameter
@@ -616,9 +686,20 @@ class Runner:
                     MISSING,
                     f"PATH 上未找到 {check.argv[0]}",
                 )
-            code, output = self.run(argv, group.dir, {"HQ_FILE": target.as_posix()})
+            code, output = self.run_check(argv, group.dir, {"HQ_FILE": target.as_posix()})
             clean = code == 0 and not (check.fail_on_output and output.strip())
+            if clean and check.same_as_file:
+                # 给没有「检查模式」的格式化器用（dfmt）：不带 -i 时把格式化后的全文打到
+                # stdout、退出码恒 0 —— 与原文一致才算已格式化。行尾不参与比较（text 模式
+                # 读入时已统一），结尾换行数也不参与（格式化器会规范化文件末尾）
+                original = target.read_text(encoding="utf-8")
+                clean = output.rstrip("\n") == original.rstrip("\n")
             if not clean:
+                detail = (
+                    f"{check.id} 的输出与原文不一致：{target.name} 未格式化"
+                    if check.same_as_file and code == 0
+                    else output.strip()[:DETAIL_LIMIT]
+                )
                 return Result(
                     group.corpus,
                     group.lane,
@@ -627,12 +708,26 @@ class Runner:
                     check.id,
                     check.kind,
                     FAIL,
-                    output.strip()[:DETAIL_LIMIT],
+                    detail,
                 )
         return Result(group.corpus, group.lane, group.lang, group.rel, check.id, check.kind, PASS)
 
+    def run_check(
+        self, argv: Sequence[str], cwd: Path, extra_env: Mapping[str, str]
+    ) -> tuple[int, str]:
+        """执行一条检查命令；有容器时经 ``docker exec`` 送进去.
+
+        容器模式：工作目录原样带入；``extra_env`` 的变量经 ``-e NAME`` 转发（值取自
+        docker 客户端自己的环境 —— 也就是本执行器的 ``env``）。
+        """
+        box = self.container
+        if box is None:
+            return self.run(argv, cwd, extra_env)
+        forwarded = [flag for key in extra_env for flag in ("-e", key)]
+        return self.run([box.program, "exec", "-w", str(cwd), *forwarded, box.name, *argv], REPO)
+
     def check_group(self, group: Group, scratch: Path) -> list[Result]:
-        """对一个产物分组执行该语言的全部检查.
+        """对一个产物分组执行该语言的检查（``checks`` 筛选生效时只跑选中的）.
 
         Args:
             group: 产物分组。
@@ -644,4 +739,8 @@ class Runner:
         Raises:
             KeyError: 产物语言不在检查表里。
         """
-        return [self.check(group, check, scratch) for check in CHECKS[group.lang]]
+        return [
+            self.check(group, check, scratch)
+            for check in CHECKS[group.lang]
+            if self.checks is None or check.id in self.checks
+        ]

@@ -346,6 +346,68 @@ def test_check_group(tmp_path: Path, fake: Fake) -> None:
         runner.check_group(group(tmp_path, "klingon"), tmp_path / "scratch")
 
 
+def test_check_group_honours_the_check_filter(tmp_path: Path, fake: Fake) -> None:
+    """``--check`` 只跑选中的检查（其余不执行、不出现在结果里）。"""
+    runner = Runner(spawn=fake, which=fake.which, checks=frozenset({"ruby-c"}))
+    results = runner.check_group(group(tmp_path, "ruby", ("a.rb",)), tmp_path / "scratch")
+    assert [r.check for r in results] == ["ruby-c"]
+
+
+def test_same_as_file_compares_stdout_with_the_artifact(tmp_path: Path, fake: Fake) -> None:
+    """dfmt 类格式化器：退出码恒 0，stdout 必须与原文一致才算已格式化（行尾不参与）。"""
+    art = group(tmp_path, "d", ("a.d",))
+    check = Check("dfmt", "format", ("dfmt", "{file}"), per_file=True, same_as_file=True)
+    runner = Runner(spawn=fake, which=fake.which)
+    fake.installed = {"dfmt"}
+    fake.script["dfmt"] = (0, "x\n")  # 与产物内容一致
+    assert runner.check(art, check, tmp_path / "scratch").status == PASS
+    fake.script["dfmt"] = (0, "x")  # 少了结尾换行：格式化器会规范化文件末尾，仍算一致
+    assert runner.check(art, check, tmp_path / "scratch").status == PASS
+    fake.script["dfmt"] = (0, "y\n")
+    bad = runner.check(art, check, tmp_path / "scratch")
+    assert (bad.status, bad.detail) == (FAIL, "dfmt 的输出与原文不一致：a.d 未格式化")
+    fake.script["dfmt"] = (1, "error")
+    assert runner.check(art, check, tmp_path / "scratch").status == FAIL
+
+
+def test_container_mode_locates_and_runs_inside_the_box(tmp_path: Path, fake: Fake) -> None:
+    """--container：工具定位与检查命令都经 ``docker exec``（工作目录原样带入）。"""
+    box = engine.Container("hq", "docker")
+    runner = Runner(spawn=fake, which=fake.which, container=box, env={"PATH": "/usr/bin"})
+    fake.script["docker"] = (0, "/usr/bin/rubocop\n")
+    assert runner.which("rubocop") == "/usr/bin/rubocop"
+    argv, _, _ = fake.calls[-1]
+    assert argv[:4] == ["docker", "exec", "hq", "sh"]
+    fake.script["docker"] = (1, "")
+    assert runner.which("rubocop") is None
+    fake.script["docker"] = (0, "")
+    assert runner.which("rubocop") is None
+
+    art = group(tmp_path, "ruby", ("a.rb",))
+    check = Check("rubocop", "lint", ("rubocop", "{file}"), per_file=True)
+    fake.script["docker"] = (0, "/usr/bin/rubocop\n")  # which 命中；实际运行的 stdout 只作输出
+    result = runner.check(art, check, tmp_path / "scratch")
+    assert result.status == PASS
+    run_argv = [c[0] for c in fake.calls if "-w" in c[0]][-1]
+    assert run_argv[:3] == ["docker", "exec", "-w"]
+    assert Path(run_argv[3]) == art.dir
+    assert run_argv[4:6] == ["-e", "HQ_FILE"]
+    assert run_argv[6] == "hq" and run_argv[7].endswith("rubocop")
+    assert run_argv[-1] == art.files[0].as_posix()
+    # 容器外的工作目录不参与：docker 客户端在仓库根运行
+    assert Path([c[1] for c in fake.calls if "-w" in c[0]][-1]) == table.REPO
+
+
+def test_scaffolds_perlcritic_and_ocamlformat(tmp_path: Path) -> None:
+    runner = Runner()
+    runner.scaffold("perlcritic", group(tmp_path, "perl", ("a.pl",)))
+    perl = (tmp_path / "out" / "perl" / ".perlcriticrc").read_text(encoding="utf-8")
+    assert "severity = 1" in perl and "[-CodeLayout::RequireTidyCode]" in perl
+    runner.scaffold("ocamlformat", group(tmp_path, "ocaml", ("a.ml",)))
+    ocaml = (tmp_path / "out" / "ocaml" / ".ocamlformat").read_text(encoding="utf-8")
+    assert ocaml == "profile = default\nmargin = 100\n"
+
+
 def test_python_checks_match_user_template() -> None:
     for expected in ("ruff-check", "ruff-format", "mypy", "pylint", "flake8", "bandit", "pyright"):
         assert expected in PYTHON_IDS

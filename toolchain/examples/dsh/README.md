@@ -1,8 +1,9 @@
 # DSH — DS Harness 的 HSL 复现
 
 > 用 HSL（Harness Specification Language）写的**多 Agent 编码助手 harness**，
-> 复现 DeepSeek 风格 agent harness 的核心循环：**planner → tool → observe → reviewer**。
-> 它不是伪代码——`dhv-ts` 解释器让它真实运行，接真实 LLM，修真实的 bug。
+> 按开源 [DeepSeek Harness](https://github.com/dataelement/dsh-desktop)（DSH）的公开形态
+> 复现其核心循环：**planner → tool → observe → reviewer**。这是核心 harness 的规格复现，
+> 不是对上游实现的逐行移植。它不是伪代码——`dhv-ts` 解释器让它真实运行，接真实 LLM，修真实的 bug。
 
 ## 拓扑：一次会话的状态机
 

@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import report
-from .engine import FAIL, MISSING, PASS, Group, Runner, tool_env
-from .table import KINDS, LANGS, REPO
+from .engine import FAIL, MISSING, PASS, Container, Group, Runner, tool_env
+from .table import CHECKS, KINDS, LANGS, REPO
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -30,11 +30,16 @@ DEFAULT_CORPORA: tuple[tuple[str, str], ...] = (
     ("dsh", "toolchain/examples/dsh/dsh.hsl"),
 )
 DEFAULT_BASELINE = REPO / "tests" / "hq-baseline.json"
+# 全部检查 id（--check 的合法取值）
+CHECK_IDS: tuple[str, ...] = tuple(
+    sorted({check.id for checks in CHECKS.values() for check in checks})
+)
 # 平台判定（测试可替换以覆盖两个分支；运行期不会变）
 IS_WINDOWS = os.name == "nt"
 # 工具链根下的已知可执行目录（相对路径；存在的才并入 PATH）。顺序 = 优先级。
 # hq-tools/ 是「官方发行包解压即用」的工具（无安装器）：crystal / julia / nim /
-# groovy / scala / cppcheck / golangci-lint …—— 与 hq/bin 里的单文件工具同源。
+# groovy / scala / cppcheck / golangci-lint / dmd / ruby / perl / erlang / elixir …
+# —— 与 hq/bin 里的单文件工具同源。
 TOOLCHAIN_SUBDIRS: tuple[str, ...] = (
     "hq/bin",
     "hq/dotnet-tools",
@@ -48,6 +53,14 @@ TOOLCHAIN_SUBDIRS: tuple[str, ...] = (
     "hq-tools/nim-*/bin",
     "hq-tools/groovy-*/bin",
     "hq-tools/php",
+    "hq-tools/dmd-*/dmd2/windows/bin",
+    "hq-tools/ruby-*/bin",
+    # Strawberry Perl：cpan 安装的脚本（perlcritic / perltidy）在 site/bin，解释器在 bin
+    "hq-tools/strawberry-perl-*/perl/site/bin",
+    "hq-tools/strawberry-perl-*/perl/bin",
+    "hq-tools/erlang-*/bin",
+    "hq-tools/elixir-*/bin",
+    "hq-tools/erlfmt-*",
     "go/go/bin",
     "dotnet",
     "llvm/clang+llvm-*/bin",
@@ -126,6 +139,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--lane", action="append", choices=("ts", "rust"), help="引擎车道（可重复）")
     ap.add_argument("--lang", action="append", choices=LANGS, help="只跑这些语言（可重复）")
+    ap.add_argument(
+        "--check", action="append", metavar="ID", choices=CHECK_IDS, help="只跑这些检查（可重复）"
+    )
+    ap.add_argument(
+        "--container",
+        metavar="NAME",
+        help="检查命令经 docker exec 送进已在运行的容器 NAME 执行（仓库须以同一路径挂载进"
+        "容器；工具定位也在容器内）。容器执行程序默认 docker，可用环境变量 HSL_HQ_DOCKER 改",
+    )
     ap.add_argument("--work", type=Path, help="工作目录（默认 <repo>/.hsl-runs/hq-matrix）")
     ap.add_argument(
         "--cache-root", type=Path, help="工具链缓存根目录（cargo / go / dotnet / julia … 全落这里）"
@@ -249,7 +271,15 @@ def build_runner(args: argparse.Namespace) -> Runner:
         env["PSModulePath"] = os.pathsep.join(
             [str(psmods), env["PSModulePath"]] if "PSModulePath" in env else [str(psmods)]
         )
-    return Runner(env=env)
+    return Runner(
+        env=env,
+        container=(
+            Container(args.container, os.environ.get("HSL_HQ_DOCKER") or "docker")
+            if args.container
+            else None
+        ),
+        checks=frozenset(args.check) if args.check else None,
+    )
 
 
 def collect_groups(

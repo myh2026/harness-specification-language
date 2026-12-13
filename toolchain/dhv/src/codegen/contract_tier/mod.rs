@@ -583,8 +583,9 @@ pub(crate) fn typed_param(cx: &Cx, name: &str, ty: &Type) -> String {
         "vb" => format!("ByVal {name} As {t}"),
         "haskell" => format!("({name} :: {t})"),
         "ocaml" | "fsharp" => format!("({name} : {t})"),
-        // R 是动态语言：函数形参不带类型（`function(action: Action)` 是语法错误）
-        "r" => name.to_string(),
+        // R / Ruby 是动态语言：函数形参不带类型（R：`function(action: Action)` 是语法错误；
+        // Ruby：`def f(x: T)` 是必填关键字参数，按位置调用会出错）
+        "r" | "ruby" => name.to_string(),
         _ => format!("{name}: {t}"),
     }
 }

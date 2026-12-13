@@ -112,16 +112,24 @@ function run(
 ): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const batch = /\.(cmd|bat)$/i.test(cmd);
+    // 整条命令外再包一层引号：cmd 的 /s 规则会剥掉首尾两个引号 —— 不包的话剩下的是
+    // `D:\x\rubocop.bat" "--autocorrect" "D:\y\a.rb`，垫片根本起不来
+    // （rubocop / mix / erlfmt / perltidy 的 Windows 垫片实测：此前这条路径只走过
+    // bun 生成的 .exe，从未被真正的批处理执行过）
+    const batchLine = `""${cmd}" ${args.map(quoteCmd).join(' ')}"`;
+    // 批处理垫片必须经 cmd.exe 转发：ComSpec 只接受「绝对路径且确实存在」的取值，
+    // 否则退回 System32 下的 cmd.exe —— 不让环境变量把启动程序指到任意位置
+    const comspec = process.env.ComSpec ?? '';
+    const shell =
+      path.isAbsolute(comspec) && fs.existsSync(comspec)
+        ? comspec
+        : path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
     const child = batch
-      ? spawn(
-          process.env.ComSpec || 'cmd.exe',
-          ['/d', '/s', '/c', `"${cmd}" ${args.map(quoteCmd).join(' ')}`],
-          {
-            cwd: opts.cwd,
-            windowsVerbatimArguments: true,
-            stdio: ['pipe', 'pipe', 'pipe'],
-          },
-        )
+      ? spawn(shell, ['/d', '/s', '/c', batchLine], {
+          cwd: opts.cwd,
+          windowsVerbatimArguments: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
       : spawn(cmd, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     const out: Buffer[] = [];
     const err: Buffer[] = [];

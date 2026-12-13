@@ -35,7 +35,12 @@ java	inplace	google-java-format	java	-jar	{tools}/lib/google-java-format.jar	--r
 csharp	inplace	csharpier	csharpier	format	{file}
 kotlin	inplace	ktlint	java	-jar	{tools}/lib/ktlint.jar	--format	{file}
 swift	inplace	swift-format	swift-format	format	--in-place	{file}
-ruby	inplace	rubocop	rubocop	--autocorrect	{file}
+# stdin 模式 + --stderr：RuboCop 原地改写时在 Windows 上按文本模式落盘（LF 被写成 CRLF，
+# 随即又违反配置里的行尾口径）；--stdin 把修正后的源码打到 stdout（报告经 --stderr 另走），
+# 由引擎归一成 LF 回写。--fail-level F：只剩 fatal（语法错误）才非零退出 —— 默认口径下
+# 「还有修不了的告警」也返回 1，引擎会把已经修正的内容整体回滚。
+# 配置与矩阵的 rubocop 检查共用 toolchain/rubocop.generated.yml（两边必须同一口径）。
+ruby	stdin	rubocop	rubocop	--autocorrect	--config	{repo}/toolchain/rubocop.generated.yml	--fail-level	F	--stderr	--stdin	{file}
 php	inplace	php-cs-fixer	php	{tools}/lib/php-cs-fixer.phar	fix	{file}
 lua	inplace	StyLua	stylua	{file}
 perl	stdin	perltidy	perltidy	-st

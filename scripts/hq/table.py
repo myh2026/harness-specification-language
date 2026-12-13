@@ -138,6 +138,9 @@ class Check:
         scaffold: 执行前要在该目录生成的工程脚手架名；``None`` = 不需要。
         fail_on_output: 工具退出码恒为 0、以 stdout 非空表示未通过（如 ``gofmt -l``）。
         per_file: 命令只接受单个输入文件，逐文件各执行一次（此时模板用 ``{file}``）。
+        same_as_file: stdout 必须与 ``{file}`` 的内容一致才算通过（不比较行尾与结尾换行数）——
+            给没有「检查模式」的格式化器用（dfmt 不带 ``-i`` 时把格式化后的全文打到 stdout，
+            退出码恒为 0）。
     """
 
     id: str
@@ -146,6 +149,7 @@ class Check:
     scaffold: str | None = None
     fail_on_output: bool = False
     per_file: bool = False
+    same_as_file: bool = False
 
 
 def _c(
@@ -156,9 +160,12 @@ def _c(
     scaffold: str | None = None,
     fail_on_output: bool = False,
     per_file: bool = False,
+    same_as_file: bool = False,
 ) -> Check:
     """由「shell 风格命令串」构造一条检查（``shlex`` 切词，含空格的参数加引号）."""
-    return Check(check_id, kind, tuple(shlex.split(cmd)), scaffold, fail_on_output, per_file)
+    return Check(
+        check_id, kind, tuple(shlex.split(cmd)), scaffold, fail_on_output, per_file, same_as_file
+    )
 
 
 def _t(
@@ -168,9 +175,10 @@ def _t(
     scaffold: str | None = None,
     fail_on_output: bool = False,
     per_file: bool = False,
+    same_as_file: bool = False,
 ) -> Check:
     """直接用 argv 元组构造检查（参数含引号 / 空格时用，跳过 shlex 分词）."""
-    return Check(check_id, kind, argv, scaffold, fail_on_output, per_file)
+    return Check(check_id, kind, argv, scaffold, fail_on_output, per_file, same_as_file)
 
 
 def _checks() -> dict[str, tuple[Check, ...]]:
@@ -356,7 +364,13 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         ),
         "ruby": (
             _c("ruby-c", "parse", "ruby -c {file}", per_file=True),
-            _c("rubocop", "lint", "rubocop --format simple {files}"),
+            # 口径与 emit 时的自动格式化同一份配置（formatters.tsv 的 ruby 行）——
+            # NewCops 全开，只豁免对生成物没有意义的约定
+            _c(
+                "rubocop",
+                "lint",
+                "rubocop --format simple --config {repo}/toolchain/rubocop.generated.yml {files}",
+            ),
         ),
         "php": (
             _c("php-l", "parse", "php -l {file}", per_file=True),
@@ -378,8 +392,14 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         ),
         "perl": (
             _c("perl-c", "parse", "perl -c {file}", per_file=True),
-            # --severity 1：Perl::Critic 全部策略（severity 5 是最松档，只含最严重的策略）
-            _c("perlcritic", "lint", "perlcritic --severity 1 {files}"),
+            # --severity 1：Perl::Critic 全部策略（severity 5 是最松档，只含最严重的策略）；
+            # 对生成物无意义的五条约定由脚手架 .perlcriticrc 关闭
+            _c(
+                "perlcritic",
+                "lint",
+                "perlcritic --severity 1 {files}",
+                scaffold="perlcritic",
+            ),
         ),
         "bash": (
             _c("bash-n", "parse", "bash -n {file}", per_file=True),
@@ -486,9 +506,8 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c("ghc", "compile", "ghc -fno-code -Wall -Werror {files}"),
         ),
         "ocaml": (
-            _c(
-                "ocamlformat", "format", "ocamlformat --config {tools}/.ocamlformat --check {files}"
-            ),
+            # 配置由脚手架写进产物目录（此前引用工具根目录里的文件，容器车道里没有）
+            _c("ocamlformat", "format", "ocamlformat --check {files}", scaffold="ocamlformat"),
             _c("ocamlc", "compile", "ocamlc -c -I {dir} {files}"),
         ),
         "fsharp": (
@@ -527,7 +546,9 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c("crystal-build", "compile", "crystal build --no-codegen {file}", per_file=True),
         ),
         "d": (
-            _c("dfmt", "format", "dfmt --check {files}"),
+            # dfmt 没有 --check（0.15.2 实测）：不带 -i 时把格式化后的全文打到 stdout，
+            # 退出码恒 0 —— 与原文比对才是有效的检查
+            _c("dfmt", "format", "dfmt {file}", per_file=True, same_as_file=True),
             _c("dmd", "compile", "dmd -o- -w -I{dir} {file}", per_file=True),
         ),
         "vb": (

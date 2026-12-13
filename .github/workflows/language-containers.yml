@@ -1,12 +1,18 @@
 # ============================================================================
 # .github/workflows/language-containers.yml —— 38 语言容器矩阵（官方镜像原生检查）
 # ----------------------------------------------------------------------------
-# 本地 hq 矩阵装不上的工具（crystal / elixir / erlang / julia / nim / swift /
-# ghc / scalac …）在对应语言的官方镜像里跑：TS 引擎先 emit 一次四份语料，
-# 再由 scripts/container-matrix.sh 把产物挂进各语言镜像执行原生检查。
+# 本机装不上的目标语言工具，到该语言的官方镜像里跑：每种语言起一个容器（仓库以
+# 同一路径挂载，产物目录在仓库内），装好镜像外的工具，然后让 scripts/hq 矩阵把
+# 检查表里的原样命令经 docker exec 送进容器（--container）。检查口径只有一份：
+# scripts/hq/table.py；判定用 --strict —— 所选检查必须全部通过。
+#
+# 收录范围 = 本机棘轮基线（tests/hq-baseline.json）里装不上的那些检查；Objective-C
+# 的编译需要 Foundation SDK，放在 macOS runner 上跑。
 #
 # 触发：手动（workflow_dispatch）与每周一次。不挂 pull_request —— 容器矩阵是
-# 「补齐验收」，与本地棘轮基线（tests/hq-baseline.json）互补，不阻塞日常 PR。
+# 「补齐验收」，与本地棘轮基线互补，不阻塞日常 PR。
+#
+# 供应链口径与 ci.yml 相同：action 钉到完整 commit SHA、最小权限、checkout 不留凭据。
 # ============================================================================
 name: 容器语言矩阵
 
@@ -21,39 +27,175 @@ concurrency:
   group: language-containers-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  BUN_VERSION: '1'
+
 jobs:
   containers:
-    name: 语言容器 ${{ matrix.shard }}/4
+    name: 容器 · ${{ matrix.title }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1", "2", "3", "4"]
+        include:
+          # title / image / lang / checks（检查表里的 id）/ prep（镜像内缺的工具怎么装）
+          - title: crystal
+            image: crystallang/crystal:latest
+            lang: crystal
+            checks: crystal-format crystal-build
+            prep: ''
+          - title: elixir
+            image: elixir:1.17
+            lang: elixir
+            checks: code-string-to-quoted mix-format elixirc
+            prep: ''
+          - title: erlang
+            image: erlang:27
+            lang: erlang
+            checks: erlc
+            prep: ''
+          - title: haskell
+            image: haskell:9.8
+            lang: haskell
+            checks: fourmolu ghc
+            prep: >-
+              apt-get update -qq && apt-get install -y -qq curl unzip >/dev/null
+              && curl -fsSL -o /tmp/fourmolu.zip
+              https://github.com/fourmolu/fourmolu/releases/download/v0.21.1.0/fourmolu-0.21.1.0-linux-x86_64.zip
+              && unzip -j -q /tmp/fourmolu.zip '*/fourmolu' -d /usr/local/bin
+          - title: lua
+            image: nickblah/lua:5.4
+            lang: lua
+            checks: luacheck
+            prep: apt-get update -qq && apt-get install -y -qq lua-check >/dev/null
+          - title: ocaml
+            image: ocaml/opam:debian-12-ocaml-5.2
+            lang: ocaml
+            checks: ocamlc ocamlformat
+            prep: >-
+              opam install -y -q ocamlformat
+              && eval "$(opam env)"
+              && for b in ocamlc ocamlformat; do ln -sf "$(command -v "$b")" "/usr/local/bin/$b"; done
+          - title: perl
+            image: perl:5.40
+            lang: perl
+            checks: perlcritic
+            prep: cpanm --notest --quiet Perl::Critic
+          - title: ruby
+            image: ruby:3.3
+            lang: ruby
+            checks: rubocop
+            prep: gem install --no-document rubocop
+          - title: swift
+            image: swift:5.10-jammy
+            lang: swift
+            checks: swift-format swiftc
+            prep: ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: latest
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688b # v6.8.0
 
-      - name: emit 四份语料（ts 引擎，一次）
-        env:
-          SHARD: ${{ matrix.shard }}
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            toolchain/dhv/target
+          key: rust-${{ runner.os }}-${{ hashFiles('toolchain/dhv/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+
+      # emit 在 runner 上做（两个引擎车道）；只有检查命令进容器
+      - name: 依赖（Python / Bun）与 dhv release 构建
         run: |
           set -euo pipefail
-          bun install --frozen-lockfile
-          bash scripts/container-matrix.sh --shard "$SHARD/4" --emit-only
+          uv sync --frozen
+          bun install --frozen-lockfile --cwd toolchain
+          (cd toolchain/dhv && cargo build --release --locked)
 
-      - name: 各语言官方镜像内跑原生检查
+      # 仓库以同一路径挂进容器：检查表里的命令行（含绝对路径）原样可用
+      - name: 起容器（仓库同路径挂载）
         env:
-          SHARD: ${{ matrix.shard }}
-        run: bash scripts/container-matrix.sh --shard "$SHARD/4" --no-emit
+          IMAGE: ${{ matrix.image }}
+        run: docker run -d --name hq --init -v "$PWD:$PWD" -w "$PWD" "$IMAGE" sleep infinity
 
-      - name: 汇总
-        if: always()
-        run: echo "shard ${{ matrix.shard }} 结束，详见上一步日志"
+      - name: 安装镜像外的工具
+        env:
+          PREP: ${{ matrix.prep }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PREP" ]; then docker exec hq sh -c "$PREP"; fi
+
+      - name: 矩阵（--strict：所选检查必须全部通过）
+        env:
+          HQ_LANG: ${{ matrix.lang }}
+          CHECKS: ${{ matrix.checks }}
+        run: |
+          set -euo pipefail
+          args=(--lang "$HQ_LANG")
+          for c in $CHECKS; do args+=(--check "$c"); done
+          cd scripts
+          uv run --frozen python -m hq --lane ts --lane rust "${args[@]}" --container hq --strict
+
+  # Objective-C 的 compile 需要 Foundation SDK：Linux 镜像里没有，放 macOS runner 原生跑
+  objectivec:
+    name: 容器 · objectivec（macOS）
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688b # v6.8.0
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            toolchain/dhv/target
+          key: rust-${{ runner.os }}-${{ hashFiles('toolchain/dhv/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+
+      - name: 依赖（Python / Bun）与 dhv release 构建
+        run: |
+          set -euo pipefail
+          uv sync --frozen
+          bun install --frozen-lockfile --cwd toolchain
+          (cd toolchain/dhv && cargo build --release --locked)
+
+      - name: 矩阵（--strict：所选检查必须全部通过）
+        working-directory: scripts
+        run: uv run --frozen python -m hq --lane ts --lane rust --lang objectivec --check compile --strict

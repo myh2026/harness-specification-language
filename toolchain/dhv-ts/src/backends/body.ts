@@ -15,6 +15,15 @@ import { camel } from './decls';
 
 export class TranspileError extends Error {}
 
+/** Go 条件取反的按结构改写：`(x != nil)` / `x != nil` → `(x == nil)`（`==` 同理对翻）.
+ *  `!(x != nil)` 会被 staticcheck QF1001 提示「可应用德摩根定律」（golangci-lint 默认报告，
+ *  pattern-tour 的 while-let 守卫实测）；不属于 nil 比较的返回 null，由调用方保持前置 `!`。 */
+export function goNilNot(cond: string): string | null {
+  const plain = cond.startsWith('(') && cond.endsWith(')') ? cond.slice(1, -1) : cond;
+  const nilTest = /^(.+) (==|!=) nil$/.exec(plain);
+  return nilTest ? `(${nilTest[1]} ${nilTest[2] === '==' ? '!=' : '=='} nil)` : null;
+}
+
 export interface BodyCtx {
   ty(t: A.HType | undefined): string;
   enums: Map<string, A.Item & { kind: 'enum' }>;
@@ -1205,14 +1214,23 @@ export class Body {
             '<<',
             '>>',
           ].includes(op)
-        )
+        ) {
+          // rust clippy cmp_owned：`x == String::from("lit")` 会新建一个 String 只为比较，
+          // 建议直接比字面量（String: PartialEq<&str>）。比较语境里把 String::from("…")
+          // 化简成 "…"（zcode parse_action.rs 的 cargo-clippy 实测）
+          if (L === 'rust' && (op === '==' || op === '!=')) {
+            const simp = (s: string): string =>
+              /^String::from\(("(?:[^"\\]|\\.)*")\)$/.exec(s)?.[1] ?? s;
+            return `(${simp(a)} ${op} ${simp(b)})`;
+          }
           return `(${a} ${op} ${b})`;
+        }
         throw new TranspileError(`二元运算 ${op}`);
       }
       case 'unary': {
         const v = this.expr(e.operand);
         if (e.op === '!') {
-          if (L !== 'python') return `(!${v})`;
+          if (L !== 'python') return (L === 'go' ? goNilNot(v) : null) ?? `(!${v})`;
           // `not (a < b)` 里那对括号是多余的（pylint C0325）；Python 的 not 优先级低于
           // 比较运算，`not a < b` 与 `not (a < b)` 同义 —— 内层已带括号时剥掉一层。
           const inner = v.startsWith('(') && v.endsWith(')') ? v.slice(1, -1) : v;
@@ -1293,7 +1311,21 @@ export class Body {
         // 此前 [1, 2] 是 lambda 捕获语法（非法数组字面量）
         if (L === 'cpp') return `std::vector{${items.join(', ')}}`;
         // v1.4.8：go []T{} 切片字面量（与 Vec 切片头语义对齐；[N]M 是固定数组非切片）
-        if (L === 'go') return `[]any{${items.join(', ')}}`;
+        // 元素类型按字面量推导：全同类型的字面量数组落到 []string / []int64 / []float64 /
+        // []bool —— 一律 []any 会让「赋给 []string 字段」编译失败（zcode：vec![String…]
+        // → []any 赋给 []string，go vet 实测）；混合 / 未知类型仍退回 []any
+        if (L === 'go') {
+          const kinds = new Set(e.items.map((x) => this.exprKind(x)));
+          const scalar: Record<string, string> = {
+            str: 'string',
+            int: 'int64',
+            float: 'float64',
+            bool: 'bool',
+          };
+          const only = kinds.size === 1 ? [...kinds][0]! : '';
+          const ty = scalar[only];
+          return ty ? `[]${ty}{${items.join(', ')}}` : `[]any{${items.join(', ')}}`;
+        }
         return `[${items.join(', ')}]`;
       }
       case 'arrayrep': {
@@ -1521,8 +1553,12 @@ export class Body {
     // 双重错配 = 生成物 ReferenceError。统一镜像投射侧的 camel 约定。
     if (L === 'typescript' || L === 'javascript')
       return `${ident(camel(name), L)}(${vals.join(', ')})`;
-    if (L === 'rust')
-      return `${name} { ${e.fields.map((f, i) => `${f.name}: ${vals[i]}`).join(', ')} }`;
+    if (L === 'rust') {
+      // 枚举变体构造必须带枚举名：`Action::Done { … }` —— 裸 `Done { … }` 在 rustc 里
+      // 是「找不到该结构体/变体」（zcode parse_action.rs 实测）
+      const qual = e.segs.length > 1 ? `${e.segs[0]}::` : '';
+      return `${qual}${name} { ${e.fields.map((f, i) => `${f.name}: ${vals[i]}`).join(', ')} }`;
+    }
     if (L === 'go')
       return `&${name}{${e.fields.map((f, i) => `${capitalize(f.name)}: ${vals[i]}`).join(', ')}}`;
     if (L === 'cpp') return `${name}{${vals.join(', ')}}`;
@@ -2013,8 +2049,24 @@ export class Body {
       if (L === 'rust') return `vec![${items.join(', ')}]`;
       // v1.4.8：cpp CTAD std::vector{...}（此前 [1, 2] 是 lambda 捕获非法语法）
       if (L === 'cpp') return `std::vector{${items.join(', ')}}`;
-      // v1.4.8：go []any{...} 切片字面量（与 Vec 切片头语义对齐）
-      if (L === 'go') return `[]any{${items.join(', ')}}`;
+      // v1.4.8：go []T{...} 切片字面量（与 Vec 切片头语义对齐）。元素类型按字面量
+      // 推导：全字符串 → []string、全整数 → []int64、全布尔 → []bool —— 一律 []any 会让
+      // 「赋给 []string 字段」编译失败（zcode：vec![String…] → []any 赋给 []string，go vet
+      // 实测）；混合 / 非字面量仍退回 []any
+      if (L === 'go') {
+        const isStr = (s: string): boolean => /^"(?:[^"\\]|\\.)*"$/.test(s);
+        const isInt = (s: string): boolean => /^-?\d+$/.test(s);
+        const isBool = (s: string): boolean => s === 'true' || s === 'false';
+        const ty =
+          items.length > 0 && items.every(isStr)
+            ? 'string'
+            : items.length > 0 && items.every(isInt)
+              ? 'int64'
+              : items.length > 0 && items.every(isBool)
+                ? 'bool'
+                : null;
+        return ty ? `[]${ty}{${items.join(', ')}}` : `[]any{${items.join(', ')}}`;
+      }
       return `[${items.join(', ')}]`;
     }
     if (name === 'panic') {
@@ -2314,7 +2366,9 @@ export class Body {
           out.push(this.loopLine(indent)); // cpp: while (true) { / go: for {
           const inner = indent + '    ';
           let scrut: string = scrutExpr;
-          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(scrutExpr)) {
+          // Go 始终落临时变量（与 Rust 引擎产物同形）：`for { if x == nil { break } … }` 里
+          // 被检查对象是普通变量时，staticcheck QF1006 会提示「可提升到循环条件」
+          if (L === 'go' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(scrutExpr)) {
             scrut = this.freshTmp('wl');
             out.push(
               L === 'cpp'
@@ -2357,7 +2411,8 @@ export class Body {
               let cond: string;
               if (info.cond === null) cond = 'true';
               else cond = info.cond;
-              out.push(`${inner}if !(${cond}) {`);
+              // Go：`!(x != nil)` → `(x == nil)`（staticcheck QF1001）
+              out.push(`${inner}if ${(L === 'go' ? goNilNot(cond) : null) ?? `(!(${cond}))`} {`);
               out.push(`${inner}    break`);
               out.push(`${inner}}`);
               this.emitBinds(info.binds, inner, out, '');
@@ -2408,7 +2463,10 @@ export class Body {
           if (info.variant) cond = `${scrut}?.kind === '${info.variant}'`;
           else if (info.cond === null) cond = 'true';
           else cond = info.cond;
-          out.push(`${indent}  if (!(${cond})) break;`);
+          // Go 的 while-let 守卫：`!(x != nil)` → `(x == nil)`（staticcheck QF1001）
+          out.push(
+            `${indent}  if ${(L === 'go' ? goNilNot(cond) : null) ?? `(!(${cond}))`} break;`,
+          );
           this.emitBinds(info.binds, indent + '  ', out, 'const');
           this.blockInto(e.body, indent + '  ', out);
           out.push(`${indent}}`);

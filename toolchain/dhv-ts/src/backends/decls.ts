@@ -272,8 +272,11 @@ function typedParam(p: P, name: string, ty: A.HType): string {
     case 'ocaml':
     case 'fsharp':
       return `(${name} : ${p.ty(ty)})`;
-    // R 是动态语言：函数形参不带类型（`function(action: Action)` 是语法错误，Rscript 实测）
+    // R / Elixir / Ruby 是动态语言：函数形参不带类型（`function(action: Action)` 是 Rscript
+    // 报错；`def f(action: Action)` 被 Elixir / Ruby 解析成关键字参数，elixirc / ruby 实测）
     case 'r':
+    case 'elixir':
+    case 'ruby':
       return name;
     // Julia 的带类型形参是 `name::T`（`name: T` 被解析成关键字参数标签，julia include 实测）
     case 'julia':
@@ -402,8 +405,20 @@ function fnHeader(
       return { head: `function ${name}(${selfP}${params})`, ret: retTy ? `::${retTy}` : '' };
     case 'scala':
       return { head: `def ${name}(${selfP}${params})`, ret: retTy ? `: ${retTy}` : '' };
-    case 'elixir':
-      return { head: `def ${name}(${selfP}${params}) do`, ret: '' };
+    case 'elixir': {
+      // 契约桩的函数体不使用形参：统一加 `_` 前缀（elixirc --warnings-as-errors：
+      // unused variable）；接收者 self 同理
+      const silent = [
+        selfP,
+        ...params
+          .split(', ')
+          .filter(Boolean)
+          .map((x) => `_${x}`),
+      ]
+        .filter(Boolean)
+        .join(', ');
+      return { head: `def ${name}(${silent}) do`, ret: '' };
+    }
     case 'erlang':
       return { head: `${name}(${selfP}${params}) ->`, ret: '' };
     case 'haskell':
@@ -542,20 +557,19 @@ export function emitFile(
   const sorted = [...items].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9));
 
   const bodyLines: string[] = [];
-  // Java / C# 分流：类型项（record/sealed/interface/struct/enum）顶层合法；仅 fn/const/impl 需宿主类
-  // （Java：顶层函数/常量非法；C#：方法/常量必须属于 class —— 二者同构，仅 wrapper 语法不同）
-  const wrapLang = L === 'java' || L === 'csharp';
+  // Java / C# / Elixir 分流：类型项（record/sealed/interface/struct/enum）顶层合法；仅
+  // fn/const/impl/graph 需宿主（Java：顶层函数/常量非法；C#：方法/常量必须属于 class；
+  // Elixir：`def` 只能出现在 `defmodule` 内 —— 此前裸函数落在模块外，elixirc 报
+  // 「cannot invoke def/2 outside module」）。三者同构，仅 wrapper 语法不同
+  const wrapLang = L === 'java' || L === 'csharp' || L === 'elixir';
+  const isTypeItem = (pi: ProjectedItem): boolean =>
+    pi.kind === 'struct' || pi.kind === 'enum' || pi.kind === 'trait' || pi.kind === 'typealias';
   const typeLines: string[] = [];
   const hostLines: string[] = [];
   for (const pi of sorted) {
     const itemLines = emitItem(p, pi, items);
     if (wrapLang) {
-      if (
-        pi.kind === 'struct' ||
-        pi.kind === 'enum' ||
-        pi.kind === 'trait' ||
-        pi.kind === 'typealias'
-      ) {
+      if (isTypeItem(pi)) {
         typeLines.push('', ...itemLines);
       } else {
         hostLines.push('', ...itemLines);
@@ -571,7 +585,14 @@ export function emitFile(
   // 前缀防与顶层类型名碰撞；package-private / internal：无需匹配文件名）
   if (wrapLang && sorted.length > 0) {
     out.push(...typeLines);
-    if (hostLines.length > 0) {
+    if (hostLines.length > 0 && L === 'elixir') {
+      // 宿主模块名取首个非类型项的名字（与 Rust 引擎同形：describe.ex → DescribeAction）；
+      // Elixir 的模块名必须是大写开头的别名
+      const hosted = sorted.filter((pi) => !isTypeItem(pi));
+      out.push('', `defmodule ${capitalize(camel(hosted[0]?.name ?? fileStem ?? 'Hsl'))} do`);
+      for (const ln of hostLines) out.push(ln === '' ? '' : `  ${ln}`);
+      out.push('end');
+    } else if (hostLines.length > 0) {
       const cls = javaHostClass(fileStem ?? items[0]?.module);
       // Java：class Dhv<Stem> { ... }；C#：internal static class Dhv<Stem> { ... }
       // （static class：所有成员必须 static，与 fn/const 投射形态一致；防实例化）
@@ -722,7 +743,9 @@ function finalizePython(lines: string[]): string {
     dataclass: /@dataclass\b/.test(bodyText),
     field: /\bfield\s*\(/.test(bodyText),
     any: /\bAny\b/.test(bodyText),
-    protocol: /\bProtocol\b/.test(bodyText),
+    // 只看 `class X(Protocol)` 基类用法：裸词 Protocol 也可能是枚举变体名
+    // （zcode 的 ZcodeError::Protocol —— 误判会与 typing.Protocol 撞名，F811/N818 实测）
+    protocol: /\bclass \w+\(Protocol\)/.test(bodyText),
     optional: /\bOptional\b/.test(bodyText),
     dict: /\bDict\b/.test(bodyText),
     list: /\bList\b/.test(bodyText),
@@ -1202,8 +1225,21 @@ function fileHeader(
         head.push(
           `-export([${fns.map((i) => `${snakeLower(i.name)}/${fnArity(i.item)}`).join(', ')}]).`,
         );
+      // record / 和类型对外可见（其他模块 `mod:type()` 引用）；erlc 不要求，但没有它
+      // dialyzer 把这些类型当作不导出
+      const types = items.filter((i) => i.kind === 'struct' || i.kind === 'enum');
+      if (types.length > 0)
+        head.push(`-export_type([${types.map((i) => `${snakeLower(i.name)}/0`).join(', ')}]).`);
       break;
     }
+    case 'ruby':
+      // RuboCop 默认开启 Style/FrozenStringLiteralComment：魔法注释必须是文件首行
+      head.unshift('# frozen_string_literal: true', '');
+      break;
+    case 'perl':
+      // Perl::Critic 最严档的两条高危策略：strict / warnings 必须先于任何代码
+      head.push('use strict;', 'use warnings;');
+      break;
   }
   return head;
 }
@@ -1613,8 +1649,24 @@ function structDecl(
       out.push('end');
       break;
     }
+    case 'erlang': {
+      // record + 同名类型（与 Rust 引擎同形；erlc -Werror / erlfmt -c 实测）。
+      // 此前落到默认分支只留注释契约：结构体在 Erlang 产物里整个消失
+      const rec = snakeLower(name);
+      if (fields.length === 0) out.push(`-record(${rec}, {}).`);
+      else {
+        out.push(`-record(${rec}, {`);
+        fields.forEach((f, i) => {
+          const last = i === fields.length - 1;
+          out.push(`    ${snakeLower(f.name)} :: ${erlType(p.ty(f.ty))}${last ? '' : ','}`);
+        });
+        out.push(`}).`);
+      }
+      out.push(`-type ${rec}() :: #${rec}{}.`);
+      break;
+    }
     default: {
-      // bash/powershell/erlang 等：注释契约
+      // bash/powershell 等：注释契约
       out.push(
         `${lc} struct ${name} { ${fields.map((f) => `${f.name}: ${p.ty(f.ty)}`).join(', ')} }`,
       );
@@ -1898,9 +1950,12 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, _pi: ProjectedItem): strin
     }
     case 'elixir': {
       out.push(`defmodule ${name} do`);
-      out.push(
-        `  defstruct [:kind${vs.some((v) => variantFields(v).length > 0) ? ', ' + [...new Set(vs.flatMap((v) => variantFields(v).map((f) => snakeAtom(f.name))))].join(', ') : ''}]`,
-      );
+      // defstruct 的字段必须写成原子（`:name`）；此前载荷字段漏了冒号 ——
+      // `defstruct [:kind, name, args]` 被 Elixir 当成未定义变量，elixirc 报错
+      const payload = [
+        ...new Set(vs.flatMap((v) => variantFields(v).map((f) => `:${snakeAtom(f.name)}`))),
+      ];
+      out.push(`  defstruct [:kind${payload.length > 0 ? ', ' + payload.join(', ') : ''}]`);
       out.push(`  # 构造器`);
       for (const v of vs) {
         const vfields = variantFields(v);
@@ -1919,15 +1974,17 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, _pi: ProjectedItem): strin
       break;
     }
     case 'erlang': {
-      out.push(`%% ${name} — tagged tuple 和类型`);
-      for (const v of vs) {
+      // 和类型 = 带标签的元组类型（与 Rust 引擎同形）。此前生成
+      // `CALL_TOOL(name, args) -> {call_tool, name, args}.` —— 不在任何函数头之下，
+      // erlc 直接报语法错误（工具缺席期间从未被实测）
+      const alts = vs.map((v) => {
+        const tag = snakeAtom(v.name);
         const vfields = variantFields(v);
-        if (vfields.length === 0) out.push(`${snakeUpper(v.name)}() -> {${snakeAtom(v.name)}}.`);
-        else
-          out.push(
-            `${snakeUpper(v.name)}(${vfields.map((f) => `${snakeAtom(f.name)}`).join(', ')}) -> {${snakeAtom(v.name)}, ${vfields.map((f) => snakeAtom(f.name)).join(', ')}}.`,
-          );
-      }
+        return vfields.length === 0
+          ? tag
+          : `{${tag}, ${vfields.map((f) => erlType(p.ty(f.ty))).join(', ')}}`;
+      });
+      out.push(`-type ${snakeLower(name)}() :: ${alts.join(' | ')}.`);
       break;
     }
     case 'ruby': {
@@ -2292,15 +2349,18 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       break;
     }
     case 'ruby': {
-      out.push(`module ${name}  # HSL trait`);
+      // 注释独占一行（`module X  # …` 会触发 RuboCop 的 Style/CommentedKeyword，且属于
+      // 不安全修正、不会被自动改掉）；桩体换行书写，不依赖格式化器展开单行方法
+      out.push(`# ${name} — HSL trait`);
+      out.push(`module ${name}`);
       for (const m of methods) {
         const params = m.fn.params
           .filter((x) => !x.self)
           .map((x) => patternName(x.pat) ?? 'arg')
           .join(', ');
-        out.push(
-          `  def ${m.fn.name}(${params}) raise NotImplementedError, '${name}#${m.fn.name}' end`,
-        );
+        out.push(`  def ${m.fn.name}(${params})`);
+        out.push(`    raise NotImplementedError, '${name}#${m.fn.name}'`);
+        out.push('  end');
       }
       out.push('end');
       break;
@@ -2463,7 +2523,9 @@ function implDecl(
       break;
     }
     case 'ruby': {
-      out.push(`class ${typeName}  # HSL impl${traitNote}`);
+      // 注释独占一行：`class X  # …` 触发 RuboCop 的 Style/CommentedKeyword（不安全修正）
+      out.push(`# ${typeName} — HSL impl${traitNote}`);
+      out.push(`class ${typeName}`);
       for (const m of d.methods) {
         const params = m.params
           .filter((x) => !x.self)
@@ -3344,6 +3406,11 @@ function lowerSnake(s: string): string {
 }
 function snakeAtom(s: string): string {
   return s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+}
+/** Erlang 类型标注：注册表给出的内建类型原样；裸标识符是自定义类型 → `name()`（本模块类型） */
+function erlType(t: string): string {
+  const s = t.trim();
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s) ? `${snakeLower(s)}()` : s;
 }
 function haskellField(struct: string, field: string): string {
   return `_f_${snakeLower(struct)}_${snakeLower(field)}`;

@@ -2,18 +2,11 @@
  "crystal/crystal-build": "missing",
  "crystal/crystal-format": "missing",
  "d/dfmt": "missing",
- "elixir/code-string-to-quoted": "missing",
- "elixir/elixirc": "missing",
- "elixir/mix-format": "missing",
- "erlang/erlc": "missing",
- "erlang/erlfmt": "missing",
  "haskell/fourmolu": "missing",
  "haskell/ghc": "missing",
  "lua/luacheck": "missing",
  "objectivec/compile": "fail",
  "ocaml/ocamlformat": "missing",
- "perl/perlcritic": "missing",
- "ruby/rubocop": "missing",
  "swift/swift-format": "missing",
  "swift/swiftc": "missing"
 }

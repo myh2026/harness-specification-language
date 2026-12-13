@@ -594,12 +594,11 @@ impl CodegenContext {
         backends.insert("csharp".into(), Box::new(csharp_backend::CSharpBackend));
         backends.insert("java".into(), Box::new(java_backend::JavaBackend));
         backends.insert("kotlin".into(), Box::new(kotlin_backend::KotlinBackend));
-        // swift / scala / elixir 不再走旧专用后端：它们的声明形态已由契约层
-        // （contract_tier::extra）按 dhv-ts decls.ts 逐语言移植，并与 TS 金标准逐行对拍。
-        // 旧 *_backend.rs 保留为参考实现，不再注册。
+        // swift / scala / elixir / ruby 不再走旧专用后端：它们的声明形态已由契约层
+        // （contract_tier::extra / ::script）按 dhv-ts decls.ts 逐语言移植，并与 TS 金标准
+        // 逐行对拍。旧 *_backend.rs 保留为参考实现，不再注册。
         backends.insert("dart".into(), Box::new(dart_backend::DartBackend));
         backends.insert("cpp".into(), Box::new(cpp_backend::CppBackend));
-        backends.insert("ruby".into(), Box::new(ruby_backend::RubyBackend));
         backends.insert("rust".into(), Box::new(rust_backend::RustBackend));
         backends.insert("go".into(), Box::new(go_backend::GoBackend));
         backends.insert("haskell".into(), Box::new(haskell_backend::HaskellBackend));

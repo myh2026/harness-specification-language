@@ -13,6 +13,8 @@
 [![Quarter Tests](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml)
 [![Scheduled Tests](https://github.com/myh2026/harness-specification-language/actions/workflows/scheduled-tests.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/scheduled-tests.yml)
 
+**中文** · [English](README.en.md)
+
 </div>
 
 ---
@@ -38,8 +40,8 @@
 - **产出是工程，不是黑盒** —— `project {}` 把同一份逻辑投射到 38 个后端
   （32 编程语言 + 6 静态格式）的真实源文件，生成物带 `@dhv:source-map` 围栏、可 `sync` 回写，
   人可以继续在生成代码上工作。**能力分级**：函数体真实翻译（full）3 门 —— Python / TypeScript / JavaScript；
-  语句子集（logic）3 门 —— Rust / Go / C++；其余 26 门只产出类型契约（签名 + 抛「未翻译」的桩），
-  `bun dhv-ts/src/main.ts targets` 逐门列出；
+  语句子集（logic）3 门 —— Rust / Go / C++；其余 32 门只产出类型契约（签名 + 抛「未翻译」的桩；
+  声明形态由契约层按语言逐门移植），`bun dhv-ts/src/main.ts targets` 逐门列出；
 - **一源两引擎，结论互证** —— dhv（Rust 编译器）与 dhv-ts（参考解释器）对同一份语言规范做两套独立实现，
   一致性回归逐用例对拍两端的「通过/失败」结论，语言语义的模糊地带无处藏身。
 
@@ -124,7 +126,7 @@ flowchart TB
     subgraph OUT["📦 产物与运行"]
         direction LR
         REPO["📁 多语言工程仓库<br>32 编程语言 + 6 静态格式<br>真实代码 + manifest"]
-        RUN["🤖 Agent harness 运行时<br>nova · dsh · sentry<br>剧本模式 / 真实 LLM"]
+        RUN["🤖 Agent harness 运行时<br>nova · dsh · sentry · zcode<br>剧本模式 / 真实 LLM"]
         SYNC["🔄 sync · watch 双向工程<br>围栏镜像回写 .hsl"]
     end
 
@@ -186,16 +188,22 @@ HSL/
 ├── toolchain/     # DHV 工具链（主产品）
 │   ├── dhv/       #   Rust 编译器（PEG 文法 hsl.pest，多后端转译）
 │   ├── dhv-ts/    #   TypeScript 参考解释器（check / run / emit / targets / sync / watch）
-│   ├── examples/  #   内置示例：nova（研究型 Agent）、dsh（对话型 Agent）、sentry（事故分诊 Agent）、backends-demo（38 后端投射）
+│   ├── examples/  #   内置示例：nova（研究型）、dsh（对话型）、sentry（事故分诊）、zcode（编码型）、backends-demo（38 后端投射）
 │   ├── hsl-spec/  #   BNF v1.5.0 语言规范 + 合规矩阵
+│   ├── rubocop.generated.yml  # 生成物 RuboCop 口径（emit 格式化与矩阵检查共用）
 │   └── tests/     #   双编译器一致性回归套件（run_conformance.sh）
+├── scripts/
+│   ├── hq/        #   38 语言 × 双引擎车道的生成物质量矩阵（uv run python -m hq）
+│   └── quality-gate.sh  # 提交前 / 推送前的门禁（快 / 全两档）
+├── tests/         # Python 矩阵的测试与棘轮基线（hq-baseline.json）
 ├── guide/         # HSL 语言完全指南（4000+ 行，全部示例经实测）
 └── ide/           # VSCode 扩展（语法高亮 / 片段 / 主题）
 ```
 
 ## ⚡ 快速开始
 
-依赖：Rust 工具链（构建 dhv 用）+ [Bun](https://bun.sh)（运行 dhv-ts 用，零第三方依赖）。
+依赖：Rust 工具链（构建 dhv 用）+ [Bun](https://bun.sh)（运行 dhv-ts 用，零第三方依赖）；
+跑生成物质量矩阵另需 [uv](https://docs.astral.sh/uv/)（Python 3.12）。
 
 ```bash
 # 0) 克隆
@@ -218,7 +226,7 @@ bun dhv-ts/src/main.ts run examples/dsh/dsh.hsl \
   --fixture examples/dsh/fixtures/fix-variance.json \
   --out /tmp/dsh-run
 
-# 3b) 第二个完整 harness：事故分诊 Agent（确定性回放；失败路径见 fixtures/loop-forever.json）
+# 3b) 另外两个完整 harness：事故分诊（sentry）与编码型 Agent（zcode）
 cp -r examples/sentry/workspace /tmp/sentry-ws
 bun dhv-ts/src/main.ts run examples/sentry/sentry.hsl \
   --workspace /tmp/sentry-ws \
@@ -226,6 +234,7 @@ bun dhv-ts/src/main.ts run examples/sentry/sentry.hsl \
   --model scripted \
   --fixture examples/sentry/fixtures/triage-demo.json \
   --out /tmp/sentry-run
+bun dhv-ts/src/main.ts check examples/zcode/zcode.hsl
 
 # 4) 投射出真实工程（38 后端 + manifest + 语法校验）
 bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/backends-demo
@@ -271,31 +280,64 @@ project {
 规则声明校验：占位符白名单（R2）· 类型唯一（R3）· 类型注册（R4）；
 展开池覆盖依赖模块导出项（R5）；展开项与显式项同等参与 P2/P4 校验（R6）。详见 [BNF §3.4](toolchain/hsl-spec/BNF.md)。
 
-## 🧪 测试矩阵
+## 🧪 测试与质量门禁
 
 | 套件 | 覆盖 |
 |:---|:---|
 | `dhv/tests/conformance.rs`（cargo test） | parse / check / errors（S4·S6·S7·S8·P4·P5·M2）/ 多模块 linker / 值语境 range（dhv 独有） |
 | `toolchain/tests/run_conformance.sh` | **双编译器一致性**：dhv ↔ dhv-ts「通过/失败」结论逐一对照，含值级与 emit 行为级对拍 |
-| `toolchain/tests/test-quality.ts` | **测试代码质量门禁**（v0.2.73）：`.only`/`.skip`、空串包含、恒真断言、空 catch、静默跳过、重复用例、无断言用例 —— 防「测试看起来绿、实际没断言」；CI 以 `--strict` 运行 |
+| `toolchain/tests/test-quality.ts` | **测试代码质量门禁**：`.only`/`.skip`、空串包含、恒真断言、空 catch、静默跳过、重复用例、无断言用例；CI 以 `--strict` 运行 |
+| `scripts/hq`（Python 矩阵） | **生成物质量矩阵**：4 份语料 × 双引擎车道 × 38 后端的全部生成物，用各语言官方工具做语法 / 编译 / lint / 格式化检查（见下） |
 | `dhv/tests/grammar_probe.rs` | pest 文法探针（raw string） |
 
-回归原则：**修复一个 bug，就锁定一个用例。** 本地可选启用秒级提交前监测：
-`git config core.hooksPath .githooks`（测试文件改动跑质量门禁、TS 源改动跑快速装载；
-全量回归仍由 CI 承担，`HSL_PRECOMMIT_FULL=1 git commit` 可本地跑 conformance）。
+### 生成物质量矩阵（38 语言 × 双车道）
 
-测试节奏双车道，均失败自动开 Issue 跟踪、恢复全绿自动关闭，均可手动触发（Actions → 对应工作流 → Run workflow）：
+同一份 HSL 语料，两个引擎各 emit 一次，产物交给各语言**官方工具**做原生检查：
 
-- **[Quarter Tests](.github/workflows/quarter-tests.yml)（每 15 分钟快车道）**：实装工具链（cargo build --release + dhv 二进制冒烟）→ 4 个项目（nova 静态检查 / dsh 剧本端到端 / sentry 三关回归：check + scripted 分诊 + 预算耗尽失败路径 / backends-demo 投射）→ 38 后端全测（[tests/verify_backends.ts](toolchain/tests/verify_backends.ts)：全文件语法校验 + 零告警 + 注册表 38 后端 ↔ 产物语言集合双向全覆盖 + 静态 json 内容级真解析）；
-- **[Scheduled Tests](.github/workflows/scheduled-tests.yml)（每日 UTC 20:30 / 北京 04:30 全量深水区）**：dhv-ts 全量套件（用例数随套件演进，以 `run-all.ts` 末尾汇总为准；含 python 产物 ruff 门禁 · 双工具链车道）+ 示例回归 + IDE 校验 + cargo test + 双编译器一致性。
+```bash
+cd scripts
+uv run python -m hq                       # 默认 4 份语料 × ts/rust 双车道 × 38 后端
+uv run python -m hq --lang python --lang go --verbose   # 只跑部分语言
+uv run python -m hq --check rubocop --check ruby-c      # 只跑指定检查
+uv run python -m hq --corpus zcode=toolchain/examples/zcode/zcode.hsl  # 复杂语料单独压测
+git config hsl.toolsRoot D:/path/to/toolchain-root      # 工具链根（自动并入 PATH）
+git config hsl.tools     D:/path/to/jar-phar-root       # HSL_HQ_TOOLS（jar / phar 所在根）
+```
 
-生成物矩阵另有一条**容器车道**（[language-containers.yml](.github/workflows/language-containers.yml)，手动 / 每周一）：
-本地装不上的目标语言工具（crystal / elixir / erlang / julia / nim / swift / ghc / scalac …）改在各自官方镜像里跑原生检查。
-`scripts/container-matrix.sh` 先把四份语料 emit 一次，再按「语言 | 镜像 | 检查命令」表逐语言 `docker run`；
-本地没有 Docker 时退出码 2（环境不具备），有失败则 1。它补齐本机棘轮基线（`tests/hq-baseline.json`）记录的缺席项，不阻塞日常 PR。
+- 检查表只有一份（[scripts/hq/table.py](scripts/hq/table.py)）；工具缺席如实记为 `missing`，
+  由棘轮基线 [tests/hq-baseline.json](tests/hq-baseline.json) 记录，新失败一律红灯；
+- 生成物的格式化口径与检查口径共用同一份配置（如 [toolchain/rubocop.generated.yml](toolchain/rubocop.generated.yml)），
+  避免「emit 已格式化」与「检查不过」并存；
+- 本机装不上的工具走**容器车道**（[language-containers.yml](.github/workflows/language-containers.yml)，
+  手动 / 每周一）：每种语言在各自官方镜像里运行，矩阵经 `--container` 把检查命令送进容器
+  （仓库以同一路径挂载，工具定位也在容器内）。该车道需要 Docker 与 GitHub Actions，本地无 Docker 时无法实跑。
 
-> 定时工作流的失败跟踪：两个工作流各用独立标签（`quarter-tests-failure` / `scheduled-test-failure`），
-> 恢复全绿只关闭自己开的跟踪 Issue（此前共用标签，每日全绿的 Scheduled Tests 会把 Quarter Tests 的 Issue 关掉）。
+### 提交前 / 推送前门禁
+
+```bash
+git config core.hooksPath .githooks   # 启用仓库自带钩子
+bash scripts/quality-gate.sh          # 快档：格式化 / lint / 单测 / 一致性回归
+bash scripts/quality-gate.sh --full   # 全档：另含 dhv release 构建 + 38 语言双车道矩阵
+```
+
+快档挂在 `pre-commit`，全档挂在 `pre-push`（约 1 小时）；`HSL_PRECOMMIT_FULL=1 git commit`
+可在本地跑全量。回归原则：**修复一个 bug，就锁定一个用例。**
+
+### 定时工作流
+
+两条节奏，均失败自动开 Issue 跟踪、恢复全绿自动评论并关闭，均可手动触发
+（Actions → 对应工作流 → Run workflow）：
+
+- **[Quarter Tests](.github/workflows/quarter-tests.yml)（cron `*/15`）**：实装工具链
+  （cargo build --release + dhv 二进制冒烟）→ 4 个项目（nova 静态检查 / dsh 剧本端到端 /
+  sentry 三关回归 / backends-demo 投射 + 38 后端全测）。
+  **注意**：GitHub 对定时任务有节流 —— 仓库长期无推送时会延迟甚至跳过（实测可低至每日一次），
+  分钟级发现只对活跃仓库成立；
+- **[Scheduled Tests](.github/workflows/scheduled-tests.yml)（每日 UTC 20:30 / 北京 04:30）**：
+  dhv-ts 全量套件 + 示例回归 + IDE 校验 + cargo test + 双编译器一致性。
+
+> 失败跟踪：两个工作流各用独立标签（`quarter-tests-failure` / `scheduled-test-failure`），
+> 恢复全绿只关闭自己开的跟踪 Issue；Quarter Tests 的跟踪 Issue 原地更新，只在失败矩阵变化时追加评论。
 
 ## 📦 版本化发布（含 CD 自动发布链）
 
@@ -337,7 +379,7 @@ main 合并（版本号变更）→ CI 四 job 全绿（含 version-sync 守卫�
 
 ## 🛡️ 当前版本
 
-`**dhv 0.2.72 · dhv-ts 0.2.72 · BNF v1.5.0 · 指南 v0.2.56 · IDE v0.2.0**
+**dhv 0.2.72 · dhv-ts 0.2.72 · BNF v1.5.0 · 指南 v0.2.56 · IDE v0.2.0**
 
 - 版本号以 `toolchain/dhv/Cargo.toml` 与 `toolchain/dhv-ts/package.json` 为准，随每次功能/修复递增；
 - 详见 [CHANGELOG.md](CHANGELOG.md)。
@@ -352,7 +394,7 @@ main 合并（版本号变更）→ CI 四 job 全绿（含 version-sync 守卫�
 | 两套实现各自覆盖到什么程度 | [toolchain/hsl-spec/COMPLIANCE.md](toolchain/hsl-spec/COMPLIANCE.md) |
 | Rust 编译器内部结构与路线图 | [toolchain/dhv/README.md](toolchain/dhv/README.md) |
 | 解释器运行方式 / native 逃生舱 / 已知限制 | [toolchain/dhv-ts/README.md](toolchain/dhv-ts/README.md) |
-| 四个可直接跑的完整项目 | [toolchain/examples/](toolchain/examples/)（nova · dsh · sentry · backends-demo） |
+| 五个可直接跑 / 可直接读的完整项目 | [toolchain/examples/](toolchain/examples/)（nova · dsh · sentry · zcode · backends-demo） |
 | 每个 HSL 文件怎么变成多语言仓库 | [toolchain/examples/backends-demo/agent.hsl](toolchain/examples/backends-demo/agent.hsl) |
 
 ## 📄 许可证

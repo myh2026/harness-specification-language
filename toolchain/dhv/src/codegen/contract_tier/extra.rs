@@ -733,7 +733,8 @@ fn fn_decl(cx: &Cx, f: &FnDef) -> Vec<String> {
 }
 
 /// Elixir 的函数：`def name(args) do` + 桩体 + `end`。
-/// 形参不带类型（Elixir 没有参数类型标注语法）；`owner` 是 impl 的类型名，
+/// 形参不带类型（Elixir 没有参数类型标注语法）且带 `_` 前缀：桩体不消费形参，
+/// `elixirc --warnings-as-errors` 会把未用形参判成告警；`owner` 是 impl 的类型名，
 /// 桩体消息带类型前缀（与 decls.ts 的 fenceName 同规则）。
 fn elixir_fn(cx: &Cx, f: &FnDef, owner: Option<&str>) -> Vec<String> {
     let method = method_sig(cx, f);
@@ -741,8 +742,20 @@ fn elixir_fn(cx: &Cx, f: &FnDef, owner: Option<&str>) -> Vec<String> {
         Some(owner) => format!("{owner}_{} 未翻译", method.name),
         None => format!("{} 未翻译", method.name),
     };
+    let args = method
+        .raw
+        .iter()
+        .map(|n| {
+            if n.starts_with('_') {
+                n.clone()
+            } else {
+                format!("_{n}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     vec![
-        format!("  def {}({}) do", method.name, method.raw.join(", ")),
+        format!("  def {}({args}) do", method.name),
         cx.unimpl("    ", &what, Some(f)),
         "  end".to_string(),
     ]
@@ -992,9 +1005,13 @@ mod tests {
         assert!(swift.body.contains("fatalError(\"dhv: clamp_turns 未翻译"));
 
         let elixir = emit("elixir", "fn clamp_turns(turns: i64) -> i64 { turns }");
-        assert!(elixir.body.contains("  def clamp_turns(turns) do"));
+        // 桩体不消费形参：带 `_` 前缀（elixirc --warnings-as-errors）
+        assert!(elixir.body.contains("  def clamp_turns(_turns) do"));
         assert!(elixir.body.contains("    raise \"dhv: clamp_turns 未翻译"));
         assert!(elixir.body.ends_with("  end"));
+        // 已带下划线的形参不重复加前缀
+        let elixir = emit("elixir", "fn probe(_x: i64) {}");
+        assert!(elixir.body.contains("  def probe(_x) do"));
     }
 
     #[test]
@@ -1032,7 +1049,7 @@ mod tests {
         let elixir = emit("elixir", impl_src);
         assert!(elixir.body.contains("  # impl Holder for Runner — 方法:"));
         assert!(elixir.body.contains("  #   · run（见围栏 HSL 源）"));
-        assert!(elixir.body.contains("  def run(cfg) do"));
+        assert!(elixir.body.contains("  def run(_cfg) do"));
         assert!(elixir.body.contains("    raise \"dhv: Holder_run 未翻译"));
     }
 

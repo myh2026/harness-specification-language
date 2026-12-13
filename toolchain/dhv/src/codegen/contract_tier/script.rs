@@ -1,7 +1,7 @@
 // ============================================================================
 // dhv/src/codegen/contract_tier/script.rs — 契约层 · Web / 脚本语言组
 // ----------------------------------------------------------------------------
-// JavaScript / PHP / Lua / Perl。
+// JavaScript / PHP / Lua / Perl / Ruby。
 // 每个语言的声明形态与 dhv-ts decls.ts 的同名 case 逐条对齐（structDecl / enumDecl /
 // traitDecl / implDecl / fnDecl / constDecl / typealiasDecl / graphDecl + emitFile 的文件级前导
 // 与收尾）。移植一个语言 = 把它加进 LANGS 并实现对应分支；未进 LANGS 的语言回落到
@@ -10,7 +10,13 @@
 // 文件级约定（Emitted 的 preamble / postscript，围栏之外）：
 //   javascript 跨文件 struct 工厂的 import 行（相对路径、去扩展名）
 //   php        `<?php`（其后空一行：php-cs-fixer 的 blank_line_after_opening_tag）
-//   perl       `1;`（perl -c / require 要求文件以真值语句结束）
+//   perl       `use strict; use warnings;`（前导）+ `1;`（收尾；perl -c / require 要求文件
+//              以真值语句结束）
+//   ruby       `# frozen_string_literal: true`（必须是文件首行；其后空一行）
+//
+// Ruby 自旧 ruby_backend.rs（Logic 层）移植而来：旧后端对译不了的构造静默丢内容
+// （`let` 绑定 / 宏语句 / 路径限定名 / format! 实参 / 枚举模式），产物语法合法但运行
+// 必然出错 —— 契约层的「未翻译」桩是如实的回退。旧文件保留为参考实现，不再注册。
 // ============================================================================
 
 use std::collections::BTreeMap;
@@ -22,7 +28,7 @@ use crate::ast::*;
 use crate::codegen::eval_interp_public;
 
 /// 本组已移植的语言（空 = 全部回落旧模板）
-pub(super) const LANGS: &[&str] = &["javascript", "php", "lua", "perl"];
+pub(super) const LANGS: &[&str] = &["javascript", "php", "lua", "perl", "ruby"];
 
 /// 投射一个逻辑项：围栏外的文件级前导 / 收尾 + 围栏内的声明正文
 pub(super) fn emit_item(cx: &Cx, item: &Item) -> Result<Emitted, String> {
@@ -70,6 +76,12 @@ fn preamble(cx: &Cx, item: &Item) -> String {
         // blank_line_after_opening_tag 实测）
         "php" => "<?php\n\n".to_string(),
         "javascript" => js_imports(cx, item),
+        // 与 perlcritic 脚手架同口径（severity 1 含 strict / warnings 两策略）：
+        // 这两行必须在任何可能用到裸字 / 未声明变量的代码之前
+        "perl" => "use strict;\nuse warnings;\n\n".to_string(),
+        // Ruby 的字符串冻结魔法注释：只在文件首行才生效；其后空一行
+        // （RuboCop 的 Layout/EmptyLineAfterMagicComment）
+        "ruby" => "# frozen_string_literal: true\n\n".to_string(),
         _ => String::new(),
     }
 }
@@ -234,6 +246,14 @@ fn struct_decl(cx: &Cx, d: &StructDef) -> String {
             out.push("    return bless $self, $class;".to_string());
             out.push("}".to_string());
         }
+        "ruby" => {
+            // Ruby 的 Struct（keyword_init: true）：字段即关键字形参，访问器由 Struct 生成
+            // （decls.ts 同形）。无字段时不能留空的实参位
+            //（`Struct.new(, keyword_init: true)` 是语法错误）
+            let mut args: Vec<String> = fields.iter().map(|(n, _)| format!(":{n}")).collect();
+            args.push("keyword_init: true".to_string());
+            out.push(format!("{name} = Struct.new({})", args.join(", ")));
+        }
         other => unreachable!("script 组不含语言 {other}"),
     }
     out.join("\n")
@@ -327,6 +347,34 @@ fn enum_decl(cx: &Cx, d: &EnumDef) -> String {
                  return bless {{ kind => $kind, %fields }}, '{name}'; }}"
             ));
         }
+        "ruby" => {
+            // 类层级的和类型（decls.ts 同形）：数据变体继承基类、带访问器与构造器；
+            // 单元变体是基类下的单例类（`.instance`）+ 常量别名
+            out.push(format!("# {name} — HSL enum 和类型"));
+            out.push(format!("class {name}; end"));
+            for v in &d.variants {
+                let fields = fields_of(&v.fields);
+                let vname = &v.name.name;
+                if fields.is_empty() {
+                    out.push(format!("class {vname} < {name}"));
+                    out.push("  def self.instance = @instance ||= new".to_string());
+                    out.push("end".to_string());
+                    out.push(format!("{} = {vname}.instance", snake_upper(vname)));
+                } else {
+                    out.push(format!("class {vname} < {name}"));
+                    // 多个访问器写在同一个 attr_accessor 调用里（逐个 `attr_accessor :a, attr_accessor :b`
+                    // 是语法错误：ruby -c 实测）
+                    let syms: Vec<String> = fields.iter().map(|(n, _)| format!(":{n}")).collect();
+                    out.push(format!("  attr_accessor {}", syms.join(", ")));
+                    out.push(format!("  def initialize({})", names_of(&fields)));
+                    for (n, _) in &fields {
+                        out.push(format!("    @{n} = {n}"));
+                    }
+                    out.push("  end".to_string());
+                    out.push("end".to_string());
+                }
+            }
+        }
         other => unreachable!("script 组不含语言 {other}"),
     }
     out.join("\n")
@@ -404,6 +452,26 @@ fn trait_decl(cx: &Cx, d: &TraitDef) -> String {
             }
             out.push("}".to_string());
         }
+        "ruby" => {
+            // module 即鸭子类型的接口：方法带「未翻译」桩体（Ruby 没有抽象方法语法）。
+            // 说明注释独占一行（`module X  # …` 触发 RuboCop 的 Style/CommentedKeyword）
+            out.push(format!("# {name} — HSL trait"));
+            out.push(format!("module {name}"));
+            for m in &methods {
+                out.push(format!(
+                    "  def {}({})",
+                    m.name().name,
+                    param_names(m, false).join(", ")
+                ));
+                out.push(format!(
+                    "    raise NotImplementedError, '{}#{}'",
+                    name,
+                    m.name().name
+                ));
+                out.push("  end".to_string());
+            }
+            out.push("end".to_string());
+        }
         _ => {
             // Lua / Perl：无静态类型系统 —— 方法契约注释
             out.push(cx.cline(&format!("trait {name}（HSL trait）— 方法契约:")));
@@ -470,6 +538,26 @@ fn impl_decl(cx: &Cx, d: &ImplDef) -> String {
                 out.push(cx.unimpl("    ", &format!("{type_name}_{} 未翻译", m.name.name), None));
                 out.push("}".to_string());
             }
+        }
+        "ruby" => {
+            // 重新打开类（Ruby 没有 impl 块）：接收者隐式为 self，形参里不出现 self；
+            // 方法体是如实的「未翻译」桩
+            out.push(cx.cline(&format!("{type_name} — HSL impl{trait_note}")));
+            out.push(format!("class {type_name}"));
+            for m in &methods {
+                out.push(format!(
+                    "  def {}({})",
+                    m.name.name,
+                    param_names(*m, false).join(", ")
+                ));
+                out.push(cx.unimpl(
+                    "    ",
+                    &format!("{type_name}_{} 未翻译", m.name.name),
+                    Some(*m as &dyn FnLike),
+                ));
+                out.push("  end".to_string());
+            }
+            out.push("end".to_string());
         }
         _ => {
             // Lua / Perl：无 impl 语法 —— 契约注释 + 自由函数桩（decls.ts 的 default 分支）
@@ -594,6 +682,17 @@ fn fn_decl(cx: &Cx, f: &impl FnLike, self_type: Option<&str>) -> String {
             out.push(cx.unimpl("    ", &what, None));
             out.push("}".to_string());
         }
+        "ruby" => {
+            // def … end；形参不带类型（Ruby 没有参数类型标注语法；`def f(x: T)` 是必填
+            // 关键字参数，按位置调用会出错），桩体是如实的「未翻译」回退
+            out.push(format!(
+                "def {}({})",
+                f.name().name,
+                param_names(f, false).join(", ")
+            ));
+            out.push(cx.unimpl("  ", &what, Some(f as &dyn FnLike)));
+            out.push("end".to_string());
+        }
         other => unreachable!("script 组不含语言 {other}"),
     }
     out.join("\n")
@@ -627,6 +726,12 @@ fn const_decl(cx: &Cx, d: &ConstDef) -> String {
             d.name.name,
             val.unwrap_or_else(|| "?".to_string())
         )),
+        // Ruby 常量必须大写开头（snakeUpper）；类型落在行尾注释里
+        "ruby" => format!(
+            "{} = {}  # {ty}",
+            snake_upper(&d.name.name),
+            val.unwrap_or_else(|| "nil".to_string())
+        ),
         other => unreachable!("script 组不含语言 {other}"),
     }
 }
@@ -919,5 +1024,138 @@ mod tests {
         assert!(err.contains("Lua"), "{err}");
         let err = rejection(&cx, &item_of("macro_rules! m { () => {} }"));
         assert!(err.contains("macro_rules"), "{err}");
+    }
+
+    #[test]
+    fn ruby_magic_comment_is_the_preamble_and_structs_are_keyword_structs() {
+        let out = emit("ruby", "struct Prompt { system: String, user: String }");
+        // 魔法注释必须是文件首行（其后空一行：Layout/EmptyLineAfterMagicComment）
+        assert_eq!(out.preamble, "# frozen_string_literal: true\n\n");
+        assert!(out.postscript.is_empty());
+        assert_eq!(
+            out.body,
+            "Prompt = Struct.new(:system, :user, keyword_init: true)"
+        );
+        // 无字段时不能留空的实参位（`Struct.new(, keyword_init: true)` 是语法错误）
+        assert_eq!(
+            emit("ruby", "struct Marker;").body,
+            "Marker = Struct.new(keyword_init: true)"
+        );
+        assert_eq!(
+            emit("ruby", "struct Marker {}").body,
+            "Marker = Struct.new(keyword_init: true)"
+        );
+    }
+
+    #[test]
+    fn ruby_enum_is_a_class_hierarchy_with_singleton_units() {
+        let out = emit(
+            "ruby",
+            "enum Action { CallTool { name: String, args: Vec<String> }, Stop }",
+        );
+        assert!(
+            out.body.starts_with(
+                "# Action — HSL enum 和类型\nclass Action; end\nclass CallTool < Action\n"
+            ),
+            "{}",
+            out.body
+        );
+        // 多个访问器在同一个 attr_accessor 调用里
+        assert!(
+            out.body.contains(
+                "  attr_accessor :name, :args\n  def initialize(name, args)\n    @name = name\n    @args = args\n  end\nend\n"
+            ),
+            "{}",
+            out.body
+        );
+        assert!(
+            out.body.ends_with(
+                "class Stop < Action\n  def self.instance = @instance ||= new\nend\nSTOP = Stop.instance"
+            ),
+            "{}",
+            out.body
+        );
+    }
+
+    #[test]
+    fn ruby_functions_are_untyped_honest_stubs() {
+        let out = emit(
+            "ruby",
+            "fn clamp_turns(turns: i64, lo: i64, hi: i64) -> i64 { turns }",
+        );
+        // 形参不带类型：`def f(x: T)` 在 Ruby 里是必填关键字参数，按位置调用会出错
+        assert!(
+            out.body.starts_with("def clamp_turns(turns, lo, hi)\n"),
+            "{}",
+            out.body
+        );
+        assert!(
+            out.body
+                .contains("  raise NotImplementedError, 'dhv: clamp_turns 未翻译"),
+            "{}",
+            out.body
+        );
+        assert!(out.body.ends_with("\nend"), "{}", out.body);
+    }
+
+    #[test]
+    fn ruby_traits_and_impls_are_modules_and_reopened_classes() {
+        let out = emit(
+            "ruby",
+            "trait Runner { fn run(self, cfg: Config) -> bool; }",
+        );
+        assert_eq!(
+            out.body,
+            "# Runner — HSL trait\nmodule Runner\n  def run(cfg)\n    raise NotImplementedError, 'Runner#run'\n  end\nend"
+        );
+        // impl：重新打开类；self 是隐式接收者，不出现在形参里
+        let out = emit(
+            "ruby",
+            "impl Runner for Holder { fn run(self, cfg: Config) -> bool { true } }",
+        );
+        assert!(
+            out.body
+                .starts_with("# Holder — HSL impl for Runner\nclass Holder\n  def run(cfg)\n"),
+            "{}",
+            out.body
+        );
+        assert!(
+            out.body
+                .contains("    raise NotImplementedError, 'dhv: Holder_run 未翻译"),
+            "{}",
+            out.body
+        );
+        assert!(out.body.ends_with("\n  end\nend"), "{}", out.body);
+    }
+
+    #[test]
+    fn ruby_consts_are_uppercase_with_the_type_in_a_comment() {
+        assert_eq!(
+            emit("ruby", "const max_turns: i64 = 24;").body,
+            "MAX_TURNS = 24  # Integer"
+        );
+        assert_eq!(
+            emit("ruby", "type Alias = String;").body,
+            "# typealias Alias = String"
+        );
+    }
+
+    #[test]
+    fn ruby_graph_is_a_comment_scaffold() {
+        let graph_src = r#"
+            graph Demo {
+                node planner: Planner = Planner::new();
+                loop {
+                    break;
+                }
+            }
+        "#;
+        let out = emit("ruby", graph_src);
+        assert!(out
+            .body
+            .contains("# @dhv:generated — graph Demo 脚手架 · 不可手改"));
+        assert!(out.body.contains("# 拓扑：planner"), "{}", out.body);
+        // 注释脚手架：没有可执行体（旧后端会生成丢内容的 `def main_graph`）
+        assert!(!out.body.contains("def "), "{}", out.body);
     }
 }

@@ -1,8 +1,9 @@
 # ============================================================================
 # Quarter Tests — 15 分钟巡检（快车道）
 # ----------------------------------------------------------------------------
-# 触发：每 15 分钟（cron */15，GitHub Actions 支持的最短间隔为 5 分钟）
-#       + 手动 workflow_dispatch
+# 触发：每 15 分钟（cron */15）+ 手动 workflow_dispatch。
+# 注意：GitHub 对定时任务有节流 —— 仓库连续无推送时会延迟甚至跳过（实测可低至每日一次），
+#       分钟级发现只对活跃仓库成立；确需即时反馈请用 workflow_dispatch 或推送触发。
 # 覆盖（用户指定的三件事）：
 #   1. 实装工具链 —— cargo build --release 真实构建 dhv（Rust 编译器），
 #      并用编译产物真实跑一次 check（二进制冒烟，非仅编译成功）
@@ -12,7 +13,8 @@
 #   3. 38 后端全测 —— tests/verify_backends.ts：全部文件语法校验通过 +
 #      零告警 + 注册表 38 后端 ↔ 产物语言集合双向全覆盖 + 静态 json 内容级
 #      真解析（v0.2.52 起非法 JSON 红灯）
-# 完善：任一 job 失败 → 自动创建/更新 scheduled-test-failure 标签 Issue，
+# 完善：任一 job 失败 → 自动创建/更新 quarter-tests-failure 标签 Issue（同一个 Issue
+#       原地更新，只在失败矩阵变化时追加评论 —— 持续失败不会每 15 分钟刷一条）；
 #       恢复全绿自动评论并关闭
 # 节奏分层：本工作流 = 15 分钟快车道（分钟级发现）；scheduled-tests.yml =
 #       每日 UTC 20:30 全量深水区（110+ 用例 / fuzz / cargo test / 双编译器一致性）
@@ -64,8 +66,8 @@ jobs:
         working-directory: toolchain
         run: ./dhv/target/release/dhv check examples/nova/nova.hsl
 
-  # ── 2. 3 个项目回归 + 38 后端全测 ────────────────────────────────────
-  three-projects:
+  # ── 2. 4 个项目回归 + 38 后端全测 ────────────────────────────────────
+  four-projects:
     name: 4 项目（nova / dsh / sentry / backends-demo·38 后端全测）
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -76,9 +78,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '20'
+      # bun 自带 JS 运行时：这些用例只跑 bun / python3（runner 预装），不需要 setup-node
       - name: nova — 15 模块静态检查
         working-directory: toolchain
         run: bun dhv-ts/src/main.ts check examples/nova/nova.hsl
@@ -139,11 +139,20 @@ jobs:
           rm -rf /tmp/bd
           bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/bd
           bun tests/verify_backends.ts /tmp/bd
+      - name: zcode — 编码型 harness 规格（双引擎 check + 多语言投射）
+        working-directory: toolchain
+        run: |
+          rm -rf /tmp/zcode-out
+          bun dhv-ts/src/main.ts check examples/zcode/zcode.hsl
+          bun dhv-ts/src/main.ts emit examples/zcode/zcode.hsl --out /tmp/zcode-out
+          test -f /tmp/zcode-out/gen/ruby/prompt.rb
+          test -f /tmp/zcode-out/gen/erlang/action.erl
+          test -f /tmp/zcode-out/gen/typescript/zcode.ts
 
   # ── 3. 失败自动开 Issue（测试→跟踪→完善闭环）────────────────────────
   report:
     name: Auto-issue on failure
-    needs: [toolchain-build, three-projects]
+    needs: [toolchain-build, four-projects]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -193,13 +202,25 @@ jobs:
               '',
               `运行记录：${runUrl}`,
               '',
-              '> 此 Issue 由定时任务自动创建与维护；恢复全绿后自动评论并关闭。'
+              '> 此 Issue 由定时任务自动创建与维护；恢复全绿后自动评论并关闭。',
+              `<!-- failed: ${failed.sort().join(',')} -->`
             ].join('\n');
             if (open.data.length > 0) {
-              await github.rest.issues.createComment({
-                owner, repo, issue_number: open.data[0].number, body
+              // 同一个 Issue 原地更新；只有失败矩阵变化时才追加评论 —— 持续失败每 15 分钟
+              // 跑一次，逐次评论会把 Issue 刷成时间线
+              const first = open.data[0];
+              const previous = /<!-- failed: ([^>]*) -->/.exec(first.body || '')?.[1] ?? '';
+              await github.rest.issues.update({
+                owner, repo, issue_number: first.number, body
               });
-              core.info(`已更新既有跟踪 Issue #${open.data[0].number}`);
+              if (previous.trim() !== failed.sort().join(',')) {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: first.number, body
+                });
+                core.info(`失败矩阵变化（${previous || '无'} → ${failed.sort().join(',')}）：已评论并更新 #${first.number}`);
+              } else {
+                core.info(`失败矩阵未变：仅更新 #${first.number}，不追加评论`);
+              }
             } else {
               const created = await github.rest.issues.create({
                 owner, repo,

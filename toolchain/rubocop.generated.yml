@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+# ruby 生成物的 RuboCop 口径（最严：NewCops 全开）。emit 的自动格式化与矩阵的 rubocop 检查
+# 共用这一份 —— formatters.tsv 的 ruby 行和 scripts/hq/table.py 的 rubocop 检查都以 --config
+# 指向这里。两边必须同一口径，否则「emit 已格式化」与「检查不过」会并存。
+AllCops:
+  # 生成物的语法下限（两个引擎的 Ruby 后端都按 3.x 生成）；不写时 RuboCop 按它支持的
+  # 最老版本（2.7）解析
+  TargetRubyVersion: '3.0'
+  # 新 cop 一律启用；不配置时 RuboCop 遇到「尚未配置的新 cop」会拒绝自动修正
+  NewCops: enable
+
+Layout/EndOfLine:
+  # 产物固定 LF（Windows 上默认风格是 CRLF）
+  EnforcedStyle: lf
+
+Layout/LineLength:
+  # 镜像围栏逐行保留 HSL 源码，行宽与 python 生成物的 E501 上限同口径
+  Max: 140
+
+Naming/MethodParameterName:
+  # 形参名逐字镜像 HSL 源码（`n` / `lo` / `hi`），是 @dhv:hsl-mirror 的回写依据
+  MinNameLength: 1
+
+# ---- 以下是对「一个文件承载一组声明、方法体是 HSL 源函数的逐行翻译」的生成物没有意义的
+# ---- 约定（每条都源于 @dhv: 投射协议或 HSL → Ruby 的翻译形态，不是放水），其余 cop 全开 ----
+Metrics/MethodLength:
+  # 活体翻译的方法体与 HSL 源函数逐行对应，长度由源决定（pylint 对 python 生成物的
+  # too-many-statements 同理由关闭）；上限取 python 侧仍生效的 ruff PLR0915 缺省值（50）
+  Max: 50
+
+Style/Documentation:
+  # 文件头是 DHV 生成说明，不是手写库的类文档注释
+  Enabled: false
+
+Style/OneClassPerFile:
+  # 一个 enum / struct 投射为「基类 + 变体类」，多个顶层类是产物的基本形态
+  Enabled: false
+
+Lint/EmptyClass:
+  # 数据枚举的标签基类（`class Action; end`）本来就没有方法体
+  Enabled: false
+
+Lint/MissingSuper:
+  # 数据载体的 initialize 不调用 super：它们继承的标签基类没有状态
+  Enabled: false
