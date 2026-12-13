@@ -1,0 +1,10 @@
+// S-21：标量字面量入容器 / 结构体注解（v0.2.73）。双端诊断码集合恰为 {S-21}。
+struct Point { x: i64 }
+
+fn main() -> Result<(), String> {
+    let v: Vec<i64> = 3;
+    let o: Option<i64> = 3;
+    let p: Point = 3;
+    println!("{} {} {}", v.len(), o.is_some(), p.x);
+    Ok(())
+}

@@ -1,12 +1,13 @@
 # DSH — DS Harness 的 HSL 复现
 
 > 用 HSL（Harness Specification Language）写的**多 Agent 编码助手 harness**，
-> 复现 DeepSeek 风格 agent harness 的核心循环：**planner → tool → observe → reviewer**。
-> 它不是伪代码——`dhv-ts` 解释器让它真实运行，接真实 LLM，修真实的 bug。
+> 按开源 [DeepSeek Harness](https://github.com/dataelement/dsh-desktop)（DSH）的公开形态
+> 复现其核心循环：**planner → tool → observe → reviewer**。这是核心 harness 的规格复现，
+> 不是对上游实现的逐行移植。它不是伪代码——`dhv-ts` 解释器让它真实运行，接真实 LLM，修真实的 bug。
 
 ## 拓扑：一次会话的状态机
 
-```
+```text
                  ┌──────────────────────────────────────┐
                  │                                      │
                  ▼         on Action::Tool              │ on Event::Observed
@@ -25,7 +26,7 @@
 
 ## 项目结构（10 个 HSL 模块）
 
-```
+```text
 dsh/
 ├── dsh.hsl                  入口：Dsh 主 graph + main + project + scale + bump! 宏
 ├── types/
@@ -75,7 +76,7 @@ bun dhv-ts/src/main.ts run examples/dsh/dsh.hsl \
 
 **实测记录**：✅ 13.6s，verdict=accepted，工作区测试全 PASS。真实决策链（transcript.jsonl）：
 
-```
+```text
 assistant: {"tool": "read_file", "path": "stats.ts"}
 assistant: {"tool": "read_file", "path": "stats.test.ts"}        ← 先读实现再读测试
 assistant: {"tool": "edit_file", ...old_text: "// BUG: 样本方差应为 n-1 分母..."}   ← 修分母
@@ -144,7 +145,7 @@ bun dhv-ts/src/main.ts emit examples/dsh/dsh.hsl --out /tmp/dsh-emit
 
 ## 产物清单（每次运行）
 
-```
+```text
 <outdir>/
 ├── report.md         运行报告（任务/裁决/预算消耗，HSL format! 渲染）
 ├── transcript.jsonl  完整对话转录（四角色流）

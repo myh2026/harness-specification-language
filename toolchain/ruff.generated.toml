@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+# python 生成物的 ruff 基线（矩阵检查 python/ruff-check 的 --config）。
+# 继承仓库 pyproject.toml 的全部规则与例外（最严口径：ALL），只再豁免「生成物结构性」
+# 规则 —— 每条都源于 @dhv: 投射协议或 HSL → Python 的翻译形态，不是放水：
+#   ERA001   @dhv:hsl-mirror 镜像围栏是逐行保留的 HSL 源码（dhv sync 的回写依据），
+#            其中形如 `# x = 1` 的行会被判为「注释掉的代码」—— 那是源码镜像，不是死代码
+#   INP001   产物目录是平铺的模块目录（python 投射约定：同目录 from x import Y），不建包
+#   PLR0911  HSL match 翻译为 if/elif 链、分支产出 return，return 数即分支数（pylint 同款豁免）
+#   PLR2004  运行期助手里的数值阈值（1e16 / 1e21 / 1e-7：JS Number::toString 规范的区间端点）
+#   TC002    生成物保持运行期导入（不生成 `if TYPE_CHECKING:` 块：pylint C0415 会报
+#   TC003    块内导入；头部已有 from __future__ import annotations，注解本就不求值）
+#   TRY003   未翻译回退 / 运行期助手抛错时逐条带上下文消息，不为每个抛错点建异常类
+#   EM101    同上：消息直接写在 raise 里
+#   EM102    同上
+#   FURB110  `x if x is not None else y` 是 Option 语义（None 与假值不同），不能化简成 `x or y`
+extend = "../pyproject.toml"
+
+[lint]
+extend-ignore = [
+    "ERA001",
+    "INP001",
+    "PLR0911",
+    "PLR2004",
+    "TC002",
+    "TC003",
+    "TRY003",
+    "EM101",
+    "EM102",
+    "FURB110",
+    # HSL 的 if / else-if / else 链逐字映射为 if/elif/else：镜像围栏要能原样回写
+    # （pylint 侧同理由关闭 no-else-return）
+    "RET505",
+    # T201  print 是生成物 CLI 入口的输出通道（HSL 的 println! 直译）——
+    # 与仓库自身 scripts/hq/cli.py 的豁免同理由
+    "T201",
+]

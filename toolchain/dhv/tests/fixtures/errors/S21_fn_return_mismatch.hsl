@@ -1,0 +1,14 @@
+// S-21：函数返回值与返回注解不符（v0.2.73）—— return 语句与尾表达式两个位置。
+// 双端诊断码集合恰为 {S-21}。
+fn count() -> i64 {
+    return "many";
+}
+
+fn label() -> String {
+    42
+}
+
+fn main() -> Result<(), String> {
+    println!("{} {}", count(), label());
+    Ok(())
+}

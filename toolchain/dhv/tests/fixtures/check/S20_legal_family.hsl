@@ -1,0 +1,27 @@
+// S-20 / E-3 / E-4 正面语料（v0.2.73）：结构体与变体的字面量、模式、构造全部合法 ——
+// ..base 功能更新、模式的部分匹配（省略字段 / ..）、变体三种形态的位置与命名解构、
+// 命名字段值与注解一致。双端必须都通过。
+struct Point { x: i64, y: i64 }
+enum Shape { Circle { r: f64 }, Rect(f64, f64), Unit }
+
+fn describe(s: Shape) -> String {
+    match s {
+        Shape::Circle { r } => format!("circle {}", r),
+        Shape::Rect(w, h) => format!("rect {} {}", w, h),
+        Shape::Unit => String::from("unit"),
+    }
+}
+
+fn main() -> Result<(), String> {
+    let base = Point { x: 1, y: 2 };
+    let moved = Point { x: 5, ..base };
+    let c = Shape::Circle { r: 1.5 };
+    let r = Shape::Rect(2.0, 3.0);
+    let u = Shape::Unit;
+    println!("{}", describe(c));
+    let Point { x, .. } = moved;
+    let Point { x: px, y: py } = base;
+    let Shape::Rect(w, h) = r;
+    println!("{} {} {} {} {} {} {}", x, px, py, w, h, base.y, u as i64);
+    Ok(())
+}

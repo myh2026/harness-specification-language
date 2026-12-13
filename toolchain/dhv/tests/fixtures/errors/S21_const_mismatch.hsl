@@ -1,0 +1,7 @@
+// S-21：常量注解与值的形不符（v0.2.73）。双端诊断码集合恰为 {S-21}。
+const LIMIT: i64 = "unlimited";
+
+fn main() -> Result<(), String> {
+    println!("{}", LIMIT);
+    Ok(())
+}

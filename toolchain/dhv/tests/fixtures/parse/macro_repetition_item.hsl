@@ -1,0 +1,27 @@
+// 宏形态语料（v0.2.73）—— 双端都必须通过（check）：
+//   1. 方括号 matcher `[$($x:literal),*] => { .. }`
+//   2. 重复转录 `$(+ $x)*`（零次重复合法）
+//   3. 项位宏调用生成 impl / fn，尾部 `;` 属于调用本身
+//   4. 转写器里的属性 `#[derive(..)]` 与内层 `{ }` 定界
+macro_rules! sums { [$($x:literal),*] => { 0 $(+ $x)* } }
+
+macro_rules! make_guard {
+    ($name:ident) => {
+        #[derive(Debug, Clone)]
+        struct $name { hits: i64 }
+        impl $name {
+            fn new() -> $name { $name { hits: 0 } }
+            fn bump(self) -> i64 { self.hits + 1 }
+        }
+    };
+}
+
+make_guard!(Counter);
+
+fn main() -> Result<(), String> {
+    let s = sums!(1, 2, 3);
+    let z = sums!();
+    let c = Counter::new();
+    println!("{} {} {}", s, z, c.bump());
+    Ok(())
+}

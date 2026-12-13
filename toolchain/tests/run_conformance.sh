@@ -17,20 +17,30 @@
 set -uo pipefail
 
 TOOLCHAIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$TOOLCHAIN_DIR"
+cd "$TOOLCHAIN_DIR" || exit 1
 
 DHV="dhv/target/release/dhv"
 DHV_TS=(bun dhv-ts/src/main.ts)
 FIX="dhv/tests/fixtures"
 
+# ---- 诊断码提取（供第 7 段对拍；定义前置：shellcheck SC2218）----------------
+codes_dhv() { "$DHV" check "$1" 2>&1 | grep -oE '(ERROR|WARNING)\[[A-Z0-9-]+\]' \
+  | python3 -c "import sys,re; [print(re.sub(r'\[([A-Z])-\\1', r'[\\1-', l.replace('ERROR[','[').replace('WARNING[','[').strip())) for l in sys.stdin]" | sort -u; }
+codes_ts()  { "${DHV_TS[@]}" check "$1" 2>&1 | grep -oE '(error|warning)\[[A-Z0-9-]+\]' \
+  | python3 -c "import sys,re; [print(re.sub(r'\[([A-Z])-\\1', r'[\\1-', re.sub(r'^(error|warning)\[','[',l.strip()))) for l in sys.stdin]" | sort -u; }
+
 PASS_COUNT=0
 FAIL_COUNT=0
 declare -a DISAGREEMENTS=()
 
-if [[ ! -x "$DHV" ]]; then
-  echo "== cargo build (release) =="
-  (cd dhv && cargo build --release) || { echo "dhv 构建失败"; exit 1; }
-fi
+# 每次都构建（cargo 自己判断新鲜度，已是最新的话不到一秒）。此前「二进制存在就跳过
+# 构建」：release 目录里躺着旧产物时，对拍拿旧引擎照样跑出一片假绿。
+# 落点固定为 dhv/target/release —— run_value_conformance.ts / run-all.ts /
+# scripts/hq / scripts/ruff-gate.ts 取二进制的位置都写死在这里，所以不吃
+# CARGO_TARGET_DIR 的重定向。
+echo "== cargo build (release) =="
+(cd dhv && unset CARGO_TARGET_DIR && cargo build --release --locked) \
+  || { echo "dhv 构建失败"; exit 1; }
 
 # 结论: pass / fail（仅看退出码，忽略诊断文案差异）
 conclusion_dhv() { "$DHV" check "$1" >/dev/null 2>&1 && echo pass || echo fail; }
@@ -153,10 +163,6 @@ s18_case "$S18_LEGAL_FIX" no
 # 归一规则：ERROR/WARNING 大小写统一 + Rust 端「X-Xn」重复前缀 → ts 端
 # 「X-n」，如 G-G8 → G-8、S-S4 → S-4）。
 echo "== 7/7 诊断码集合一致性（errors/ 全量，S-4 分歧教训）=="
-codes_dhv() { "$DHV" check "$1" 2>&1 | grep -oE '(ERROR|WARNING)\[[A-Z0-9-]+\]' \
-  | python3 -c "import sys,re; [print(re.sub(r'\[([A-Z])-\\1', r'[\\1-', l.replace('ERROR[','[').replace('WARNING[','[').strip())) for l in sys.stdin]" | sort -u; }
-codes_ts()  { "${DHV_TS[@]}" check "$1" 2>&1 | grep -oE '(error|warning)\[[A-Z0-9-]+\]' \
-  | python3 -c "import sys,re; [print(re.sub(r'\[([A-Z])-\\1', r'[\\1-', re.sub(r'^(error|warning)\[','[',l.strip()))) for l in sys.stdin]" | sort -u; }
 record_codes() { # name file
   local name="$1" f="$2" a b
   a="$(codes_dhv "$f")"

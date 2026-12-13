@@ -15,10 +15,10 @@
 pub mod ast;
 pub mod codegen;
 pub mod diagnostics;
+pub mod langs;
 pub mod linker;
 pub mod parser;
 pub mod sourcemap;
-pub mod langs;
 pub mod typecheck;
 
 pub use diagnostics::Diagnostics;
@@ -43,7 +43,12 @@ pub fn compile_check(file_name: &str, src: &str) -> CompileResult {
 }
 
 fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
-    let empty = || CompileResult { ast: None, diags: Diagnostics::new(), files: vec![], module_sources: vec![] };
+    let empty = || CompileResult {
+        ast: None,
+        diags: Diagnostics::new(),
+        files: vec![],
+        module_sources: vec![],
+    };
     let mut all_diags = Diagnostics::new();
 
     // 1. Parse
@@ -52,7 +57,9 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
         Ok(f) => Some(f),
         Err(d) => {
             all_diags.extend(d.items);
-            let mut r = empty(); r.diags = all_diags; return r;
+            let mut r = empty();
+            r.diags = all_diags;
+            return r;
         }
     };
     let file = file.unwrap();
@@ -70,6 +77,11 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
 
     // 3. TypeCheck（严格性 + 拓扑 + 投射）
     let mut tc = typecheck::TypeChecker::new();
+    // v0.2.73：各文件源码入检查器（宏实参按源码子串再解析为表达式入检查）
+    tc.set_source(0, src);
+    for (i, (_, msrc)) in linked.module_sources.iter().enumerate() {
+        tc.set_source((i + 1) as ast::FileId, msrc);
+    }
     // v0.2.67 S-19（#13）：根文件 + 全部依赖模块的顶层 impl 方法名先于任何
     // 体级检查收集（运行期 registerItem 在模块加载时注册、跨文件可见 ——
     // check 侧同序预收集，Option/Result 的用户 impl 方法豁免才能双端同源）
@@ -93,7 +105,11 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
     file_sources.push((file_name.to_string(), src.to_string()));
     file_sources.extend(module_sources.iter().cloned());
     if all_diags.has_errors() || !do_codegen {
-        let mut r = empty(); r.ast = Some(file); r.diags = all_diags; r.module_sources = module_sources; return r;
+        let mut r = empty();
+        r.ast = Some(file);
+        r.diags = all_diags;
+        r.module_sources = module_sources;
+        return r;
     }
 
     // 4. Codegen：跨模块投射需要依赖模块的项（agent.hsl 投射 model.hsl 的 Prompt 等），
@@ -103,7 +119,10 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
         merged_items.extend(mfile.items.iter().cloned());
     }
     merged_items.extend(file.items.iter().cloned());
-    let merged = ast::SourceFile { items: merged_items, span: file.span.clone() };
+    let merged = ast::SourceFile {
+        items: merged_items,
+        span: file.span,
+    };
     let scale = file
         .items
         .iter()
@@ -114,7 +133,12 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
         .unwrap_or_default();
     let ctx = codegen::CodegenContext::new(file_name, scale, &merged, file_sources);
     match ctx.emit(&merged) {
-        Ok(files) => CompileResult { ast: Some(file), diags: all_diags, files, module_sources },
+        Ok(files) => CompileResult {
+            ast: Some(file),
+            diags: all_diags,
+            files,
+            module_sources,
+        },
         Err(errors) => {
             for e in errors {
                 all_diags.push(diagnostics::Diagnostic::error(
@@ -123,7 +147,11 @@ fn compile_ext(file_name: &str, src: &str, do_codegen: bool) -> CompileResult {
                     ast::Span::default(),
                 ));
             }
-            let mut r = empty(); r.ast = Some(file); r.diags = all_diags; r.module_sources = module_sources; r
+            let mut r = empty();
+            r.ast = Some(file);
+            r.diags = all_diags;
+            r.module_sources = module_sources;
+            r
         }
     }
 }

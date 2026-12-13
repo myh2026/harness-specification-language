@@ -63,7 +63,8 @@ export function findShellControlOperator(cmd: string): string | null {
       const next = cmd[i + 1] ?? '';
       // fd 复制重定向 `<fd>>&<fd|->`（2>&1 / 1>&2 / 2>&-）：不引入新命令，放行。
       // 判定看 `&` 前一位的 `>`、再前一位的数字。
-      const fdDup = cmd[i - 1] === '>' && /\d/.test(cmd[i - 2] ?? '') && (/\d/.test(next) || next === '-');
+      const fdDup =
+        cmd[i - 1] === '>' && /\d/.test(cmd[i - 2] ?? '') && (/\d/.test(next) || next === '-');
       if (fdDup) continue;
       return next === '&' ? '&&' : '&';
     }
@@ -191,7 +192,8 @@ export class Host {
       },
       fs: {
         read: (p: string): string => this.withFaultsSync('fs.read', () => this.fsRead(p)),
-        write: (p: string, content: string): number => this.withFaultsSync('fs.write', () => this.fsWrite(p, content)),
+        write: (p: string, content: string): number =>
+          this.withFaultsSync('fs.write', () => this.fsWrite(p, content)),
         edit: (p: string, oldText: string, newText: string): { ok: boolean; error?: string } =>
           this.withFaultsSync('fs.edit', () => this.fsEdit(p, oldText, newText)),
         // v0.2.60：depth 可选（默认 8，上限 32）—— 此前两层硬编码，深层文件
@@ -208,12 +210,14 @@ export class Host {
         // 语义与子进程版一致（ fresh loadProgram → 状态隔离；输出合并为 ShellFlat 形态），
         // 差别仅在于不经过 bash —— 供 HSL 侧 shell_exec 的等价替代。
         check: async (file: string) => this.withFaultsAsync('dhv.check', () => this.dhvCheck(file)),
-        run: async (args: string[]) => this.withFaultsAsync('dhv.run', () => this.dhvRunInproc(args)),
+        run: async (args: string[]) =>
+          this.withFaultsAsync('dhv.run', () => this.dhvRunInproc(args)),
       },
       json: {
         parse: (s: string): unknown => this.withFaultsSync('json.parse', () => JSON.parse(s)),
         stringify: (v: unknown): string => JSON.stringify(v, null, 2),
-        fields: (s: string): Map<string, string> => this.withFaultsSync('json.fields', () => this.jsonFields(s)),
+        fields: (s: string): Map<string, string> =>
+          this.withFaultsSync('json.fields', () => this.jsonFields(s)),
       },
       artifacts: {
         write: (name: string, content: string): string => this.artifactWrite(name, content),
@@ -227,7 +231,8 @@ export class Host {
         nextAct: async (): Promise<string> => {
           if (!this.fixture) throw new Error('fixture 未配置（--fixture）');
           const i = this.fixture.actIdx++;
-          if (i >= this.fixture.acts.length) throw new Error(`fixture acts 已耗尽（${this.fixture.acts.length} 条）`);
+          if (i >= this.fixture.acts.length)
+            throw new Error(`fixture acts 已耗尽（${this.fixture.acts.length} 条）`);
           return this.fixture.acts[i]!;
         },
         nextReview: async (): Promise<string> => {
@@ -249,7 +254,9 @@ export class Host {
       },
       log: (...args: unknown[]): void => {
         if (!this.opts.quiet) {
-          process.stderr.write(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ') + '\n');
+          process.stderr.write(
+            args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ') + '\n',
+          );
         }
       },
       env: {
@@ -273,10 +280,20 @@ export class Host {
 
   /** 构造期校验：剔除不合法的故障规格（同步目标上的 slow / 未知 kind）。 */
   private validateFaults(): void {
-    const SYNC_TARGETS = new Set(['fs.read', 'fs.write', 'fs.edit', 'fs.list', 'json.parse', 'json.fields']);
+    const SYNC_TARGETS = new Set([
+      'fs.read',
+      'fs.write',
+      'fs.edit',
+      'fs.list',
+      'json.parse',
+      'json.fields',
+    ]);
     this.fixture!.faults = this.fixture!.faults.filter((f) => {
       if (f.kind === 'slow' && SYNC_TARGETS.has(f.target)) {
-        this.emit('fault_rejected', { target: f.target, reason: 'slow 只适用于异步目标（shell.run / llm.complete / fixture.next）' });
+        this.emit('fault_rejected', {
+          target: f.target,
+          reason: 'slow 只适用于异步目标（shell.run / llm.complete / fixture.next）',
+        });
         return false;
       }
       return true;
@@ -293,10 +310,18 @@ export class Host {
   private withFaultsSync<T>(target: string, real: () => T): T {
     const spec = this.matchFault(target);
     if (!spec) return real();
-    this.emit('fault_injected', { target, nth: spec.nth ?? 1, kind: spec.kind, message: spec.message ?? '' });
+    this.emit('fault_injected', {
+      target,
+      nth: spec.nth ?? 1,
+      kind: spec.kind,
+      message: spec.message ?? '',
+    });
     if (spec.kind === 'error' || spec.kind === 'deny') {
       if (spec.kind === 'deny') {
-        this.emit('capability_denied', { target, reason: spec.message ?? `fault(deny): ${target}` });
+        this.emit('capability_denied', {
+          target,
+          reason: spec.message ?? `fault(deny): ${target}`,
+        });
       }
       throw new Error(spec.message ?? `fault(${spec.kind}): ${target}`);
     }
@@ -323,10 +348,18 @@ export class Host {
   private async withFaultsAsync<T>(target: string, real: () => T | Promise<T>): Promise<T> {
     const spec = this.matchFault(target);
     if (!spec) return await real();
-    this.emit('fault_injected', { target, nth: spec.nth ?? 1, kind: spec.kind, message: spec.message ?? '' });
+    this.emit('fault_injected', {
+      target,
+      nth: spec.nth ?? 1,
+      kind: spec.kind,
+      message: spec.message ?? '',
+    });
     if (spec.kind === 'error' || spec.kind === 'deny') {
       if (spec.kind === 'deny') {
-        this.emit('capability_denied', { target, reason: spec.message ?? `fault(deny): ${target}` });
+        this.emit('capability_denied', {
+          target,
+          reason: spec.message ?? `fault(deny): ${target}`,
+        });
       }
       throw new Error(spec.message ?? `fault(${spec.kind}): ${target}`);
     }
@@ -338,7 +371,12 @@ export class Host {
     if (spec.kind === 'empty') {
       if (typeof v === 'string') return '' as unknown as T;
       if (typeof v === 'object' && v !== null && 'ok' in (v as object)) {
-        return { ok: false, code: 0, stdout: '', stderr: spec.message ?? '[fault:empty]' } as unknown as T;
+        return {
+          ok: false,
+          code: 0,
+          stdout: '',
+          stderr: spec.message ?? '[fault:empty]',
+        } as unknown as T;
       }
       return undefined as unknown as T;
     }
@@ -348,8 +386,13 @@ export class Host {
         return (v.slice(0, keep) + '\n[fault:corrupt]') as unknown as T;
       }
       if (typeof v === 'object' && v !== null && 'stdout' in (v as object)) {
-        const r = v as { ok: boolean; code: number; stdout: string; stderr: string };
-        return { ok: r.ok, code: r.code, stdout: r.stdout.slice(0, Math.floor(r.stdout.length / 2)) + '\n[fault:corrupt]', stderr: r.stderr } as unknown as T;
+        const r = v as unknown as { ok: boolean; code: number; stdout: string; stderr: string };
+        return {
+          ok: r.ok,
+          code: r.code,
+          stdout: r.stdout.slice(0, Math.floor(r.stdout.length / 2)) + '\n[fault:corrupt]',
+          stderr: r.stderr,
+        } as unknown as T;
       }
     }
     return v;
@@ -362,17 +405,28 @@ export class Host {
     const consume = (): string => {
       if (!this.fixture) throw new Error('fixture 未配置（--fixture）');
       const list = this.fixture.tracks.get(track);
-      if (!list) throw new Error(`fixture 轨道 "${track}" 不存在（可用：${[...this.fixture.tracks.keys()].join(', ') || '无'}）`);
+      if (!list)
+        throw new Error(
+          `fixture 轨道 "${track}" 不存在（可用：${[...this.fixture.tracks.keys()].join(', ') || '无'}）`,
+        );
       const i = this.fixture.trackIdx.get(track) ?? 0;
       this.fixture.trackIdx.set(track, i + 1);
       if (i >= list.length) throw new Error(`fixture 轨道 "${track}" 已耗尽（${list.length} 条）`);
       return list[i]!;
     };
     if (!spec) return consume();
-    this.emit('fault_injected', { target, nth: spec.nth ?? 1, kind: spec.kind, message: spec.message ?? '' });
+    this.emit('fault_injected', {
+      target,
+      nth: spec.nth ?? 1,
+      kind: spec.kind,
+      message: spec.message ?? '',
+    });
     if (spec.kind === 'error' || spec.kind === 'deny') {
       if (spec.kind === 'deny') {
-        this.emit('capability_denied', { target, reason: spec.message ?? `fault(deny): ${target}` });
+        this.emit('capability_denied', {
+          target,
+          reason: spec.message ?? `fault(deny): ${target}`,
+        });
       }
       throw new Error(spec.message ?? `fixture 轨道 ${track} 故障：${spec.kind}`);
     }
@@ -478,7 +532,10 @@ export class Host {
     let maxDepth = FS_LIST_DEFAULT_DEPTH;
     if (depth !== undefined) {
       if (!Number.isFinite(depth) || depth < 1 || depth > FS_LIST_MAX_DEPTH) {
-        const clamped = Math.max(1, Math.min(FS_LIST_MAX_DEPTH, Math.trunc(Number(depth) || FS_LIST_DEFAULT_DEPTH)));
+        const clamped = Math.max(
+          1,
+          Math.min(FS_LIST_MAX_DEPTH, Math.trunc(Number(depth) || FS_LIST_DEFAULT_DEPTH)),
+        );
         this.emit('fs_list_depth_clamped', { requested: depth, applied: clamped });
         maxDepth = clamped;
       } else {
@@ -489,8 +546,13 @@ export class Host {
     const walk = (d: string, prefix: string, depthLeft: number): string[] => {
       const out: string[] = [];
       if (depthLeft <= 0) return out;
-      for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (out.length + 1 > FS_LIST_MAX_ENTRIES) { truncated = true; return out; }
+      for (const e of fs
+        .readdirSync(d, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))) {
+        if (out.length + 1 > FS_LIST_MAX_ENTRIES) {
+          truncated = true;
+          return out;
+        }
         const rel = prefix ? `${prefix}/${e.name}` : e.name;
         if (e.isDirectory()) {
           out.push(`${rel}/`);
@@ -508,11 +570,22 @@ export class Host {
     return entries.join('\n');
   }
 
-  private async shellRun(cmd: string, o?: { cwd?: string; timeoutMs?: number }): Promise<{ ok: boolean; code: number; stdout: string; stderr: string }> {
+  private async shellRun(
+    cmd: string,
+    o?: { cwd?: string; timeoutMs?: number },
+  ): Promise<{ ok: boolean; code: number; stdout: string; stderr: string }> {
     const first = cmd.trim().split(/\s+/)[0] ?? '';
     if (!this.opts.allow.includes(first)) {
-      this.emit('capability_denied', { command: cmd, reason: `首词 "${first}" 不在白名单 [${this.opts.allow.join(', ')}]` });
-      return { ok: false, code: 126, stdout: '', stderr: `命令被安全策略拒绝："${first}" 不在白名单` };
+      this.emit('capability_denied', {
+        command: cmd,
+        reason: `首词 "${first}" 不在白名单 [${this.opts.allow.join(', ')}]`,
+      });
+      return {
+        ok: false,
+        code: 126,
+        stdout: '',
+        stderr: `命令被安全策略拒绝："${first}" 不在白名单`,
+      };
     }
     const control = findShellControlOperator(cmd);
     if (control) {
@@ -520,7 +593,9 @@ export class Host {
       this.emit('capability_denied', { command: cmd, reason });
       return { ok: false, code: 126, stdout: '', stderr: `命令被安全策略拒绝：${reason}` };
     }
-    const cwd = o?.cwd ? path.resolve(this.opts.workspace, o.cwd) : path.resolve(this.opts.workspace);
+    const cwd = o?.cwd
+      ? path.resolve(this.opts.workspace, o.cwd)
+      : path.resolve(this.opts.workspace);
     try {
       const { stdout, stderr } = await execFileP('bash', ['-c', cmd], {
         cwd,
@@ -543,32 +618,46 @@ export class Host {
   // 无 bun 环境下嵌套 check / run 的进程内兜底：懒加载 main.ts 的 cliMain，
   // 临时接管 stdout/stderr 捕获输出，恢复后返回。fresh loadProgram 保证状态隔离。
 
-  private async captureCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  private async captureCli(
+    args: string[],
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
     // 懒加载（函数体内 import，规避 main.ts ↔ host.ts 的静态循环）
     const mod = (await import('./main.ts')) as { cliMain: (argv: string[]) => Promise<number> };
-    const savedOut = process.stdout.write.bind(process.stdout);
-    const savedErr = process.stderr.write.bind(process.stderr);
-    const savedLog = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+    // 接管 / 恢复共用同一个槽位类型：保存的是绑定后的原方法（运行期签名带 Node 重载，
+    // 与 `(c: unknown) => boolean` 槽位不兼容，经 unknown 落到槽位类型上恢复）
+    type WriteSlot = { write: (c: unknown) => boolean };
+    const savedOut = process.stdout.write.bind(process.stdout) as unknown as WriteSlot['write'];
+    const savedErr = process.stderr.write.bind(process.stderr) as unknown as WriteSlot['write'];
+    const savedLog = {
+      log: console.log,
+      error: console.error,
+      warn: console.warn,
+      info: console.info,
+    };
     let stdout = '';
     let stderr = '';
-    (process.stdout as unknown as { write: (c: unknown) => boolean }).write = (c: unknown) => {
+    (process.stdout as unknown as WriteSlot).write = (c: unknown) => {
       stdout += typeof c === 'string' ? c : String(c);
       return true;
     };
-    (process.stderr as unknown as { write: (c: unknown) => boolean }).write = (c: unknown) => {
+    (process.stderr as unknown as WriteSlot).write = (c: unknown) => {
       stderr += typeof c === 'string' ? c : String(c);
       return true;
     };
-    console.log = (...a: unknown[]) => { stdout += a.map(String).join(' ') + '\n'; };
-    console.error = (...a: unknown[]) => { stderr += a.map(String).join(' ') + '\n'; };
+    console.log = (...a: unknown[]) => {
+      stdout += a.map(String).join(' ') + '\n';
+    };
+    console.error = (...a: unknown[]) => {
+      stderr += a.map(String).join(' ') + '\n';
+    };
     console.warn = console.error;
     console.info = console.log;
     try {
       const code = await mod.cliMain(args);
       return { code, stdout, stderr };
     } finally {
-      (process.stdout as unknown as { write: (c: unknown) => boolean }).write = savedOut;
-      (process.stderr as unknown as { write: (c: unknown) => boolean }).write = savedErr;
+      (process.stdout as unknown as WriteSlot).write = savedOut;
+      (process.stderr as unknown as WriteSlot).write = savedErr;
       console.log = savedLog.log;
       console.error = savedLog.error;
       console.warn = savedLog.warn;
@@ -582,7 +671,9 @@ export class Host {
     return { ok: r.code === 0, output: (r.stdout + r.stderr).trim() };
   }
 
-  private async dhvRunInproc(args: string[]): Promise<{ ok: boolean; code: number; stdout: string; stderr: string }> {
+  private async dhvRunInproc(
+    args: string[],
+  ): Promise<{ ok: boolean; code: number; stdout: string; stderr: string }> {
     const r = await this.captureCli(args);
     return { ok: r.code === 0, code: r.code, stdout: r.stdout, stderr: r.stderr };
   }
@@ -591,7 +682,10 @@ export class Host {
     // IO 卫生：剥离模型常见的 markdown 围栏（```json ... ```）
     let t = s.trim();
     if (t.startsWith('```')) {
-      t = t.replace(/^```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '').trim();
+      t = t
+        .replace(/^```[a-zA-Z]*\s*/, '')
+        .replace(/```\s*$/, '')
+        .trim();
     }
     const m = new Map<string, string>();
     const parsed = JSON.parse(t) as Record<string, unknown>;
@@ -610,7 +704,14 @@ export class Host {
     return abs;
   }
 
-  private async llmComplete(req: { messages: { role: string; content: string }[]; temperature?: number; maxTokens?: number; thinking?: string; stream?: boolean; track?: string }): Promise<string> {
+  private async llmComplete(req: {
+    messages: { role: string; content: string }[];
+    temperature?: number;
+    maxTokens?: number;
+    thinking?: string;
+    stream?: boolean;
+    track?: string;
+  }): Promise<string> {
     // LLM 网关路由（v0.2.58，自 ORG vendored 副本上游化）：DHV_LLM_GATEWAY 指向
     // OpenAI 兼容端点（如 <base>/v1 形态）时走 HTTP —— 独立部署无需本机安装
     // z-ai-web-dev-sdk，多 Agent 共享同一底座/限流桶；缺省直连 z-ai-web-dev-sdk
@@ -618,33 +719,43 @@ export class Host {
     // v0.2.61：req.stream（仅网关车道）→ SSE 流式 —— 增量落盘 llm-stream.jsonl
     // 供观测面（CLI 引擎泵 / chat REPL / Web SSE / TUI）尾随渲染；返回值仍为
     // 完整正文，HSL 语义零变化（观测增强，非语义变更）。
-    const gateway = (process.env.DHV_LLM_GATEWAY || "").replace(/\/+$/, "");
+    const gateway = (process.env.DHV_LLM_GATEWAY || '').replace(/\/+$/, '');
     if (gateway) {
       // 推理预算记忆（v0.2.69）：观测峰值抬升后续请求预算下限
       const boosted = this.reasoningBoosted(req);
       try {
-        return await (req.stream ? this.llmViaGatewayStream(gateway, boosted) : this.llmViaGateway(gateway, boosted));
+        return await (req.stream
+          ? this.llmViaGatewayStream(gateway, boosted)
+          : this.llmViaGateway(gateway, boosted));
       } catch (e) {
         // 空补全升档重试（B-24）：推理耗尽型（finish_reason=length 或
         // reasoning_chars>0）→ 按观测需求升档重试一次；仍空或非预算型 → 原样抛
         const bumped = this.retryWithReasoningBudget(boosted, e);
         if (!bumped) throw e;
-        return await (req.stream ? this.llmViaGatewayStream(gateway, bumped) : this.llmViaGateway(gateway, bumped));
+        return await (req.stream
+          ? this.llmViaGatewayStream(gateway, bumped)
+          : this.llmViaGateway(gateway, bumped));
       }
     }
     // 零外联开关（v0.4.17）：DHV_LLM_DISABLE_SDK=1 时禁用 SDK 直连车道，
     // 显式抛错 —— CI / 离线环境可机械保证「测试零外联」（org 的 scripted
     // 剧本哲学：确定性、可复现、不外联）；此前只能靠「环境恰好没装 SDK」
     // 这个偶然前提，装了 SDK 的机器上负例测试反而假阴（实测踩坑）。
-    if ((process.env.DHV_LLM_DISABLE_SDK || "").trim() === "1") {
-      throw new Error("llm: SDK 车道已禁用（DHV_LLM_DISABLE_SDK=1，零外联模式）—— scripted 剧本车道或显式网关（DHV_LLM_GATEWAY）二选一");
+    if ((process.env.DHV_LLM_DISABLE_SDK || '').trim() === '1') {
+      throw new Error(
+        'llm: SDK 车道已禁用（DHV_LLM_DISABLE_SDK=1，零外联模式）—— scripted 剧本车道或显式网关（DHV_LLM_GATEWAY）二选一',
+      );
     }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     const mod: any = await import('z-ai-web-dev-sdk');
     const ZAICtor: { create: () => Promise<any> } = mod.default ?? mod;
     this.zai ??= await ZAICtor.create();
     const zai = this.zai as {
-      chat: { completions: { create: (r: unknown) => Promise<{ choices?: { message?: { content?: string } }[] }> } };
+      chat: {
+        completions: {
+          create: (r: unknown) => Promise<{ choices?: { message?: { content?: string } }[] }>;
+        };
+      };
     };
     const completion = await zai.chat.completions.create({
       messages: req.messages,
@@ -666,7 +777,8 @@ export class Host {
   //   ④ 诚实：升档后仍空（真不是预算问题）→ 原样抛可诊断错误。
   /** 观测回报：reasoning 需求峰值（tokens 口径）更新记忆。 */
   private noteReasoningFloor(tokens: number): void {
-    if (Number.isFinite(tokens) && tokens > this.llmReasoningFloor) this.llmReasoningFloor = Math.ceil(tokens);
+    if (Number.isFinite(tokens) && tokens > this.llmReasoningFloor)
+      this.llmReasoningFloor = Math.ceil(tokens);
   }
 
   /** 预算抬升：记忆峰值 > 当前请求预算时抬到 min(峰值×2+4096, 32768)。 */
@@ -680,7 +792,7 @@ export class Host {
   /** 空补全升档重试决策：推理耗尽型返回升档后的请求，否则 null（不重试）。 */
   private retryWithReasoningBudget<T extends { maxTokens?: number }>(req: T, e: unknown): T | null {
     const msg = String((e as { message?: unknown })?.message ?? e);
-    const isLength = msg.includes("finish_reason=length");
+    const isLength = msg.includes('finish_reason=length');
     const reasoningChars = Number((msg.match(/reasoning_chars=(\d+)/) || [])[1] || 0);
     const reasoningTokens = Number((msg.match(/"reasoning_tokens":(\d+)/) || [])[1] || 0);
     const completionTokens = Number((msg.match(/"completion_tokens":(\d+)/) || [])[1] || 0);
@@ -709,24 +821,30 @@ export class Host {
    */
   private async llmViaGateway(
     gateway: string,
-    req: { messages: { role: string; content: string }[]; temperature?: number; maxTokens?: number; thinking?: string },
+    req: {
+      messages: { role: string; content: string }[];
+      temperature?: number;
+      maxTokens?: number;
+      thinking?: string;
+    },
   ): Promise<string> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    const apiKey = process.env.DHV_LLM_API_KEY || "";
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = process.env.DHV_LLM_API_KEY || '';
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     const body: Record<string, unknown> = {
       messages: req.messages,
       temperature: req.temperature ?? 0.2,
       max_tokens: req.maxTokens ?? 1024,
     };
-    const model = process.env.DHV_LLM_MODEL || "";
+    const model = process.env.DHV_LLM_MODEL || '';
     if (model) body.model = model;
-    const thinking = (req.thinking ?? process.env.DHV_LLM_THINKING ?? "").trim().toLowerCase();
-    if (thinking === "off" || thinking === "disabled") body.thinking = { type: "disabled" };
-    else if (thinking === "low" || thinking === "medium" || thinking === "high") body.reasoning_effort = thinking;
-    const envTimeout = (process.env.DHV_LLM_TIMEOUT_MS ?? "").trim();
+    const thinking = (req.thinking ?? process.env.DHV_LLM_THINKING ?? '').trim().toLowerCase();
+    if (thinking === 'off' || thinking === 'disabled') body.thinking = { type: 'disabled' };
+    else if (thinking === 'low' || thinking === 'medium' || thinking === 'high')
+      body.reasoning_effort = thinking;
+    const envTimeout = (process.env.DHV_LLM_TIMEOUT_MS ?? '').trim();
     let timeoutMs = 180000;
-    if (envTimeout !== "") {
+    if (envTimeout !== '') {
       const n = Number(envTimeout);
       if (Number.isFinite(n) && n >= 0) timeoutMs = n;
     }
@@ -739,33 +857,33 @@ export class Host {
     if (timeoutMs > 0) timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(`${gateway}/chat/completions`, {
-        method: "POST",
+        method: 'POST',
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => "");
+        const text = await res.text().catch(() => '');
         throw new Error(`LLM gateway ${res.status}: ${text.slice(0, 200)}`);
       }
       const data = (await res.json()) as {
         choices?: { finish_reason?: string; message?: { content?: string } }[];
         usage?: Record<string, unknown>;
       };
-      const content = data.choices?.[0]?.message?.content ?? "";
+      const content = data.choices?.[0]?.message?.content ?? '';
       // 观测回报（v0.2.69）：成功路径的 reasoning 需求也计入记忆 —— 首次大
       // 预算成功的请求，使后续请求保持抬升后的下限（不至于每轮重踩）
       const usageReasoning = Number(
-        ((data.usage as { completion_tokens_details?: { reasoning_tokens?: number } } | undefined)
-          ?.completion_tokens_details?.reasoning_tokens) ?? 0,
+        (data.usage as { completion_tokens_details?: { reasoning_tokens?: number } } | undefined)
+          ?.completion_tokens_details?.reasoning_tokens ?? 0,
       );
       if (usageReasoning > 0) this.noteReasoningFloor(usageReasoning);
-      if (content === "") {
+      if (content === '') {
         // 空内容的可诊断化（v0.2.59）：推理型模型 reasoning 吃满 max_tokens 时
         // content 空、finish_reason=length —— 此前表现为无信息的 "empty
         // completion"。带上 finish_reason/usage 抛出，调用侧重试/换参有据可依。
-        const finish = data.choices?.[0]?.finish_reason ?? "unknown";
-        const usage = data.usage ? JSON.stringify(data.usage) : "n/a";
+        const finish = data.choices?.[0]?.finish_reason ?? 'unknown';
+        const usage = data.usage ? JSON.stringify(data.usage) : 'n/a';
         throw new Error(`empty completion (finish_reason=${finish}, usage=${usage})`);
       }
       return content;
@@ -788,12 +906,20 @@ export class Host {
    * 行级原子，崩溃时已落盘增量不丢。落盘失败静默降级（观测面退回无流式，
    * 主路径完整返回不受影响）。
    */
-  private llmStreamAppend(track: string, kind: 'reasoning' | 'content' | 'reset', delta: string): void {
+  private llmStreamAppend(
+    track: string,
+    kind: 'reasoning' | 'content' | 'reset',
+    delta: string,
+  ): void {
     if (delta.length === 0 && kind !== 'reset') return; // reset 标记允许空 delta
     try {
       const abs = path.resolve(this.opts.outdir, 'llm-stream.jsonl');
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.appendFileSync(abs, JSON.stringify({ ts: new Date().toISOString(), track, kind, delta }) + '\n', 'utf-8');
+      fs.appendFileSync(
+        abs,
+        JSON.stringify({ ts: new Date().toISOString(), track, kind, delta }) + '\n',
+        'utf-8',
+      );
     } catch {
       // 观测面降级，不炸调用
     }
@@ -810,10 +936,16 @@ export class Host {
    */
   private async llmViaGatewayStream(
     gateway: string,
-    req: { messages: { role: string; content: string }[]; temperature?: number; maxTokens?: number; thinking?: string; track?: string },
+    req: {
+      messages: { role: string; content: string }[];
+      temperature?: number;
+      maxTokens?: number;
+      thinking?: string;
+      track?: string;
+    },
   ): Promise<string> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    const apiKey = process.env.DHV_LLM_API_KEY || "";
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = process.env.DHV_LLM_API_KEY || '';
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     const body: Record<string, unknown> = {
       messages: req.messages,
@@ -821,19 +953,20 @@ export class Host {
       max_tokens: req.maxTokens ?? 1024,
       stream: true,
     };
-    const model = process.env.DHV_LLM_MODEL || "";
+    const model = process.env.DHV_LLM_MODEL || '';
     if (model) body.model = model;
-    const thinking = (req.thinking ?? process.env.DHV_LLM_THINKING ?? "").trim().toLowerCase();
-    if (thinking === "off" || thinking === "disabled") body.thinking = { type: "disabled" };
-    else if (thinking === "low" || thinking === "medium" || thinking === "high") body.reasoning_effort = thinking;
-    const track = req.track || "llm";
+    const thinking = (req.thinking ?? process.env.DHV_LLM_THINKING ?? '').trim().toLowerCase();
+    if (thinking === 'off' || thinking === 'disabled') body.thinking = { type: 'disabled' };
+    else if (thinking === 'low' || thinking === 'medium' || thinking === 'high')
+      body.reasoning_effort = thinking;
+    const track = req.track || 'llm';
     // 流开始标记（观测面重绘用）：同一 ask 的有界重试会再次进入本车道，
     // 观测面（chat/Web/TUI）收 reset 即清已渲染正文重新开始 —— 与完整重发
     // 的真实语义一致（上一次的部分流被丢弃）
     this.llmStreamAppend(track, 'reset', '');
-    const envTimeout = (process.env.DHV_LLM_TIMEOUT_MS ?? "").trim();
+    const envTimeout = (process.env.DHV_LLM_TIMEOUT_MS ?? '').trim();
     let timeoutMs = 180000;
-    if (envTimeout !== "") {
+    if (envTimeout !== '') {
       const n = Number(envTimeout);
       if (Number.isFinite(n) && n >= 0) timeoutMs = n;
     }
@@ -848,19 +981,23 @@ export class Host {
     let usage: Record<string, unknown> | undefined;
     try {
       const res = await fetch(`${gateway}/chat/completions`, {
-        method: "POST",
+        method: 'POST',
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => "");
+        const text = await res.text().catch(() => '');
         throw new Error(`LLM gateway ${res.status}: ${text.slice(0, 200)}`);
       }
       if (!res.body) throw new Error('LLM gateway 流式响应无 body');
       let content = '';
       let buf = '';
-      const reader = (res.body as unknown as { getReader: () => { read: () => Promise<{ done: boolean; value?: Uint8Array }> } }).getReader();
+      const reader = (
+        res.body as unknown as {
+          getReader: () => { read: () => Promise<{ done: boolean; value?: Uint8Array }> };
+        }
+      ).getReader();
       const decoder = new TextDecoder();
       for (;;) {
         const { done, value } = await reader.read();
@@ -878,7 +1015,10 @@ export class Host {
           if (payload === '[DONE]') continue;
           try {
             const chunk = JSON.parse(payload) as {
-              choices?: { delta?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string | null }[];
+              choices?: {
+                delta?: { content?: string | null; reasoning_content?: string | null };
+                finish_reason?: string | null;
+              }[];
               usage?: Record<string, unknown>;
             };
             if (chunk.usage) usage = chunk.usage;
@@ -900,11 +1040,16 @@ export class Host {
       if (content === '') {
         // 观测回报（v0.2.69）：流式车道的 reasoning 需求（字符→token 粗估）
         if (reasoningChars > 0) this.noteReasoningFloor(Math.ceil(reasoningChars / 3));
-        throw new Error(`empty completion (finish_reason=stream, usage=${usage ? JSON.stringify(usage) : 'n/a'}, reasoning_chars=${reasoningChars})`);
+        throw new Error(
+          `empty completion (finish_reason=stream, usage=${usage ? JSON.stringify(usage) : 'n/a'}, reasoning_chars=${reasoningChars})`,
+        );
       }
       this.emit('llm_stream_done', {
-        track, chars: contentChars, reasoning_chars: reasoningChars,
-        elapsed_ms: Date.now() - t0, usage: usage ?? null,
+        track,
+        chars: contentChars,
+        reasoning_chars: reasoningChars,
+        elapsed_ms: Date.now() - t0,
+        usage: usage ?? null,
       });
       return content;
     } finally {

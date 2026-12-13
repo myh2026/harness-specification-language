@@ -42,6 +42,9 @@ pub enum DiagCode {
     /// E-1 重复定义族（guide 第十章 L/E/R 码表；issue #18 对齐：此前误用
     /// NameResolution("E1") 拼接出 M-E1，与 dhv-ts 的 E-1 跨端不同构）
     Duplicate(&'static str),
+    /// E-3 / E-4 / E-5 引用与调用结构（v0.2.73，与 dhv-ts 同码）：未知枚举
+    /// 变体 / 未知结构体字段、实参·元数不符、循环外 break·continue
+    Reference(&'static str),
     /// 词法域字面量校验（L-12：\u{...} 码点越域等；issue #18 —— 双端 lexer 层同码）
     LexLiteral(&'static str),
     /// 类型检查（通用）
@@ -63,6 +66,7 @@ impl DiagCode {
             DiagCode::NativeSafety(id) => format!("N-{id}"),
             DiagCode::NameResolution(id) => format!("M-{id}"),
             DiagCode::Duplicate(id) => format!("E-{id}"),
+            DiagCode::Reference(id) => format!("E-{id}"),
             DiagCode::LexLiteral(id) => format!("L-{id}"),
             DiagCode::Type => "E0100".into(),
             DiagCode::Lint(id) => format!("L-{id}"),
@@ -85,10 +89,24 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn error(code: DiagCode, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { severity: Severity::Error, code, message: message.into(), span, notes: vec![], file_hint: String::new() }
+        Diagnostic {
+            severity: Severity::Error,
+            code,
+            message: message.into(),
+            span,
+            notes: vec![],
+            file_hint: String::new(),
+        }
     }
     pub fn warning(code: DiagCode, message: impl Into<String>, span: Span) -> Self {
-        Diagnostic { severity: Severity::Warning, code, message: message.into(), span, notes: vec![], file_hint: String::new() }
+        Diagnostic {
+            severity: Severity::Warning,
+            code,
+            message: message.into(),
+            span,
+            notes: vec![],
+            file_hint: String::new(),
+        }
     }
     pub fn note(mut self, msg: impl Into<String>) -> Self {
         self.notes.push(msg.into());
@@ -115,7 +133,11 @@ pub fn line_col_of(src: &str, offset: usize) -> (usize, usize) {
 
 /// 把诊断渲染为人可读文本（带源码摘录与波泚线）
 pub fn render(diag: &Diagnostic, src: &str, file_name: &str) -> String {
-    let display_name = if !diag.file_hint.is_empty() { &diag.file_hint } else { file_name };
+    let display_name = if !diag.file_hint.is_empty() {
+        &diag.file_hint
+    } else {
+        file_name
+    };
     let span_start = diag.span.start.min(src.len());
     let (line, col) = line_col_of(src, span_start);
     let mut out = String::new();
@@ -172,7 +194,10 @@ impl Diagnostics {
         self.items.iter().any(|d| d.severity == Severity::Error)
     }
     pub fn error_count(&self) -> usize {
-        self.items.iter().filter(|d| d.severity == Severity::Error).count()
+        self.items
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count()
     }
     pub fn render_all(&self, src: &str, file_name: &str) -> String {
         let mut out = String::new();

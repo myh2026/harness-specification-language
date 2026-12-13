@@ -8,7 +8,17 @@
 
 import { Token } from './lexer';
 
-const BUILTIN_MACROS = new Set(['format', 'vec', 'println', 'print', 'eprintln', 'panic', 'assert', 'assert_eq', 'dbg']);
+const BUILTIN_MACROS = new Set([
+  'format',
+  'vec',
+  'println',
+  'print',
+  'eprintln',
+  'panic',
+  'assert',
+  'assert_eq',
+  'dbg',
+]);
 
 interface MacroRule2 {
   matcher: Token[];
@@ -34,7 +44,19 @@ function matchDelim(toks: Token[], openIdx: number): number {
   return -1;
 }
 
-const FRAG_SPECS = new Set(['ident', 'path', 'expr', 'ty', 'pat', 'stmt', 'block', 'item', 'literal', 'tt', 'meta']);
+const FRAG_SPECS = new Set([
+  'ident',
+  'path',
+  'expr',
+  'ty',
+  'pat',
+  'stmt',
+  'block',
+  'item',
+  'literal',
+  'tt',
+  'meta',
+]);
 
 /** 展开 token 流中的用户宏；返回新 token 流（macro_rules 定义被移除） */
 export function expandMacros(toks: Token[], file: string): Token[] {
@@ -46,7 +68,13 @@ export function expandMacros(toks: Token[], file: string): Token[] {
     if (guard++ > 1_000_000) throw new Error(`宏展开失控（${file}）`);
     const t = toks[i]!;
     // macro_rules ! name [!] { ... }（定义名带尾 ! 为容错形态，与 parser.parseMacroDef 同步）
-    if (t.kind === 'ident' && t.text === 'macro_rules' && toks[i + 1]?.kind === 'punct' && toks[i + 1].text === '!' && toks[i + 2]?.kind === 'ident') {
+    if (
+      t.kind === 'ident' &&
+      t.text === 'macro_rules' &&
+      toks[i + 1]?.kind === 'punct' &&
+      toks[i + 1].text === '!' &&
+      toks[i + 2]?.kind === 'ident'
+    ) {
       let braceIdx = i + 3;
       if (toks[braceIdx]?.kind === 'punct' && toks[braceIdx].text === '!') braceIdx++;
       if (toks[braceIdx]?.kind === 'punct' && toks[braceIdx].text === '{') {
@@ -60,8 +88,15 @@ export function expandMacros(toks: Token[], file: string): Token[] {
       }
     }
     // name ! ( ... ) —— 用户宏调用（内建宏留给解释器）
-    if (t.kind === 'ident' && !BUILTIN_MACROS.has(t.text) && rules.has(t.text)
-      && toks[i + 1]?.kind === 'punct' && toks[i + 1].text === '!' && isDelim(toks[i + 2]) && ['(', '['].includes(toks[i + 2]!.text)) {
+    if (
+      t.kind === 'ident' &&
+      !BUILTIN_MACROS.has(t.text) &&
+      rules.has(t.text) &&
+      toks[i + 1]?.kind === 'punct' &&
+      toks[i + 1].text === '!' &&
+      isDelim(toks[i + 2]) &&
+      ['(', '['].includes(toks[i + 2]!.text)
+    ) {
       const name = t.text;
       const close = matchDelim(toks, i + 2);
       if (close < 0) throw new Error(`宏调用 ${name}! 未闭合（${file}）`);
@@ -69,7 +104,21 @@ export function expandMacros(toks: Token[], file: string): Token[] {
       const expanded = applyMacro(rules.get(name)!, callItems, file);
       // 展开结果递归处理（宏产生宏调用）
       out.push(...expandMacros(expanded, file));
+      // v0.2.73：项位宏调用 `name!(..);` 的分号属于调用本身（Rust 同）。展开结果是
+      // 项形态（以 `}` 结尾，如 `impl X { .. }`）时吞掉分号 —— 否则解析器在项之间
+      // 撞上孤立 `;`（rep_f / rep_g / nova ClockTool 的 impl 生成器全部中招）。
+      // 表达式位（`let x = sum!(1, 2);` 展开为 `0 + 1 + 2`）不以 `}` 结尾，分号保留。
+      const expLast = expanded[expanded.length - 1];
       i = close + 1;
+      if (
+        expLast &&
+        expLast.kind === 'punct' &&
+        expLast.text === '}' &&
+        toks[i]?.kind === 'punct' &&
+        toks[i]?.text === ';'
+      ) {
+        i++;
+      }
       continue;
     }
     out.push(t);
@@ -82,14 +131,20 @@ function parseMacroRules(inner: Token[], file: string): MacroRule2[] {
   const rules: MacroRule2[] = [];
   let i = 0;
   while (i < inner.length) {
-    if (inner[i]!.kind === 'punct' && inner[i]!.text === ';') { i++; continue; }
-    if (inner[i]!.kind !== 'punct' || inner[i]!.text !== '(') throw new Error(`宏规则期望 "("（${file}）`);
+    if (inner[i]!.kind === 'punct' && inner[i]!.text === ';') {
+      i++;
+      continue;
+    }
+    // v0.2.73：matcher 定界符三种都收（与 parser.parseMacroDef 同步）
+    if (inner[i]!.kind !== 'punct' || !['(', '[', '{'].includes(inner[i]!.text))
+      throw new Error(`宏规则期望 "(" / "[" / "{"（${file}）`);
     const mClose = matchDelim(inner, i);
     const matcher = inner.slice(i + 1, mClose);
     i = mClose + 1;
-    if (inner[i]!.text !== '=>' ) throw new Error(`宏规则期望 "=>"（${file}）`);
+    if (inner[i]!.text !== '=>') throw new Error(`宏规则期望 "=>"（${file}）`);
     i++;
-    if (!isDelim(inner[i]) || !['{', '('].includes(inner[i]!.text)) throw new Error(`宏规则 transcriber 期望定界树（${file}）`);
+    if (!isDelim(inner[i]) || !['{', '(', '['].includes(inner[i]!.text))
+      throw new Error(`宏规则 transcriber 期望定界树（${file}）`);
     const tClose = matchDelim(inner, i);
     const transcriber = inner.slice(i + 1, tClose);
     i = tClose + 1;
@@ -106,30 +161,39 @@ interface Captures {
 /** 尝试用 matcher 匹配 call tokens；成功返回捕获，失败返回 null */
 function matchTokens(matcher: Token[], call: Token[]): Captures | null {
   const caps: Captures = { vars: new Map(), reps: new Map() };
-  let mi = 0, ci = 0;
   const matchesTok = (m: Token, c: Token): boolean => m.text === c.text && m.kind === c.kind;
 
   const trySeq = (mSeq: Token[], cStart: number): { caps: Captures; next: number } | null => {
     // 序列匹配（独立捕获空间；重复外层合并）
     const local: Captures = { vars: new Map(), reps: new Map() };
-    let m = 0, c = cStart;
+    let m = 0,
+      c = cStart;
     while (m < mSeq.length) {
       // 重复：$ ( ... ) op
-      if (mSeq[m]!.kind === 'punct' && mSeq[m]!.text === '$' && mSeq[m + 1]?.kind === 'punct' && mSeq[m + 1].text === '(') {
+      if (
+        mSeq[m]!.kind === 'punct' &&
+        mSeq[m]!.text === '$' &&
+        mSeq[m + 1]?.kind === 'punct' &&
+        mSeq[m + 1].text === '('
+      ) {
         const repClose = matchDelim(mSeq, m + 1);
         if (repClose < 0) return null;
         const body = mSeq.slice(m + 2, repClose);
+        // v0.2.73：重复后缀语法是 `$( ... ) sep? op`（op ∈ * + ?）——
+        // 此前把 repClose 后的第一个 token 当成 op，`$(...),*` 的 `,` 被误当算符、
+        // `*` 又被误当分隔符 → 只捕获一次即断（`sums!(1,2,3)` 报「与任何规则都不匹配」）。
         let after = repClose + 1;
-        const op = mSeq[after]?.text ?? '*';
-        if (op === '*' || op === '+' || op === '?') after++;
-        // 分隔符：op 后面的 token（若不是 frag/宏语法）
+        let op = '*';
         let sep: Token | null = null;
-        if (mSeq[after] && !(mSeq[after]!.kind === 'punct' && mSeq[after]!.text === '$') && !isDelim(mSeq[after]) === false) {
-          // 分隔符只可能是普通 token
-        }
-        if (mSeq[after] && mSeq[after]!.kind !== 'punct') { sep = mSeq[after]!; after++; }
-        else if (mSeq[after] && mSeq[after]!.kind === 'punct' && !['$', '(', ')', '{', '}', '[', ']'].includes(mSeq[after]!.text) && !(after + 1 < mSeq.length && mSeq[after + 1]?.kind === 'punct' && mSeq[after + 1].text === ':')) {
-          sep = mSeq[after]!; after++;
+        const isRepOp = (t: Token | undefined): boolean =>
+          !!t && t.kind === 'punct' && ['*', '+', '?'].includes(t.text);
+        if (isRepOp(mSeq[after])) {
+          op = mSeq[after]!.text;
+          after++;
+        } else if (mSeq[after] && isRepOp(mSeq[after + 1])) {
+          sep = mSeq[after]!;
+          op = mSeq[after + 1]!.text;
+          after += 2;
         }
         // 收集重复
         const iterCaps: Captures[] = [];
@@ -149,20 +213,47 @@ function matchTokens(matcher: Token[], call: Token[]): Captures | null {
         if (op === '+' && iterCaps.length === 0) return null;
         // 合并重复捕获：reps[name] = 各次捕获的 tokens
         const names = new Set<string>();
-        for (const ic of iterCaps) { for (const k of ic.vars.keys()) names.add(k); }
+        for (const ic of iterCaps) {
+          for (const k of ic.vars.keys()) names.add(k);
+        }
         for (const n of names) {
-          local.reps.set(n, iterCaps.map((ic) => ic.vars.get(n) ?? []));
+          local.reps.set(
+            n,
+            iterCaps.map((ic) => ic.vars.get(n) ?? []),
+          );
         }
         m = after;
         continue;
       }
       // $name:frag
-      if (mSeq[m]!.kind === 'punct' && mSeq[m]!.text === '$' && mSeq[m + 1]?.kind === 'ident' && mSeq[m + 2]?.kind === 'punct' && mSeq[m + 2].text === ':' && mSeq[m + 3]?.kind === 'ident' && FRAG_SPECS.has(mSeq[m + 3]!.text)) {
+      if (
+        mSeq[m]!.kind === 'punct' &&
+        mSeq[m]!.text === '$' &&
+        mSeq[m + 1]?.kind === 'ident' &&
+        mSeq[m + 2]?.kind === 'punct' &&
+        mSeq[m + 2].text === ':' &&
+        mSeq[m + 3]?.kind === 'ident' &&
+        FRAG_SPECS.has(mSeq[m + 3]!.text)
+      ) {
         const name = mSeq[m + 1]!.text;
         const spec = mSeq[m + 3]!.text;
         m += 4;
         if (['ident', 'literal', 'ty', 'path', 'meta', 'pat'].includes(spec)) {
           if (c >= call.length) return null;
+          // v0.2.73：fragment 按类别校验 —— 此前任何 token 都算 literal/ident，重复段
+          // 在空输入上会贪婪吃掉外层定界符（`($name:ident, [$($cap:literal),*])` 匹配
+          // `(ClockTool, [])`：`$cap:literal` 把 `]` 当字面量吞掉 → 整个规则不匹配）。
+          const ct = call[c]!;
+          const isLitTok =
+            ct.kind === 'int' ||
+            ct.kind === 'float' ||
+            ct.kind === 'string' ||
+            ct.kind === 'rawstr' ||
+            ct.kind === 'char' ||
+            ((ct.kind === 'ident' || ct.kind === 'kw') &&
+              (ct.text === 'true' || ct.text === 'false'));
+          if (spec === 'literal' && !isLitTok) return null;
+          if (spec === 'ident' && ct.kind !== 'ident') return null;
           local.vars.set(name, [call[c]!]);
           c++;
         } else if (spec === 'tt') {
@@ -179,7 +270,7 @@ function matchTokens(matcher: Token[], call: Token[]): Captures | null {
           // expr/stmt/block/item：贪婪捕获到下一个 matcher 字面 token 或结尾
           const nextLiteral = mSeq[m];
           const frag: Token[] = [];
-          let depth = 0;
+          const depth = 0;
           for (;;) {
             if (c >= call.length) break;
             const ct = call[c]!;
@@ -239,18 +330,32 @@ function transcribe(transcriber: Token[], caps: Captures): Token[] {
       }
     }
     // $( ...)op —— 重复转录
-    if (t.kind === 'punct' && t.text === '$' && transcriber[i + 1]?.kind === 'punct' && transcriber[i + 1].text === '(') {
+    if (
+      t.kind === 'punct' &&
+      t.text === '$' &&
+      transcriber[i + 1]?.kind === 'punct' &&
+      transcriber[i + 1].text === '('
+    ) {
       const close = matchDelim(transcriber, i + 1);
       const body = transcriber.slice(i + 2, close);
+      // v0.2.73：同上 `$( ... ) sep? op` —— 此前 `,` 被当成 op 留在输出里（转录出
+      // `, *` 垃圾 token），`$(...),*` 形态的宏体整体失效。转录侧只需跳过 sep/op
+      // 与取 sep，零/一次重复由捕获次数决定（repLen 自然为 0/1）。
       let after = close + 1;
-      const op = transcriber[after]?.text ?? '*';
-      if (op === '*' || op === '+' || op === '?') after++;
-      const sepTok = transcriber[after];
-      if (sepTok && (op === '*' || op === '+' || op === '?')) after++;
+      let sepTok: Token | undefined;
+      const isRepOp = (t: Token | undefined): boolean =>
+        !!t && t.kind === 'punct' && ['*', '+', '?'].includes(t.text);
+      if (isRepOp(transcriber[after])) {
+        after++;
+      } else if (transcriber[after] && isRepOp(transcriber[after + 1])) {
+        sepTok = transcriber[after];
+        after += 2;
+      }
       // 找出 body 中的 $var 名
       const names: string[] = [];
       for (let b = 0; b < body.length; b++) {
-        if (body[b]!.kind === 'punct' && body[b]!.text === '$' && body[b + 1]?.kind === 'ident') names.push(body[b + 1]!.text);
+        if (body[b]!.kind === 'punct' && body[b]!.text === '$' && body[b + 1]?.kind === 'ident')
+          names.push(body[b + 1]!.text);
       }
       const repLen = Math.max(0, ...names.map((n) => caps.reps.get(n)?.length ?? 0));
       for (let r = 0; r < repLen; r++) {

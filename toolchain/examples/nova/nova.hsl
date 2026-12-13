@@ -2,7 +2,7 @@
 // nova/nova.hsl — 入口：主编排 graph + scale + project 投射
 // ============================================================================
 // 文法覆盖：多模块 import（含 * as 命名空间）/ 主编排 graph /
-//           ScaleDecl / ProjectBlock（十一目标跨四语言，P1-P7 全覆盖）/
+//           ScaleDecl / ProjectBlock（十九目标跨四语言，P1-P7 全覆盖）/
 //           EdgeAttrs（with durable = true）/ 嵌套 match / 早返回
 // ============================================================================
 // graph 调用约定（与 P7 对齐）：graph 投射为函数，跨模块调用形如
@@ -10,10 +10,10 @@
 // ============================================================================
 
 import { Verdict } from "./types/actions.hsl";
-import { Finding, ResearchState, Task } from "./types/state.hsl";
-import { NovaError } from "./types/errors.hsl";
-import { DeepSeekClient } from "./providers/llm.hsl";
-import { CodeRunnerTool, WebSearchTool } from "./providers/tools.hsl";
+import { Finding, ResearchState, Task, TokenBudget } from "./types/state.hsl";
+import { NovaError, ProviderError, ToolError } from "./types/errors.hsl";
+import { CompletionRequest, DeepSeekClient, LLMProvider, Message } from "./providers/llm.hsl";
+import { CodeRunnerTool, ToolExecutor, WebSearchTool } from "./providers/tools.hsl";
 import { InMemoryStore, consolidate } from "./memory/store.hsl";
 import { SafetyPolicy } from "./policy/safety.hsl";
 import { Planner } from "./agents/planner.hsl";
@@ -181,6 +181,17 @@ project {
     // LLM 与工具（native python 体）→ python
     DeepSeekClient          -> "src/providers/deepseek.py"  : python,
     WebSearchTool           -> "src/tools/web_search.py"    : python,
+
+    // LLM 契约层 → python（trait impl 随结构体并入产物：其签名引用的类型
+    // 必须同语言投射，否则生成物引用未定义名 —— emit 期 X-1 告警；
+    // 且须与引用方同目录：python 裸模块导入不跨目录 —— X-2 告警）
+    LLMProvider             -> "src/providers/llm_provider.py" : python,
+    Message                 -> "src/providers/message.py"    : python,
+    CompletionRequest       -> "src/providers/completion_request.py" : python,
+    TokenBudget             -> "src/providers/token_budget.py" : python,
+    ProviderError           -> "src/providers/provider_error.py" : python,
+    ToolExecutor            -> "src/tools/tool_executor.py"  : python,
+    ToolError               -> "src/tools/tool_error.py"     : python,
 
     // 沙盒工具（native rust 体）→ rust
     CodeRunnerTool          -> "src/tools/code_runner.rs"   : rust,

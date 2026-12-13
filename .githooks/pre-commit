@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# ============================================================================
+# .githooks/pre-commit —— 提交前质量门禁（正式入口：scripts/quality-gate.sh）
+# ============================================================================
+# 启用：git config core.hooksPath .githooks（仓库已配置）
+# 关闭：git config --unset core.hooksPath
+#
+# 默认跑 fast 门禁（约 1–2 分钟）：依赖锁 / 许可证 / ruff(ALL) / ruff format / mypy /
+# pytest(100% 分支覆盖) / prettier / ESLint / test-quality / markdownlint / yamllint /
+# cargo fmt / cargo clippy -D warnings。
+#
+# 需要跑全量（推送前 / 大改动）：HSL_PRECOMMIT_FULL=1 git commit ...
+#   = fast + cargo test + conformance + run-all + 38 语言生成物矩阵
+# 或直接：bash scripts/quality-gate.sh full
+#
+# 临时跳过（仅限明确知道后果）：git commit --no-verify（CI 仍会拦）
+# ============================================================================
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+MODE="fast"
+[ "${HSL_PRECOMMIT_FULL:-0}" = "1" ] && MODE="full"
+
+echo "[pre-commit] 质量门禁（${MODE}）：bash scripts/quality-gate.sh ${MODE}"
+bash scripts/quality-gate.sh "$MODE"

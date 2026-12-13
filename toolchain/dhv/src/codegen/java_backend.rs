@@ -23,16 +23,18 @@ pub struct JavaBackend;
 struct FileCtx {
     holder: String,
     homes: BTreeMap<String, String>,
-    /// 程序里「带数据的枚举」（sealed interface + record 形态）：其变体是顶层 record，
-    /// 取值/模式都要按类型处理（new Variant() / case Variant v）
+    /// 程序里「带数据的枚举」（sealed interface + record 形态）：其变体是嵌套 record，
+    /// 取值/模式都要按类型处理（new Enum.Variant() / case Enum.Variant x）
     data_enums: std::collections::BTreeSet<String>,
+    /// 程序级 const 名：表达式里的单段路径命中时发射 UPPER_SNAKE 常量名
+    consts: std::collections::BTreeSet<String>,
 }
 
 thread_local! {
     static FILE_CTX: RefCell<FileCtx> = RefCell::new(FileCtx::default());
     /// 当前词法嵌套的循环标签栈：Java 的 `break` 在 switch 箭头块里只跳出 switch，
     /// 而 HSL 的 break 语义是跳出循环 —— 循环统一加标签，break/continue 带标签发射。
-    static LOOP_LABELS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static LOOP_LABELS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static LOOP_SEQ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -62,15 +64,32 @@ fn current_loop_label() -> Option<String> {
     LOOP_LABELS.with(|s| s.borrow().last().cloned())
 }
 
-/// 由 mod.rs 在投射每个文件前设置
+/// 由 mod.rs 在投射每个文件前设置：程序级函数 / 常量名 → 其所在 Java 文件的类名
 pub fn set_file_context(
     target_path: &str,
-    homes: &BTreeMap<String, String>,
+    projections: &crate::codegen::Projections,
     data_enums: &std::collections::BTreeSet<String>,
 ) {
     let holder = java_class_name(target_path);
+    let homes = projections
+        .get("java")
+        .map(|m| {
+            m.iter()
+                .filter_map(|(name, path)| {
+                    std::path::Path::new(path)
+                        .file_stem()
+                        .map(|s| (name.clone(), s.to_string_lossy().into_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     FILE_CTX.with(|c| {
-        *c.borrow_mut() = FileCtx { holder, homes: homes.clone(), data_enums: data_enums.clone() }
+        *c.borrow_mut() = FileCtx {
+            holder,
+            homes,
+            data_enums: data_enums.clone(),
+            consts: std::collections::BTreeSet::new(),
+        }
     });
 }
 
@@ -80,7 +99,11 @@ fn file_ctx() -> FileCtx {
 
 fn holder() -> String {
     let h = file_ctx().holder;
-    if h.is_empty() { "DhvGenerated".into() } else { h }
+    if h.is_empty() {
+        "DhvGenerated".into()
+    } else {
+        java_type_name(&h)
+    }
 }
 
 /// 物理路径 → 合法 Java 类名（去扩展名 + 非标识符字符替换 + 数字开头加前缀）
@@ -91,9 +114,18 @@ fn java_class_name(path: &str) -> String {
         .unwrap_or_else(|| "DhvGenerated".into());
     let mut out = String::with_capacity(stem.len());
     for c in stem.chars() {
-        out.push(if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' });
+        out.push(if c.is_ascii_alphanumeric() || c == '_' {
+            c
+        } else {
+            '_'
+        });
     }
-    if out.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(true) {
+    if out
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(true)
+    {
         out.insert(0, '_');
     }
     out
@@ -107,40 +139,49 @@ impl CodegenBackend for JavaBackend {
     fn set_file_context(
         &self,
         target_path: &str,
-        homes: &BTreeMap<String, String>,
+        projections: &crate::codegen::Projections,
         data_enums: &std::collections::BTreeSet<String>,
     ) {
-        set_file_context(target_path, homes, data_enums);
+        set_file_context(target_path, projections, data_enums);
     }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
-        let mut out = String::new();
-        out.push_str(&format!(
-            "// {}\n",
-            crate::sourcemap::generated_header("java")
-        ));
-        out.push_str("import java.util.*;\n");
-        out.push_str("import java.util.stream.*;\n");
-        out.push_str("import java.util.function.*;\n");
-        out.push_str("import java.util.Optional;\n\n");
-
-        match item {
-            Item::Struct(s) => out.push_str(&java_struct(s)),
-            Item::Enum(e) => out.push_str(&java_enum(e)),
-            Item::Trait(t) => out.push_str(&java_trait(t)),
-            Item::Fn(f) => out.push_str(&java_fn(f, None)),
-            Item::Graph(g) => out.push_str(&java_graph(g, ctx)),
-            Item::Impl(imp) => out.push_str(&java_impl(imp)),
-            Item::Const(c) => out.push_str(&java_const(c)),
-            Item::TypeAlias(a) => out.push_str(&java_typealias(a)),
-            Item::MacroRules(m) => out.push_str(&java_macro_rules(m)),
+        // 单段路径的常量引用需要 UPPER_SNAKE：把程序级 const 名挂进当前文件上下文
+        FILE_CTX.with(|c| {
+            c.borrow_mut().consts = ctx.consts.keys().cloned().collect();
+        });
+        // 先产出声明/方法体，再按实际出现的类型展开 import（checkstyle AvoidStarImport
+        // 禁止 `java.util.*`；UnusedImports 又禁止多导 —— 必须按用量精确展开）。
+        let body = match item {
+            Item::Struct(s) => java_struct(s),
+            Item::Enum(e) => java_enum(e),
+            Item::Trait(t) => java_trait(t),
+            Item::Fn(f) => java_fn(f, None),
+            Item::Graph(g) => java_graph(g, ctx),
+            Item::Impl(imp) => java_impl(imp),
+            Item::Const(c) => java_const(c),
+            Item::TypeAlias(a) => java_typealias(a),
+            Item::MacroRules(m) => java_macro_rules(m),
             _ => {
                 return Err(format!(
                     "java 后端暂不支持 {}",
                     crate::ast::item_kind_name(item)
                 ))
             }
+        };
+        let imports = java_imports_for(&body);
+        let mut out = String::new();
+        out.push_str(&format!(
+            "// {}\n",
+            crate::sourcemap::generated_header("java")
+        ));
+        for imp in &imports {
+            out.push_str(&format!("import {};\n", imp));
         }
+        if !imports.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&body);
         Ok(out)
     }
 }
@@ -150,15 +191,74 @@ impl CodegenBackend for JavaBackend {
 // ────────────────────────────────────────────────────────────────
 
 const JAVA_KW: &[&str] = &[
-    "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char",
-    "class", "const", "continue", "default", "do", "double", "else", "enum",
-    "extends", "final", "finally", "float", "for", "goto", "if", "implements",
-    "import", "instanceof", "int", "interface", "long", "native", "new", "package",
-    "private", "protected", "public", "return", "short", "static", "strictfp",
-    "super", "switch", "synchronized", "this", "throw", "throws", "transient",
-    "try", "void", "volatile", "while", "true", "false", "null", "record",
-    "sealed", "permits", "non-sealed", "var", "yield", "module", "open",
-    "opens", "provides", "requires", "to", "transitive", "uses", "with",
+    "abstract",
+    "assert",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extends",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "instanceof",
+    "int",
+    "interface",
+    "long",
+    "native",
+    "new",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "short",
+    "static",
+    "strictfp",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "try",
+    "void",
+    "volatile",
+    "while",
+    "true",
+    "false",
+    "null",
+    "record",
+    "sealed",
+    "permits",
+    "non-sealed",
+    "var",
+    "yield",
+    "module",
+    "open",
+    "opens",
+    "provides",
+    "requires",
+    "to",
+    "transitive",
+    "uses",
+    "with",
     "_",
 ];
 
@@ -168,6 +268,93 @@ fn java_ident(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+/// HSL 的 snake_case 名 → Java 的 camelCase 值名（方法 / 参数 / 局部变量 / 字段）。
+/// checkstyle 的 MethodName / ParameterName / LocalVariableName / MemberName 规则均为
+/// `^[a-z][a-zA-Z0-9]*$`（生成物对拍实测）—— 逐字 snake_case 会 fail。
+fn java_camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for (i, ch) in s.chars().enumerate() {
+        if ch == '_' {
+            if i > 0 && !out.is_empty() {
+                upper = true;
+            }
+            continue;
+        }
+        if out.is_empty() {
+            out.push(ch.to_ascii_lowercase());
+        } else if upper {
+            out.push(ch.to_ascii_uppercase());
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}
+
+fn java_value_name(s: &str) -> String {
+    if s.contains('_') {
+        java_ident(&java_camel(s))
+    } else {
+        java_ident(s)
+    }
+}
+
+/// 模式绑定名（由类型/变体名派生）：无条件 camelCase 且小写开头
+/// （`case Action.Stop stop ->`；checkstyle 对模式变量同样要求小写开头）。
+fn java_binding_name(s: &str) -> String {
+    java_ident(&java_camel(s))
+}
+
+/// 方法名：下划线分隔 → camelCase（checkstyle MethodName）；已是 camel 的原样保留。
+fn java_method_name(s: &str) -> String {
+    if s.contains('_') {
+        java_ident(&java_camel(s))
+    } else {
+        java_ident(s)
+    }
+}
+
+/// HSL 类型名 → Java 类型名（PascalCase；checkstyle TypeName `^[A-Z][a-zA-Z0-9]*$`）。
+fn java_type_name(s: &str) -> String {
+    let camel = java_camel(s);
+    let mut chars = camel.chars();
+    let mut out = match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "DhvAnon".into(),
+    };
+    // TypeName 要求字母开头：纯数字文件 stem（`123.java`）加 T 前缀
+    if out
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+    {
+        out.insert(0, 'T');
+    }
+    out
+}
+
+/// 常量名：UPPER_SNAKE_CASE（checkstyle ConstantName；enum 常量同样按此规则）。
+fn java_const_name(s: &str) -> String {
+    let camel = java_camel(s);
+    let mut out = String::new();
+    for ch in camel.chars() {
+        if ch.is_ascii_uppercase() && !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_uppercase());
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -186,8 +373,14 @@ fn java_generic_arg(arg: &GenericArg) -> String {
 
 fn java_two_generic_args(args: &[GenericArg]) -> (String, String) {
     let mut it = args.iter();
-    let first = it.next().map(java_generic_arg).unwrap_or_else(|| "Object".into());
-    let second = it.next().map(java_generic_arg).unwrap_or_else(|| "Object".into());
+    let first = it
+        .next()
+        .map(java_generic_arg)
+        .unwrap_or_else(|| "Object".into());
+    let second = it
+        .next()
+        .map(java_generic_arg)
+        .unwrap_or_else(|| "Object".into());
     (first, second)
 }
 
@@ -215,7 +408,11 @@ fn java_type(ty: &Type) -> String {
                 "f32" => "float".into(),
                 "f64" => "double".into(),
                 "Vec" => {
-                    let elem = pt.generic_args.iter().next().map(java_generic_arg).unwrap_or_else(|| "Object".into());
+                    let elem = pt
+                        .generic_args
+                        .first()
+                        .map(java_generic_arg)
+                        .unwrap_or_else(|| "Object".into());
                     format!("List<{}>", elem)
                 }
                 "HashMap" => {
@@ -223,11 +420,19 @@ fn java_type(ty: &Type) -> String {
                     format!("Map<{}, {}>", k, v)
                 }
                 "HashSet" => {
-                    let elem = pt.generic_args.iter().next().map(java_generic_arg).unwrap_or_else(|| "Object".into());
+                    let elem = pt
+                        .generic_args
+                        .first()
+                        .map(java_generic_arg)
+                        .unwrap_or_else(|| "Object".into());
                     format!("Set<{}>", elem)
                 }
                 "Option" => {
-                    let elem = pt.generic_args.iter().next().map(java_generic_arg).unwrap_or_else(|| "Object".into());
+                    let elem = pt
+                        .generic_args
+                        .first()
+                        .map(java_generic_arg)
+                        .unwrap_or_else(|| "Object".into());
                     format!("Optional<{}>", elem)
                 }
                 "Result" => {
@@ -245,7 +450,7 @@ fn java_type(ty: &Type) -> String {
                         "Object".into()
                     }
                 }
-                _ => java_ident(name),
+                _ => java_type_name(name),
             }
         }
         TypeKind::Ref { inner, .. } => java_type(inner),
@@ -263,14 +468,22 @@ fn java_type(ty: &Type) -> String {
         TypeKind::Paren(inner) => java_type(inner),
         TypeKind::Never => "void".into(),
         TypeKind::FnPtr { params, ret } => {
-            let r = ret.as_ref().map(|t| java_type(t)).unwrap_or_else(|| "void".into());
+            let r = ret
+                .as_ref()
+                .map(|t| java_type(t))
+                .unwrap_or_else(|| "void".into());
             if params.is_empty() {
                 format!("Supplier<{}>", r)
             } else if params.len() == 1 {
                 format!("Function<{}, {}>", java_type(&params[0]), r)
             } else {
                 // BiFunction for 2+ params
-                format!("BiFunction<{}, {}, {}>", java_type(&params[0]), java_type(&params[1]), r)
+                format!(
+                    "BiFunction<{}, {}, {}>",
+                    java_type(&params[0]),
+                    java_type(&params[1]),
+                    r
+                )
             }
         }
         TypeKind::DynTrait(_) | TypeKind::ImplTrait(_) | TypeKind::Infer => "Object".into(),
@@ -286,7 +499,7 @@ fn java_param(p: &Param) -> Option<String> {
         ParamKind::Self_(_) => None,
         ParamKind::Pattern(pat) => {
             let name = match &pat.kind {
-                PatternKind::Ident { name, .. } => java_ident(&name.name),
+                PatternKind::Ident { name, .. } => java_value_name(&name.name),
                 _ => "_arg".into(),
             };
             Some(format!("{} {}", java_type(&p.ty), name))
@@ -298,261 +511,476 @@ fn java_param(p: &Param) -> Option<String> {
 // Item-level emitters
 // ────────────────────────────────────────────────────────────────
 
-/// struct → public record (named) / public class (tuple/unit)
+/// struct → record (named/tuple) / 空类 (unit)
+/// Java 17 record 天生满足 checkstyle 的 MemberName/ParameterName 与
+/// RedundantModifier（不再手写 `public` 构造器与 `_0` 字段）。
 fn java_struct(s: &StructDef) -> String {
-    let name = java_ident(&s.name.name);
+    let name = java_type_name(&s.name.name);
     match &s.kind {
         StructKind::Named(fields) => {
             let field_strs: Vec<String> = fields
                 .iter()
-                .map(|f| {
-                    let fname = f.name.as_ref().map(|n| java_ident(&n.name)).unwrap_or_else(|| "_".into());
+                .enumerate()
+                .map(|(i, f)| {
+                    let fname = f
+                        .name
+                        .as_ref()
+                        .map(|n| java_value_name(&n.name))
+                        .unwrap_or_else(|| format!("f{i}"));
                     format!("{} {}", java_type(&f.ty), fname)
                 })
                 .collect();
             format!("record {}({}) {{}}\n\n", name, field_strs.join(", "))
         }
-        StructKind::Tuple(fields) => {
-            let mut out = format!("final class {} {{\n", name);
-            for (i, f) in fields.iter().enumerate() {
-                out.push_str(&format!("    public {} _{};\n", java_type(&f.ty), i));
-            }
-            out.push_str("\n");
-            let param_strs: Vec<String> = fields
+        StructKind::Tuple(fields) if !fields.is_empty() => {
+            // Java 没有结构化元组：record 分量按位置命名 f0/f1…（checkstyle MemberName
+            // 要求 `^[a-z][a-zA-Z0-9]*$`，`_0` 不合法）。
+            let parts: Vec<String> = fields
                 .iter()
                 .enumerate()
-                .map(|(i, f)| format!("{} _{}", java_type(&f.ty), i))
+                .map(|(i, f)| format!("{} f{}", java_type(&f.ty), i))
                 .collect();
-            out.push_str(&format!("    {}({}) {{\n", name, param_strs.join(", ")));
-            for i in 0..fields.len() {
-                out.push_str(&format!("        this._{} = _{};\n", i, i));
-            }
-            out.push_str("    }\n");
-            out.push_str("}\n\n");
-            out
+            format!("record {}({}) {{}}\n\n", name, parts.join(", "))
         }
-        StructKind::Unit => {
-            format!("final class {} {{}}\n\n", name)
-        }
+        StructKind::Tuple(_) | StructKind::Unit => format!("final class {} {{}}\n\n", name),
     }
 }
 
-/// enum → sealed interface + record variants (data) / enum (unit)
+/// enum → sealed interface + **嵌套** record 变体（data）/ enum（unit，全单元变体）。
+/// 嵌套是 javac `-Xlint:all -Werror` 的硬约束：顶层非 public record 被他文件引用会触发
+/// `auxiliary class ... should not be accessed from outside its own source file` 警告；
+/// 嵌套变体的引用是 `Action.Stop` / `Action.CallTool(...)`，既无警告又自限定。
 fn java_enum(e: &EnumDef) -> String {
-    let name = java_ident(&e.name.name);
-    let has_data = e.variants.iter().any(|v| !matches!(&v.fields, StructKind::Unit));
+    let name = java_type_name(&e.name.name);
+    let has_data = e
+        .variants
+        .iter()
+        .any(|v| !matches!(&v.fields, StructKind::Unit));
 
     if !has_data {
         let mut out = format!("public enum {} {{\n", name);
         for (i, v) in e.variants.iter().enumerate() {
             let comma = if i < e.variants.len() - 1 { "," } else { ";" };
-            out.push_str(&format!("    {}{}\n", java_ident(&v.name.name), comma));
+            out.push_str(&format!("  {}{}\n", java_const_name(&v.name.name), comma));
         }
         out.push_str("}\n\n");
         out
     } else {
-        let variant_names: Vec<String> = e.variants.iter().map(|v| java_ident(&v.name.name)).collect();
-        let mut out = format!(
-            "sealed interface {} permits {} {{\n}}\n\n",
-            name,
-            variant_names.join(", ")
-        );
-
+        // 全部子类型都在同一编译单元内：permits 可省略并由编译器推断。
+        let mut out = format!("sealed interface {} {{\n", name);
         for v in &e.variants {
-            let vname = java_ident(&v.name.name);
+            let vname = java_type_name(&v.name.name);
             match &v.fields {
                 StructKind::Unit => {
-                    out.push_str(&format!("record {}() implements {} {{}}\n\n", vname, name));
+                    out.push_str(&format!(
+                        "  record {}() implements {} {{}}\n\n",
+                        vname, name
+                    ));
                 }
                 StructKind::Named(fields) => {
                     let field_strs: Vec<String> = fields
                         .iter()
-                        .map(|f| {
-                            let fname = f.name.as_ref().map(|n| java_ident(&n.name)).unwrap_or_else(|| "_".into());
+                        .enumerate()
+                        .map(|(i, f)| {
+                            let fname = f
+                                .name
+                                .as_ref()
+                                .map(|n| java_value_name(&n.name))
+                                .unwrap_or_else(|| format!("f{i}"));
                             format!("{} {}", java_type(&f.ty), fname)
                         })
                         .collect();
                     out.push_str(&format!(
-                        "record {}({}) implements {} {{}}\n\n",
-                        vname, field_strs.join(", "), name
+                        "  record {}({}) implements {} {{}}\n\n",
+                        vname,
+                        field_strs.join(", "),
+                        name
                     ));
                 }
-                StructKind::Tuple(fields) => {
-                    out.push_str(&format!("final class {} implements {} {{\n", vname, name));
-                    for (i, f) in fields.iter().enumerate() {
-                        out.push_str(&format!("    public final {} _{};\n", java_type(&f.ty), i));
-                    }
-                    out.push_str("\n");
-                    let param_strs: Vec<String> = fields
+                StructKind::Tuple(fields) if !fields.is_empty() => {
+                    let parts: Vec<String> = fields
                         .iter()
                         .enumerate()
-                        .map(|(i, f)| format!("{} _{}", java_type(&f.ty), i))
+                        .map(|(i, f)| format!("{} f{}", java_type(&f.ty), i))
                         .collect();
-                    out.push_str(&format!("    public {}({}) {{\n", vname, param_strs.join(", ")));
-                    for i in 0..fields.len() {
-                        out.push_str(&format!("        this._{} = _{};\n", i, i));
-                    }
-                    out.push_str("    }\n");
-                    out.push_str("}\n\n");
+                    out.push_str(&format!(
+                        "  record {}({}) implements {} {{}}\n\n",
+                        vname,
+                        parts.join(", "),
+                        name
+                    ));
+                }
+                StructKind::Tuple(_) => {
+                    out.push_str(&format!(
+                        "  record {}() implements {} {{}}\n\n",
+                        vname, name
+                    ));
                 }
             }
         }
+        out.push_str("}\n\n");
         out
     }
 }
 
-/// trait → Java interface
+/// trait → Java interface（契约级：默认方法体不可翻译时回退未实现桩）
 fn java_trait(t: &TraitDef) -> String {
-    let name = java_ident(&t.name.name);
+    let name = java_type_name(&t.name.name);
     let mut out = format!("interface {} {{\n", name);
     for ti in &t.items {
         if let TraitItem::FnSig(sig) = ti {
             let params: Vec<String> = sig.params.iter().filter_map(java_param).collect();
-            let ret = sig.ret.as_ref().map(|t| format!(" {}", java_type(t))).unwrap_or_else(|| " void".into());
+            let ret = sig
+                .ret
+                .as_ref()
+                .map(|t| format!(" {}", java_type(t)))
+                .unwrap_or_else(|| " void".into());
             out.push_str(&format!(
-                "    {} {}({});\n",
-                ret, java_ident(&sig.name.name), params.join(", ")
+                "  {} {}({});\n",
+                ret,
+                java_method_name(&sig.name.name),
+                params.join(", ")
             ));
         } else if let TraitItem::Fn(f) = ti {
-            // Default method
             let params: Vec<String> = f.params.iter().filter_map(java_param).collect();
-            let ret = f.ret.as_ref().map(|t| format!(" {}", java_type(t))).unwrap_or_else(|| " void".into());
+            let ret = f
+                .ret
+                .as_ref()
+                .map(|t| format!(" {}", java_type(t)))
+                .unwrap_or_else(|| " void".into());
+            let returns_value = f.ret.is_some() && ret.trim() != "void";
             out.push_str(&format!(
-                "    default {} {}({}) {{\n",
-                ret, java_ident(&f.name.name), params.join(", ")
+                "  default {} {}({}) {{\n",
+                ret,
+                java_method_name(&f.name.name),
+                params.join(", ")
             ));
-            if let Some(body) = &f.body {
-                out.push_str(&emit_block_java(body, 2));
+            match &f.body {
+                Some(body) if java_body_translatable(body) => {
+                    out.push_str(&emit_fn_body_java(body, 2, returns_value));
+                }
+                _ => out.push_str(&java_stub_body(2, &f.name.name)),
             }
-            out.push_str("    }\n");
+            out.push_str("  }\n");
         }
     }
     out.push_str("}\n\n");
     out
 }
 
+/// contract 桩：如实抛「未实现」（绝不输出半截翻译的函数体）
+fn java_stub_body(indent: usize, name: &str) -> String {
+    let pad = " ".repeat(indent);
+    format!(
+        "{pad}throw new UnsupportedOperationException(\n{pad}    \"dhv: {name} 未翻译 — HSL 逻辑在 @dhv:source-map 围栏内，运行请用 dhv-ts 或 dhv 编译\");\n"
+    )
+}
+
+/// Java 函数体投射的能力边界：命中无法可靠翻译的构造时回退 contract 桩。
+/// 判据是「生成物必须可编译且过 pmd」——闭包 / if-let / while-let / 元组 /
+/// 循环内对象构造（pmd AvoidInstantiatingObjectsInLoops）等语法级映射无法保证，
+/// 宁可如实抛未实现，也不输出半截错误代码。
+fn java_body_translatable(body: &BlockExpr) -> bool {
+    java_block_ok(body, &mut false)
+}
+
+fn java_block_ok(block: &BlockExpr, in_loop: &mut bool) -> bool {
+    block.stmts.iter().all(|stmt| java_stmt_ok(stmt, in_loop))
+        && block
+            .tail
+            .as_deref()
+            .map(|e| java_expr_ok(e, in_loop))
+            .unwrap_or(true)
+}
+
+fn java_stmt_ok(stmt: &Stmt, in_loop: &mut bool) -> bool {
+    match stmt {
+        Stmt::Let(l) => {
+            if !matches!(&l.pattern.kind, PatternKind::Ident { .. }) || l.else_block.is_some() {
+                return false;
+            }
+            l.init
+                .as_ref()
+                .map(|e| java_expr_ok(e, in_loop))
+                .unwrap_or(true)
+        }
+        Stmt::Item(_) => false,
+        Stmt::Empty(_) => true,
+        Stmt::Expr { expr, .. } => java_expr_ok(expr, in_loop),
+    }
+}
+
+fn java_callee_constructs_object(callee: &Expr) -> bool {
+    let ExprKind::Path(p) = &callee.kind else {
+        return false;
+    };
+    let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
+    matches!(
+        segs.as_slice(),
+        ["Vec", "new"] | ["HashMap", "new"] | ["HashSet", "new"] | ["String", "new"] | [_, "new"]
+    )
+}
+
+fn java_expr_ok(expr: &Expr, in_loop: &mut bool) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Path(_) | ExprKind::Continue { .. } => true,
+        ExprKind::Binary { lhs, rhs, .. } => {
+            java_expr_ok(lhs, in_loop) && java_expr_ok(rhs, in_loop)
+        }
+        ExprKind::Unary { operand, .. } => java_expr_ok(operand, in_loop),
+        ExprKind::Call { callee, args } => {
+            if *in_loop && java_callee_constructs_object(callee) {
+                return false;
+            }
+            java_expr_ok(callee, in_loop) && args.iter().all(|a| java_expr_ok(a, in_loop))
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            java_expr_ok(receiver, in_loop) && args.iter().all(|a| java_expr_ok(a, in_loop))
+        }
+        ExprKind::Field { base, .. } => java_expr_ok(base, in_loop),
+        ExprKind::Index { base, index } => {
+            java_expr_ok(base, in_loop) && java_expr_ok(index, in_loop)
+        }
+        ExprKind::Slice { base, range } => {
+            java_expr_ok(base, in_loop)
+                && range
+                    .lo
+                    .as_deref()
+                    .map(|e| java_expr_ok(e, in_loop))
+                    .unwrap_or(true)
+                && range
+                    .hi
+                    .as_deref()
+                    .map(|e| java_expr_ok(e, in_loop))
+                    .unwrap_or(true)
+        }
+        ExprKind::Range(range) => {
+            range
+                .lo
+                .as_deref()
+                .map(|e| java_expr_ok(e, in_loop))
+                .unwrap_or(true)
+                && range
+                    .hi
+                    .as_deref()
+                    .map(|e| java_expr_ok(e, in_loop))
+                    .unwrap_or(true)
+        }
+        ExprKind::Assign { lhs, rhs } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+            java_expr_ok(lhs, in_loop) && java_expr_ok(rhs, in_loop)
+        }
+        ExprKind::If { cond, then, else_ } => {
+            java_expr_ok(cond, in_loop)
+                && java_block_ok(then, in_loop)
+                && else_
+                    .as_deref()
+                    .map(|e| java_expr_ok(e, in_loop))
+                    .unwrap_or(true)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            java_expr_ok(scrutinee, in_loop)
+                && arms.iter().all(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .map(|g| java_expr_ok(g, in_loop))
+                        .unwrap_or(true)
+                        && java_expr_ok(&arm.body, in_loop)
+                })
+        }
+        ExprKind::Loop { body, .. } => {
+            let prev = *in_loop;
+            *in_loop = true;
+            let ok = java_block_ok(body, in_loop);
+            *in_loop = prev;
+            ok
+        }
+        ExprKind::While { cond, body, .. } => {
+            if !java_expr_ok(cond, in_loop) {
+                return false;
+            }
+            let prev = *in_loop;
+            *in_loop = true;
+            let ok = java_block_ok(body, in_loop);
+            *in_loop = prev;
+            ok
+        }
+        ExprKind::For {
+            pattern,
+            iter,
+            body,
+            ..
+        } => {
+            if !matches!(
+                &pattern.kind,
+                PatternKind::Ident { .. } | PatternKind::Wildcard
+            ) {
+                return false;
+            }
+            if !java_expr_ok(iter, in_loop) {
+                return false;
+            }
+            let prev = *in_loop;
+            *in_loop = true;
+            let ok = java_block_ok(body, in_loop);
+            *in_loop = prev;
+            ok
+        }
+        ExprKind::Array(items) => items.iter().all(|e| java_expr_ok(e, in_loop)),
+        ExprKind::ArrayRepeat { elem, count } => {
+            java_expr_ok(elem, in_loop) && java_expr_ok(count, in_loop)
+        }
+        ExprKind::Struct { fields, spread, .. } => {
+            // record 构造 = `new`：pmd 的 AvoidInstantiatingObjectsInLoops 直接判违规
+            if *in_loop {
+                return false;
+            }
+            fields.iter().all(|f| {
+                f.value
+                    .as_ref()
+                    .map(|v| java_expr_ok(v, in_loop))
+                    .unwrap_or(true)
+            }) && spread
+                .as_deref()
+                .map(|e| java_expr_ok(e, in_loop))
+                .unwrap_or(true)
+        }
+        ExprKind::Macro { path, .. } => matches!(
+            path.segments.last().map(|s| s.name.as_str()).unwrap_or(""),
+            "format" | "println" | "print" | "eprintln"
+        ),
+        ExprKind::Block(b) => java_block_ok(b, in_loop),
+        ExprKind::Break { value, .. } => value
+            .as_deref()
+            .map(|v| java_expr_ok(v, in_loop))
+            .unwrap_or(true),
+        ExprKind::Return(value) => value
+            .as_deref()
+            .map(|v| java_expr_ok(v, in_loop))
+            .unwrap_or(true),
+        ExprKind::Cast { expr, .. } => java_expr_ok(expr, in_loop),
+        // 无法可靠翻译为目标语言且保持语义的构造
+        ExprKind::IfLet { .. }
+        | ExprKind::WhileLet { .. }
+        | ExprKind::Closure { .. }
+        | ExprKind::AsyncBlock { .. }
+        | ExprKind::Try(_)
+        | ExprKind::Await(_)
+        | ExprKind::Tuple(_)
+        | ExprKind::Native(_) => false,
+    }
+}
+
 /// fn → static method (wrapped in a class if top-level)
 fn java_fn(f: &FnDef, class_name: Option<&str>) -> String {
-    let name = java_ident(&f.name.name);
-    let ret = f.ret.as_ref().map(|t| java_type(t)).unwrap_or_else(|| "void".into());
+    let name = java_method_name(&f.name.name);
+    let ret = f
+        .ret
+        .as_ref()
+        .map(java_type)
+        .unwrap_or_else(|| "void".into());
     let params: Vec<String> = f.params.iter().filter_map(java_param).collect();
 
     let mut out = String::new();
     match class_name {
-        Some(cls) => out.push_str(&format!("public class {} {{\n", cls)),
+        Some(cls) => out.push_str(&format!("public class {} {{\n", java_type_name(cls))),
         // 顶层 fn 在 Java 里非法（方法必须属于类型）—— 包进与文件同名的持有类。
         // 非 public：同包可见，且不占用「public 类名须等于文件名」的约束（文件里可能还有 public record）。
         None => out.push_str(&format!("final class {} {{\n", holder())),
     }
     out.push_str(&format!(
-        "    public static {} {}({}) {{\n",
-        ret, name, params.join(", ")
+        "  public static {} {}({}) {{\n",
+        ret,
+        name,
+        params.join(", ")
     ));
-    if let Some(body) = &f.body {
-        out.push_str(&emit_fn_body_java(body, 2, f.ret.is_some() && ret != "void"));
+    let returns_value = f.ret.is_some() && ret != "void";
+    match &f.body {
+        Some(body) if java_body_translatable(body) => {
+            out.push_str(&emit_fn_body_java(body, 2, returns_value));
+        }
+        _ => out.push_str(&java_stub_body(2, &f.name.name)),
     }
-    out.push_str("    }\n");
+    out.push_str("  }\n");
     out.push_str("}\n\n");
     out
 }
 
-/// graph → public static void main(String[] args)（类名 = 文件 stem）
+/// graph → 注释脚手架（contract 级：Java 无 graph/事件总线的运行时原语）。
+/// 不生成 `main` 与逐语句体 —— 否则循环内的对象构造会触发 pmd
+/// AvoidInstantiatingObjectsInLoops，且语义无法保证。HSL 原文留在围栏镜像里。
 fn java_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
-    let _ = g;
-    let cls = holder();
-    let mut out = format!("// graph {} — scale: {:?}\n", g.name.name, ctx.scale);
-    out.push_str(&format!("public final class {} {{\n", cls));
-    // 参数名用 argv：`args` 常被 match 模式解构绑定（record 模式 `CallTool(var name, var args)`）——
-    // 同作用域重名会让 javac 报「已在方法 main 中定义了变量 args」
-    out.push_str("    public static void main(String[] argv) {\n");
-    // GraphDef body is Vec<GraphStmt>, not Option<Block>
-    if !g.body.is_empty() {
-        out.push_str("        // graph 体逐语句投射（node/edge 声明为注释：Java 无对应运行时原语）\n");
-        for gs in &g.body {
-            match gs {
-                GraphStmt::Node(n) => {
-                    out.push_str(&format!(
-                        "        // node {}: {}\n",
-                        java_ident(&n.name.name),
-                        java_type(&n.ty)
-                    ));
-                }
-                GraphStmt::Edge(e) => {
-                    let endpoints: Vec<String> = e.endpoints.iter().map(|p| p.last().name.clone()).collect();
-                    out.push_str(&format!(
-                        "        // edge: {}\n",
-                        endpoints.join(" -> ")
-                    ));
-                }
-                GraphStmt::Let(l) => {
-                    out.push_str(&format!("        {}", emit_let_java(l, "        ")));
-                }
-                GraphStmt::Stmt(s) => {
-                    out.push_str(&emit_stmt_java(s, "        "));
-                }
-                GraphStmt::Item(_) => {}
-            }
-        }
-    } else {
-        out.push_str("        // TODO: AgentLoop\n");
-    }
-    out.push_str("    }\n");
-    out.push_str("}\n\n");
-    out
+    format!(
+        "// graph {} — scale: {:?}\n// 拓扑与 AgentLoop 以 @dhv:hsl-mirror 内的 HSL 源为准\n// contract 级：graph 体不投射到 Java\nfinal class {} {{}}\n\n",
+        g.name.name,
+        ctx.scale,
+        holder()
+    )
 }
 
 /// impl → class implementing interface
 fn java_impl(imp: &ImplDef) -> String {
     let self_name = match &imp.self_ty.kind {
-        TypeKind::Path(pt) => java_ident(&pt.path.last().name),
+        TypeKind::Path(pt) => java_type_name(&pt.path.last().name),
         _ => "HslImpl".into(),
     };
     let mut out = String::new();
     if let Some(trait_ty) = &imp.trait_ty {
-        let trait_name = java_type(trait_ty);
         out.push_str(&format!(
-            "public class {} implements {} {{\n",
-            self_name, trait_name
+            "final class {} implements {} {{\n",
+            self_name,
+            java_type(trait_ty)
         ));
     } else {
-        out.push_str(&format!("public class {} {{\n", self_name));
+        out.push_str(&format!("final class {} {{\n", self_name));
     }
     for item in &imp.items {
         if let ImplItem::Fn(f) = item {
-            let name = java_ident(&f.name.name);
-            let ret = f.ret.as_ref().map(|t| java_type(t)).unwrap_or_else(|| "void".into());
+            let name = java_method_name(&f.name.name);
+            let ret = f
+                .ret
+                .as_ref()
+                .map(java_type)
+                .unwrap_or_else(|| "void".into());
             let params: Vec<String> = f.params.iter().filter_map(java_param).collect();
-            out.push_str(&format!(
-                "    @Override\n    public {} {}({})",
-                ret, name, params.join(", ")
-            ));
-            if let Some(body) = &f.body {
-                out.push_str(" {\n");
-                out.push_str(&emit_fn_body_java(body, 3, f.ret.is_some() && ret != "void"));
-                out.push_str("    }\n");
-            } else {
-                out.push_str(" {\n        throw new UnsupportedOperationException();\n    }\n");
+            if imp.trait_ty.is_some() {
+                out.push_str("  @Override\n");
             }
+            out.push_str(&format!("  public {} {}({})", ret, name, params.join(", ")));
+            out.push_str(" {\n");
+            let returns_value = f.ret.is_some() && ret != "void";
+            match &f.body {
+                Some(body) if java_body_translatable(body) => {
+                    out.push_str(&emit_fn_body_java(body, 3, returns_value));
+                }
+                _ => out.push_str(&java_stub_body(3, &f.name.name)),
+            }
+            out.push_str("  }\n");
         }
     }
     out.push_str("}\n\n");
     out
 }
 
-/// const → public static final
+/// const → public static final（UPPER_SNAKE_CASE：checkstyle ConstantName）
 fn java_const(c: &ConstDef) -> String {
-    let name = java_ident(&c.name.name);
+    let name = java_const_name(&c.name.name);
     let ty = java_type(&c.ty);
     let val = emit_expr_java(&c.value, 0);
     // 顶层字段在 Java 里非法 —— 与 fn 同策略包进持有类
-    format!("final class {} {{\n    public static final {} {} = {};\n}}\n\n", holder(), ty, name, val)
+    format!(
+        "final class {} {{\n  public static final {} {} = {};\n}}\n\n",
+        holder(),
+        ty,
+        name,
+        val
+    )
 }
 
-/// typealias → comment (Java has no type alias)
+/// typealias → 真实 alias 在 Java 不存在；保留说明注释（空文件的注释不影响编译）
 fn java_typealias(a: &TypeAliasDef) -> String {
     format!(
         "// Type alias: {} = {}\n\n",
-        java_ident(&a.name.name),
+        java_type_name(&a.name.name),
         java_type(&a.ty)
     )
 }
@@ -564,6 +992,90 @@ fn java_macro_rules(m: &MacroRulesDefinition) -> String {
         java_ident(&m.name.name),
         m.rules.len()
     )
+}
+
+// ────────────────────────────────────────────────────────────────
+// 文件级 import 展开
+// ────────────────────────────────────────────────────────────────
+
+/// Java 标准库类型 → 单类型导入（checkstyle AvoidStarImport 禁止 `java.util.*`）
+const JAVA_IMPORTS: &[(&str, &str)] = &[
+    ("ArrayList", "java.util.ArrayList"),
+    ("Arrays", "java.util.Arrays"),
+    ("BiFunction", "java.util.function.BiFunction"),
+    ("Collections", "java.util.Collections"),
+    ("Collectors", "java.util.stream.Collectors"),
+    ("Comparator", "java.util.Comparator"),
+    ("Consumer", "java.util.function.Consumer"),
+    ("Function", "java.util.function.Function"),
+    ("HashMap", "java.util.HashMap"),
+    ("HashSet", "java.util.HashSet"),
+    ("IntStream", "java.util.stream.IntStream"),
+    ("List", "java.util.List"),
+    ("Map", "java.util.Map"),
+    ("Objects", "java.util.Objects"),
+    ("Optional", "java.util.Optional"),
+    ("Predicate", "java.util.function.Predicate"),
+    ("Set", "java.util.Set"),
+    ("Stream", "java.util.stream.Stream"),
+    ("Supplier", "java.util.function.Supplier"),
+];
+
+/// 收集代码里真正出现的标识符（跳过注释 / 字符串 / 字符字面量 —— 与 javac 的
+/// UnusedImports 判定同口径，避免把镜像注释里的类型名误当成使用而多导入）。
+fn java_code_identifiers(src: &str) -> std::collections::BTreeSet<String> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = std::collections::BTreeSet::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+        } else if c == '"' || c == '\'' {
+            let quote = c;
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                } else if chars[i] == quote {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.insert(chars[start..i].iter().collect());
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn java_imports_for(src: &str) -> Vec<&'static str> {
+    let idents = java_code_identifiers(src);
+    let mut imports: Vec<&'static str> = JAVA_IMPORTS
+        .iter()
+        .filter(|(name, _)| idents.contains(*name))
+        .map(|(_, path)| *path)
+        .collect();
+    imports.sort_unstable();
+    imports
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -610,22 +1122,38 @@ fn emit_value_block_java(block: &BlockExpr, indent: usize) -> String {
             ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. } => {
                 out.push_str(&format!("{}{};\n", pad, emit_expr_java(tail, indent)))
             }
-            _ => out.push_str(&format!("{}return {};\n", pad, emit_expr_java(tail, indent))),
+            _ => out.push_str(&format!(
+                "{}return {};\n",
+                pad,
+                emit_expr_java(tail, indent)
+            )),
         }
     }
     out
 }
 
 /// 值语境 if / else-if 链：每个分支尾表达式翻成 return（此前分支值静默丢弃）
-fn emit_if_value_java(cond: &Expr, then: &BlockExpr, else_: &Option<Box<Expr>>, indent: usize) -> String {
+fn emit_if_value_java(
+    cond: &Expr,
+    then: &BlockExpr,
+    else_: &Option<Box<Expr>>,
+    indent: usize,
+) -> String {
     let pad = " ".repeat(indent);
     let mut out = format!("{}if ({}) {{\n", pad, emit_expr_java(cond, indent));
     out.push_str(&emit_value_block_java(then, indent + 1));
     out.push_str(&format!("{}}}", pad));
     if let Some(els) = else_ {
         match &els.kind {
-            ExprKind::If { cond: c2, then: t2, else_: e2 } => {
-                out.push_str(&format!(" else {}\n", emit_if_value_java(c2, t2, e2, indent).trim_start()));
+            ExprKind::If {
+                cond: c2,
+                then: t2,
+                else_: e2,
+            } => {
+                out.push_str(&format!(
+                    " else {}\n",
+                    emit_if_value_java(c2, t2, e2, indent).trim_start()
+                ));
             }
             ExprKind::Block(b) => {
                 out.push_str(" else {\n");
@@ -633,7 +1161,12 @@ fn emit_if_value_java(cond: &Expr, then: &BlockExpr, else_: &Option<Box<Expr>>, 
                 out.push_str(&format!("{}}}\n", pad));
             }
             _ => {
-                out.push_str(&format!(" else {{\n{}return {};\n{}}}\n", " ".repeat(indent + 1), emit_expr_java(els, indent + 1), pad));
+                out.push_str(&format!(
+                    " else {{\n{}return {};\n{}}}\n",
+                    " ".repeat(indent + 1),
+                    emit_expr_java(els, indent + 1),
+                    pad
+                ));
             }
         }
     } else {
@@ -668,7 +1201,11 @@ fn emit_fn_body_java(block: &BlockExpr, indent: usize, returns_value: bool) -> S
             ExprKind::Return(_) | ExprKind::Break { .. } | ExprKind::Continue { .. } => {
                 out.push_str(&format!("{}{};\n", pad, emit_expr_java(tail, indent)))
             }
-            _ => out.push_str(&format!("{}return {};\n", pad, emit_expr_java(tail, indent))),
+            _ => out.push_str(&format!(
+                "{}return {};\n",
+                pad,
+                emit_expr_java(tail, indent)
+            )),
         }
     }
     out
@@ -684,7 +1221,11 @@ fn emit_match_switch_expr(scrutinee: &Expr, arms: &[MatchArm], pad: &str, indent
     for arm in arms {
         let is_wild = matches!(&arm.pattern.kind, PatternKind::Wildcard);
         has_default = has_default || is_wild;
-        let label = if is_wild { "default".to_string() } else { java_match_pattern(&arm.pattern) };
+        let label = if is_wild {
+            "default".to_string()
+        } else {
+            java_match_pattern(&arm.pattern)
+        };
         let guard = arm
             .guard
             .as_ref()
@@ -692,27 +1233,36 @@ fn emit_match_switch_expr(scrutinee: &Expr, arms: &[MatchArm], pad: &str, indent
             .unwrap_or_default();
         let body = match &arm.body.kind {
             ExprKind::Block(b) => {
+                let arm_pad = " ".repeat(indent + 6);
                 let mut block_src = String::new();
                 for stmt in &b.stmts {
-                    block_src.push_str(&emit_stmt_java(stmt, &" ".repeat(indent + 8)));
+                    block_src.push_str(&emit_stmt_java(stmt, &arm_pad));
                 }
                 let tail_src = b
                     .tail
                     .as_ref()
-                    .map(|t| format!("{}yield {};\n", " ".repeat(indent + 8), emit_expr_java(t, indent + 8)))
-                    .unwrap_or_else(|| format!("{}; // 空块臂\n", " ".repeat(indent + 8)));
+                    .map(|t| format!("{}yield {};\n", arm_pad, emit_expr_java(t, indent + 6)))
+                    // 值语境里的空块无法产值：如实 yield null（此前产出缺 yield 的非法分支）
+                    .unwrap_or_else(|| format!("{arm_pad}yield null;\n"));
                 format!("{{\n{block_src}{tail_src}{inner}}}")
             }
             ExprKind::Break { .. } | ExprKind::Continue { .. } | ExprKind::Return(_) => {
                 format!("{{ {}; }}", emit_expr_java(&arm.body, indent + 4))
             }
-            _ => format!("{};", emit_expr_java(&arm.body, indent + 4)),
+            _ => {
+                // 统一用 yield 块：arm 值是长表达式时 gjf 的换行位置难以逐字复刻，
+                // 显式块是稳定的（-Werror 下 javac 不报多余分支）。
+                let value = emit_expr_java(&arm.body, indent + 6);
+                format!("{{\n{}yield {};\n{inner}}}", " ".repeat(indent + 6), value)
+            }
         };
         out.push_str(&format!("{inner}case {label}{guard} -> {body}\n"));
     }
     if !has_default {
         // S6 在编译期已保证穷尽；Java 侧补一个兜底分支让 javac 也认为穷尽
-        out.push_str(&format!("{inner}default -> throw new IllegalStateException(\"dhv: match 不穷尽\");\n"));
+        out.push_str(&format!(
+            "{inner}default -> throw new IllegalStateException(\"dhv: match 不穷尽\");\n"
+        ));
     }
     out.push_str(&format!("{}}};\n", pad));
     out
@@ -742,20 +1292,26 @@ fn emit_stmt_java(stmt: &Stmt, pad: &str) -> String {
 
 fn emit_let_java(l: &LetStmt, pad: &str) -> String {
     let name = match &l.pattern.kind {
-        PatternKind::Ident { name, .. } => java_ident(&name.name),
+        PatternKind::Ident { name, .. } => java_value_name(&name.name),
         _ => "_v".into(),
     };
     let init = l.init.as_ref().map(|e| emit_expr_java(e, pad.len()));
     // 无注解但初始值是数据枚举变体（`let a = Action::Stop`）时，声明类型取枚举接口 ——
-    // `var a = new Stop()` 会把静态类型推成 Stop，后续 switch 的其它变体模式全部不兼容。
-    let inferred_enum_ty = l.ty.is_none().then(|| ()).and_then(|_| match l.init.as_ref().map(|e| &e.kind) {
-        Some(ExprKind::Path(p)) if p.segments.len() == 2 => {
-            let head = &p.segments[0].name;
-            file_ctx().data_enums.contains(head).then(|| java_ident(head))
-        }
-        _ => None,
-    });
-    let ty_str = l.ty.as_ref().map(|t| java_type(t)).or(inferred_enum_ty);
+    // `var a = new Action.Stop()` 会把静态类型推成 Stop，后续 switch 的其它变体模式全部不兼容。
+    let inferred_enum_ty =
+        l.ty.is_none()
+            .then_some(())
+            .and_then(|_| match l.init.as_ref().map(|e| &e.kind) {
+                Some(ExprKind::Path(p)) if p.segments.len() == 2 => {
+                    let head = &p.segments[0].name;
+                    file_ctx()
+                        .data_enums
+                        .contains(head)
+                        .then(|| java_type_name(head))
+                }
+                _ => None,
+            });
+    let ty_str = l.ty.as_ref().map(java_type).or(inferred_enum_ty);
     // let mut 才能再赋值 —— 不可变绑定才加 final（此前一律 final → 赋值处 javac 报错）
     let fin = if l.mutable { "" } else { "final " };
 
@@ -787,20 +1343,28 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             let segs: Vec<&str> = p.segments.iter().map(|s| s.name.as_str()).collect();
             match segs.as_slice() {
                 ["Option", "None"] => "Optional.empty()".into(),
+                [name] => {
+                    let ctx = file_ctx();
+                    if ctx.consts.contains(*name) {
+                        java_const_name(name)
+                    } else {
+                        java_value_name(name)
+                    }
+                }
                 [head, tail] => {
                     let ctx = file_ctx();
                     if ctx.data_enums.contains(*head) {
-                        // 数据枚举的变体是顶层 record（sealed interface + record）—— 构造需 new；
-                        // 单元变体是无分量 record，写 new Variant() 即可
-                        format!("new {}()", java_ident(tail))
-                    } else if tail.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) {
-                        format!("{}.{}", java_ident(head), java_ident(tail)) // 全单元枚举：Enum.Variant
+                        // 数据枚举的变体是 sealed interface 里**嵌套**的 record —— 构造要限定
+                        // 枚举名（new Action.Stop()）；单元变体是无分量 record，同样要 new。
+                        format!("new {}.{}()", java_type_name(head), java_type_name(tail))
                     } else {
-                        format!("{}.{}", java_ident(head), java_ident(tail))
+                        // 全单元枚举：Enum.Variant（变体是 UPPER_SNAKE 常量）
+                        format!("{}.{}", java_type_name(head), java_const_name(tail))
                     }
                 }
                 _ => {
-                    let segs: Vec<String> = p.segments.iter().map(|s| java_ident(&s.name)).collect();
+                    let segs: Vec<String> =
+                        p.segments.iter().map(|s| java_ident(&s.name)).collect();
                     segs.join(".")
                 }
             }
@@ -826,7 +1390,9 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                 match segs.as_slice() {
                     // 内建构造通道：Java 没有 String.from / Vec::new 这类写法
                     ["String", "from"] | ["String", "new"] => {
-                        if let Some(x) = a.first() { return x.clone(); }
+                        if let Some(x) = a.first() {
+                            return x.clone();
+                        }
                     }
                     ["Vec", "new"] => return "new ArrayList<>()".into(),
                     ["HashMap", "new"] => return "new HashMap<>()".into(),
@@ -838,17 +1404,34 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                     }
                     // Result 在 java_type 里映射为 T —— Ok/Err 直接取载荷
                     ["Result", "Ok"] | ["Result", "Err"] => {
-                        if let Some(x) = a.first() { return x.clone(); }
+                        if let Some(x) = a.first() {
+                            return x.clone();
+                        }
                     }
-                    [ty, "new"] => return format!("new {}({})", java_ident(ty), a.join(", ")),
+                    [ty, "new"] => return format!("new {}({})", java_type_name(ty), a.join(", ")),
+                    // 数据枚举变体的 tuple 构造（`Shape::Circle(3.0)`）—— 变体是嵌套 record
+                    [enum_name, variant] if file_ctx().data_enums.contains(*enum_name) => {
+                        return format!(
+                            "new {}.{}({})",
+                            java_type_name(enum_name),
+                            java_type_name(variant),
+                            a.join(", ")
+                        )
+                    }
                     // 跨文件调用：默认包无法 static import —— 限定其所在文件的持有类
                     [name] => {
                         let ctx = file_ctx();
                         if let Some(home) = ctx.homes.get(*name) {
                             if home != &ctx.holder {
-                                return format!("{}.{}({})", home, java_ident(name), a.join(", "));
+                                return format!(
+                                    "{}.{}({})",
+                                    java_type_name(home),
+                                    java_method_name(name),
+                                    a.join(", ")
+                                );
                             }
                         }
+                        return format!("{}({})", java_method_name(name), a.join(", "));
                     }
                     _ => {}
                 }
@@ -856,7 +1439,12 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             let f = emit_expr_java(callee, indent);
             format!("{}({})", f, a.join(", "))
         }
-        ExprKind::MethodCall { receiver, method, generic_args: _, args } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            generic_args: _,
+            args,
+        } => {
             let recv = emit_expr_java(receiver, indent);
             let mname = java_ident(&method.name);
             let a: Vec<String> = args.iter().map(|a| emit_expr_java(a, indent)).collect();
@@ -866,8 +1454,9 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             let b = emit_expr_java(base, indent);
             let fname = match field {
                 // record 的字段是私有分量 + 同名访问器 —— 字段读取必须走 `x.f()`
-                FieldIndex::Named(id) => format!("{}()", java_ident(&id.name)),
-                FieldIndex::Index(i, _) => format!("_{}", i),
+                FieldIndex::Named(id) => format!("{}()", java_value_name(&id.name)),
+                // 元组分量按位置命名为 f0/f1…（record 访问器）
+                FieldIndex::Index(i, _) => format!("f{}()", i),
             };
             format!("{}.{}", b, fname)
         }
@@ -878,13 +1467,29 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
         }
         ExprKind::Slice { base, range } => {
             let b = emit_expr_java(base, indent);
-            let lo_s = range.lo.as_ref().map(|e| emit_expr_java(e, indent)).unwrap_or_else(|| "0".into());
-            let hi_s = range.hi.as_ref().map(|e| emit_expr_java(e, indent)).unwrap_or_else(|| format!("{}.size()", b));
+            let lo_s = range
+                .lo
+                .as_ref()
+                .map(|e| emit_expr_java(e, indent))
+                .unwrap_or_else(|| "0".into());
+            let hi_s = range
+                .hi
+                .as_ref()
+                .map(|e| emit_expr_java(e, indent))
+                .unwrap_or_else(|| format!("{}.size()", b));
             format!("{}.subList({}, {})", b, lo_s, hi_s)
         }
         ExprKind::Range(re) => {
-            let lo_s = re.lo.as_ref().map(|e| emit_expr_java(e, indent)).unwrap_or_else(|| "0".into());
-            let hi_s = re.hi.as_ref().map(|e| emit_expr_java(e, indent)).unwrap_or_else(|| "".into());
+            let lo_s = re
+                .lo
+                .as_ref()
+                .map(|e| emit_expr_java(e, indent))
+                .unwrap_or_else(|| "0".into());
+            let hi_s = re
+                .hi
+                .as_ref()
+                .map(|e| emit_expr_java(e, indent))
+                .unwrap_or_else(|| "".into());
             if re.inclusive {
                 format!("IntStream.rangeClosed({}, {})", lo_s, hi_s)
             } else {
@@ -933,12 +1538,16 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                     }
                     _ => {
                         out.push_str(" else {\n");
-                        out.push_str(&format!("{}    // else: {}\n", pad, emit_expr_java(els, indent + 2)));
+                        out.push_str(&format!(
+                            "{}    // else: {}\n",
+                            pad,
+                            emit_expr_java(els, indent + 2)
+                        ));
                         out.push_str(&format!("{}}}\n", pad));
                     }
                 }
             } else {
-                out.push_str("\n");
+                out.push('\n');
             }
             out
         }
@@ -949,14 +1558,17 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                 if let Some(guard) = &arm.guard {
                     out.push_str(&format!(
                         "{}    case {} when {} -> {{\n",
-                        pad, java_match_pattern(&arm.pattern), emit_expr_java(guard, indent + 4)
+                        pad,
+                        java_match_pattern(&arm.pattern),
+                        emit_expr_java(guard, indent + 4)
                     ));
                 } else if matches!(&arm.pattern.kind, PatternKind::Wildcard) {
                     out.push_str(&format!("{}    default -> {{\n", pad));
                 } else {
                     out.push_str(&format!(
                         "{}    case {} -> {{\n",
-                        pad, java_match_pattern(&arm.pattern)
+                        pad,
+                        java_match_pattern(&arm.pattern)
                     ));
                 }
                 // Emit body as block
@@ -969,7 +1581,10 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                         // 箭头臂里的语句需要分号（此前 `break` / 调用缺 `;` → javac 报错）
                         let needs_semi = !matches!(
                             &arm.body.kind,
-                            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Loop { .. } | ExprKind::While { .. }
+                            ExprKind::If { .. }
+                                | ExprKind::Match { .. }
+                                | ExprKind::Loop { .. }
+                                | ExprKind::While { .. }
                         );
                         out.push_str(&format!(
                             "{}        {}{}\n",
@@ -987,9 +1602,14 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             out.push_str(&format!("{}}}\n", pad));
             out
         }
-        ExprKind::For { label, pattern, iter, body } => {
+        ExprKind::For {
+            label,
+            pattern,
+            iter,
+            body,
+        } => {
             let vname = match &pattern.kind {
-                PatternKind::Ident { name, .. } => java_ident(&name.name),
+                PatternKind::Ident { name, .. } => java_value_name(&name.name),
                 PatternKind::Wildcard => "_".into(),
                 _ => "_v".into(),
             };
@@ -998,8 +1618,16 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             let mut out = String::new();
             match &iter.kind {
                 ExprKind::Range(re) => {
-                    let lo_s = re.lo.as_ref().map(|e| emit_expr_java(e, indent)).unwrap_or_else(|| "0".into());
-                    let hi_s = re.hi.as_ref().map(|e| emit_expr_java(e, indent)).unwrap_or_else(|| "".into());
+                    let lo_s = re
+                        .lo
+                        .as_ref()
+                        .map(|e| emit_expr_java(e, indent))
+                        .unwrap_or_else(|| "0".into());
+                    let hi_s = re
+                        .hi
+                        .as_ref()
+                        .map(|e| emit_expr_java(e, indent))
+                        .unwrap_or_else(|| "".into());
                     if re.inclusive {
                         out.push_str(&format!(
                             "{}{}: for (int {} = {}; {} <= {}; {}++) {{\n",
@@ -1013,7 +1641,10 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                     }
                 }
                 _ => {
-                    out.push_str(&format!("{}{}: for (var {} : {}) {{\n", pad, lbl, vname, iter_expr));
+                    out.push_str(&format!(
+                        "{}{}: for (var {} : {}) {{\n",
+                        pad, lbl, vname, iter_expr
+                    ));
                 }
             }
             out.push_str(&emit_block_java(body, indent + 2));
@@ -1030,18 +1661,32 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             pop_loop_label();
             out
         }
-        ExprKind::WhileLet { label, pattern, expr: scrut, body } => {
+        ExprKind::WhileLet {
+            label,
+            pattern,
+            expr: scrut,
+            body,
+        } => {
             let e = emit_expr_java(scrut, indent);
             let lbl = push_loop_label(label.as_ref().map(|l| l.name.as_str()));
             let mut out = String::new();
             match &pattern.kind {
                 PatternKind::Ident { name, .. } => {
                     out.push_str(&format!("{}{}: while ({} != null) {{\n", pad, lbl, e));
-                    out.push_str(&format!("{}    var {} = {};\n", pad, java_ident(&name.name), e));
+                    out.push_str(&format!(
+                        "{}    var {} = {};\n",
+                        pad,
+                        java_value_name(&name.name),
+                        e
+                    ));
                 }
                 _ => {
                     out.push_str(&format!("{}{}: while (true) {{\n", pad, lbl));
-                    out.push_str(&format!("{}    // while-let pattern: {}\n", pad, java_match_pattern(pattern)));
+                    out.push_str(&format!(
+                        "{}    // while-let pattern: {}\n",
+                        pad,
+                        java_match_pattern(pattern)
+                    ));
                     out.push_str(&format!("{}    if (!(false)) break {lbl};\n", pad));
                 }
             }
@@ -1058,30 +1703,46 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             pop_loop_label();
             out
         }
-        ExprKind::IfLet { pattern, expr: scrut, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr: scrut,
+            then,
+            else_,
+        } => {
             let e = emit_expr_java(scrut, indent);
             let mut out = String::new();
             match &pattern.kind {
                 PatternKind::Ident { name, .. } => {
                     out.push_str(&format!("{}if ({} != null) {{\n", pad, e));
-                    out.push_str(&format!("{}    var {} = {};\n", pad, java_ident(&name.name), e));
+                    out.push_str(&format!(
+                        "{}    var {} = {};\n",
+                        pad,
+                        java_value_name(&name.name),
+                        e
+                    ));
                 }
                 PatternKind::Path(p) => {
                     out.push_str(&format!(
                         "{}if ({} instanceof {}) {{\n",
-                        pad, e, java_ident(&p.last().name)
+                        pad,
+                        e,
+                        java_pattern_type(p)
                     ));
                 }
                 PatternKind::TupleStruct { path, .. } => {
                     out.push_str(&format!(
                         "{}if ({} instanceof {}) {{\n",
-                        pad, e, java_ident(&path.last().name)
+                        pad,
+                        e,
+                        java_pattern_type(path)
                     ));
                 }
                 PatternKind::Struct { path, .. } => {
                     out.push_str(&format!(
                         "{}if ({} instanceof {}) {{\n",
-                        pad, e, java_ident(&path.last().name)
+                        pad,
+                        e,
+                        java_pattern_type(path)
                     ));
                 }
                 PatternKind::Literal(lit) => {
@@ -1091,7 +1752,8 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                 _ => {
                     out.push_str(&format!(
                         "{}if (true /* if-let: {} */) {{\n",
-                        pad, java_match_pattern(pattern)
+                        pad,
+                        java_match_pattern(pattern)
                     ));
                 }
             }
@@ -1116,16 +1778,16 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                     }
                 }
             } else {
-                out.push_str("\n");
+                out.push('\n');
             }
             out
         }
-        ExprKind::Closure { params, body, ret: _, .. } => {
+        ExprKind::Closure { params, body, .. } => {
             let param_strs: Vec<String> = params
                 .iter()
                 .map(|p| match &p.kind {
                     ParamKind::Pattern(pat) => match &pat.kind {
-                        PatternKind::Ident { name, .. } => java_ident(&name.name),
+                        PatternKind::Ident { name, .. } => java_value_name(&name.name),
                         _ => "_arg".into(),
                     },
                     ParamKind::Self_(_) => "_self".into(),
@@ -1182,18 +1844,29 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                 c, e
             )
         }
-        ExprKind::Struct { path, fields, spread } => {
-            let name = java_ident(&path.last().name);
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
+            // 数据枚举变体的结构体字面量（`Action::CallTool { .. }`）→ 嵌套 record 构造
+            let name = java_variant_type(path).unwrap_or_else(|| java_type_name(&path.last().name));
             let field_strs: Vec<String> = fields
                 .iter()
                 .map(|f| match &f.name {
                     FieldIndex::Named(id) => {
-                        let val = f.value.as_ref().map(|v| emit_expr_java(v, indent)).unwrap_or_else(|| java_ident(&id.name).clone());
-                        format!("{}", val)
+                        let val = f
+                            .value
+                            .as_ref()
+                            .map(|v| emit_expr_java(v, indent))
+                            .unwrap_or_else(|| java_value_name(&id.name));
+                        val.to_string()
                     }
-                    FieldIndex::Index(_, _) => {
-                        f.value.as_ref().map(|v| emit_expr_java(v, indent)).unwrap_or_else(|| "0".into())
-                    }
+                    FieldIndex::Index(_, _) => f
+                        .value
+                        .as_ref()
+                        .map(|v| emit_expr_java(v, indent))
+                        .unwrap_or_else(|| "0".into()),
                 })
                 .collect();
             let mut args = field_strs.join(", ");
@@ -1201,7 +1874,10 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
                 if !args.is_empty() {
                     args.push_str(", ");
                 }
-                args.push_str(&format!("/* spread: {} */", emit_expr_java(spread_expr, indent)));
+                args.push_str(&format!(
+                    "/* spread: {} */",
+                    emit_expr_java(spread_expr, indent)
+                ));
             }
             format!("new {}({})", name, args)
         }
@@ -1252,61 +1928,96 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
 // Pattern emitter (for match/switch)
 // ────────────────────────────────────────────────────────────────
 
+/// 模式里引用数据枚举变体时的限定名（变体是 sealed interface 内嵌套的 record）：
+/// `Action::Stop` → `Action.Stop`。非数据枚举返回 None（变体是 UPPER_SNAKE 常量）。
+fn java_variant_type(p: &Path) -> Option<String> {
+    let first = p.segments.first()?.name.as_str();
+    if !file_ctx().data_enums.contains(first) {
+        return None;
+    }
+    let last = p.segments.last()?.name.as_str();
+    Some(format!(
+        "{}.{}",
+        java_type_name(first),
+        java_type_name(last)
+    ))
+}
+
+/// 模式的类型名：数据枚举变体 → `Enum.Variant`；普通类型 → `Type`。
+fn java_pattern_type(p: &Path) -> String {
+    java_variant_type(p).unwrap_or_else(|| java_type_name(&p.last().name))
+}
+
 fn java_match_pattern(pat: &Pattern) -> String {
     match &pat.kind {
         PatternKind::Wildcard => "default".into(),
-        PatternKind::Ident { name, .. } => java_ident(&name.name),
+        PatternKind::Ident { name, .. } => java_value_name(&name.name),
         PatternKind::Literal(lit) => java_pattern_literal(lit),
         PatternKind::Path(p) => {
-            let name = java_ident(&p.last().name);
-            // 数据枚举的变体是 record 类型 —— switch 里要用类型模式绑定（case Stop stop ->）
-            let ctx = file_ctx();
-            let is_data_variant = p
-                .segments
-                .first()
-                .map(|s| ctx.data_enums.contains(&s.name))
-                .unwrap_or(false);
-            if is_data_variant {
-                format!("{} {}", name, name.to_lowercase())
+            if java_variant_type(p).is_some() {
+                // 数据枚举变体：switch 里要用类型模式绑定（case Action.Stop stop ->）
+                format!(
+                    "{} {}",
+                    java_pattern_type(p),
+                    java_binding_name(&p.last().name)
+                )
+            } else if p.segments.len() >= 2 {
+                // 全单元枚举：Enum.CONST（Java 21 允许限定 enum 常量作 case 标签）
+                format!(
+                    "{}.{}",
+                    java_type_name(&p.segments[0].name),
+                    java_const_name(&p.last().name)
+                )
             } else {
-                name
+                java_type_name(&p.last().name)
             }
         }
         PatternKind::TupleStruct { path, elems, .. } => {
-            let name = java_ident(&path.last().name);
+            let ty = java_pattern_type(path);
             if elems.is_empty() {
-                name
+                // 无分量变体在 Java 里不能裸写类型（type pattern 需要绑定名）
+                if java_variant_type(path).is_some() {
+                    format!("{} {}", ty, java_binding_name(&path.last().name))
+                } else {
+                    ty
+                }
             } else {
                 // Java 21 record 模式：Name(var a, var b)
                 let parts: Vec<String> = elems
                     .iter()
                     .map(|e| format!("var {}", java_match_pattern(e)))
                     .collect();
-                format!("{}({})", name, parts.join(", "))
+                format!("{}({})", ty, parts.join(", "))
             }
         }
         PatternKind::Struct { path, fields, .. } => {
-            let name = java_ident(&path.last().name);
+            let ty = java_pattern_type(path);
             if fields.is_empty() {
-                name
+                if java_variant_type(path).is_some() {
+                    format!("{} {}", ty, java_binding_name(&path.last().name))
+                } else {
+                    ty
+                }
             } else {
                 // Java 21 record 模式：字段按声明顺序、全量解构（Name(var a, var b)）
                 let parts: Vec<String> = fields
                     .iter()
                     .map(|f| match &f.pattern {
                         Some(p) => format!("var {}", java_match_pattern(p)),
-                        None => format!("var {}", java_ident(&f.name.name)),
+                        None => format!("var {}", java_value_name(&f.name.name)),
                     })
                     .collect();
-                format!("{}({})", name, parts.join(", "))
+                format!("{}({})", ty, parts.join(", "))
             }
         }
-        PatternKind::Tuple { elems, .. } => {
-            elems.iter().map(|e| java_match_pattern(e)).collect::<Vec<_>>().join(", ")
-        }
+        PatternKind::Tuple { elems, .. } => elems
+            .iter()
+            .map(java_match_pattern)
+            .collect::<Vec<_>>()
+            .join(", "),
         PatternKind::Or(pats) => pats
             .iter()
-            .map(|e| java_match_pattern(e))
+            .map(java_match_pattern)
             .collect::<Vec<_>>()
             .join(", "),
         PatternKind::Range { lo, hi, inclusive } => {
@@ -1340,8 +2051,9 @@ fn java_pattern_literal(lit: &Literal) -> String {
             }
             s
         }
-        LiteralKind::Str { value, .. } => format!("\"{}\"", value),
-        LiteralKind::Char(c) => format!("'{}'", c),
+        // 裸 value 直接拼进双引号 = 引号 / 反斜杠 / 换行原样落盘（"a "b"" 直接语法错）
+        LiteralKind::Str { value, .. } => java_str_lit(value),
+        LiteralKind::Char(c) => java_char_lit(*c),
     }
 }
 
@@ -1351,17 +2063,23 @@ fn java_pattern_literal(lit: &Literal) -> String {
 
 fn java_literal(lit: &Literal) -> String {
     match &lit.kind {
-        LiteralKind::Bool(b) => if *b { "true".into() } else { "false".into() },
+        LiteralKind::Bool(b) => {
+            if *b {
+                "true".into()
+            } else {
+                "false".into()
+            }
+        }
         LiteralKind::Int { value, suffix, .. } => {
             let mut s = value.to_string();
             match suffix {
                 Some(IntSuffix::I8) | Some(IntSuffix::U8) => s.push_str("/* byte */"),
                 Some(IntSuffix::I16) | Some(IntSuffix::U16) => s.push_str("/* short */"),
-                Some(IntSuffix::I32) => {},
-                Some(IntSuffix::U32) | Some(IntSuffix::I64) | Some(IntSuffix::U64) => s.push_str("L"),
-                Some(IntSuffix::Usize) | Some(IntSuffix::Isize) => s.push_str("L"),
+                Some(IntSuffix::I32) => {}
+                Some(IntSuffix::U32) | Some(IntSuffix::I64) | Some(IntSuffix::U64) => s.push('L'),
+                Some(IntSuffix::Usize) | Some(IntSuffix::Isize) => s.push('L'),
                 Some(IntSuffix::I128) | Some(IntSuffix::U128) => s.push_str("/* big */"),
-                None => {},
+                None => {}
             }
             s
         }
@@ -1371,13 +2089,14 @@ fn java_literal(lit: &Literal) -> String {
                 s.push_str(".0");
             }
             match suffix {
-                Some(FloatSuffix::F32) => s.push_str("f"),
-                Some(FloatSuffix::F64) | None => {},
+                Some(FloatSuffix::F32) => s.push('f'),
+                Some(FloatSuffix::F64) | None => {}
             }
             s
         }
-        LiteralKind::Str { value, .. } => format!("\"{}\"", value),
-        LiteralKind::Char(c) => format!("'{}'", c),
+        // 裸 value 直接拼进双引号 = 引号 / 反斜杠 / 换行原样落盘（"a "b"" 直接语法错）
+        LiteralKind::Str { value, .. } => java_str_lit(value),
+        LiteralKind::Char(c) => java_char_lit(*c),
     }
 }
 
@@ -1437,7 +2156,11 @@ fn java_std_method_call(recv: &str, name: &str, args: &[String]) -> String {
         "chunks" => format!("{}/* chunks */", recv),
         "zip" => format!("{}/* zip */", recv),
         "unzip" => format!("{}/* unzip */", recv),
-        "flatten" => format!("{}.stream().flatMap({}).collect(Collectors.toList())", recv, a0()),
+        "flatten" => format!(
+            "{}.stream().flatMap({}).collect(Collectors.toList())",
+            recv,
+            a0()
+        ),
         "fold" => format!("{}.stream().reduce({})", recv, a0()),
         "all" => format!("{}.stream().allMatch({})", recv, a0()),
         "any" => format!("{}.stream().anyMatch({})", recv, a0()),
@@ -1446,8 +2169,16 @@ fn java_std_method_call(recv: &str, name: &str, args: &[String]) -> String {
         "count" => format!("{}.size()", recv),
         "min_by" => format!("{}.stream().min({}).orElseThrow()", recv, a0()),
         "max_by" => format!("{}.stream().max({}).orElseThrow()", recv, a0()),
-        "filter" => format!("{}.stream().filter({}).collect(Collectors.toList())", recv, a0()),
-        "map" => format!("{}.stream().map({}).collect(Collectors.toList())", recv, a0()),
+        "filter" => format!(
+            "{}.stream().filter({}).collect(Collectors.toList())",
+            recv,
+            a0()
+        ),
+        "map" => format!(
+            "{}.stream().map({}).collect(Collectors.toList())",
+            recv,
+            a0()
+        ),
         "collect" => format!("{}.stream().collect(Collectors.toList())", recv),
         "iter" => format!("{}.iterator()", recv),
         "next" => format!("{}.next()", recv),
@@ -1495,9 +2226,9 @@ fn java_std_method_call(recv: &str, name: &str, args: &[String]) -> String {
         // Generic / fallback
         _ => {
             if args.is_empty() {
-                format!("{}.{}()", recv, java_ident(name))
+                format!("{}.{}()", recv, java_method_name(name))
             } else {
-                format!("{}.{}({})", recv, java_ident(name), args.join(", "))
+                format!("{}.{}({})", recv, java_method_name(name), args.join(", "))
             }
         }
     }
@@ -1522,6 +2253,22 @@ fn java_str_lit(s: &str) -> String {
         }
     }
     out.push('"');
+    out
+}
+
+/// Java char 字面量转义（裸 `'` 截断字面量；裸换行不在字符字面量的合法字符集内）
+fn java_char_lit(c: char) -> String {
+    let mut out = String::with_capacity(4);
+    out.push('\'');
+    match c {
+        '\'' => out.push_str("\\'"),
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        c => out.push(c),
+    }
+    out.push('\'');
     out
 }
 
@@ -1568,12 +2315,20 @@ fn java_tt(tokens: &[TokenTree]) -> String {
             TokenTree::Token(Token::Ident(recv), _),
             Some(TokenTree::Token(Token::Punct(dot), _)),
             Some(TokenTree::Token(Token::Ident(m), _)),
-            Some(TokenTree::Delimited { delim: Delimiter::Paren, tokens: argt, .. }),
-        ) = (&tokens[i], tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
-        {
+            Some(TokenTree::Delimited {
+                delim: Delimiter::Paren,
+                tokens: argt,
+                ..
+            }),
+        ) = (
+            &tokens[i],
+            tokens.get(i + 1),
+            tokens.get(i + 2),
+            tokens.get(i + 3),
+        ) {
             if dot == "." {
                 let args = java_macro_args(argt);
-                out.push_str(&java_std_method_call(&java_ident(recv), m, &args));
+                out.push_str(&java_std_method_call(&java_value_name(recv), m, &args));
                 i += 4;
                 prev_ident = false;
                 continue;
@@ -1582,7 +2337,7 @@ fn java_tt(tokens: &[TokenTree]) -> String {
         let t = &tokens[i];
         let (text, is_ident) = match t {
             TokenTree::Token(tok, _) => match tok {
-                Token::Ident(s) => (java_ident(s), true),
+                Token::Ident(s) => (java_value_name(s), true),
                 Token::RawIdent(s) => (s.clone(), true),
                 Token::Literal(l) => (java_literal(l), false),
                 Token::Punct(p) => (p.clone(), false),
@@ -1619,7 +2374,11 @@ fn java_macro_args(tokens: &[TokenTree]) -> Vec<String> {
         }
         groups.last_mut().expect("groups 非空").push(t.clone());
     }
-    groups.into_iter().map(|g| java_tt(&g)).filter(|s| !s.trim().is_empty()).collect()
+    groups
+        .into_iter()
+        .map(|g| java_tt(&g))
+        .filter(|s| !s.trim().is_empty())
+        .collect()
 }
 
 /// 宏投射：`format!("x={}", v)` → `String.format("x=%s", v)`；println/print 包 System.out。
@@ -1628,7 +2387,10 @@ fn java_macro(name: &str, args: &MacroArgs) -> String {
     let parts = java_macro_args(&args.tokens);
     let fmt = args.tokens.first().and_then(|t| match t {
         TokenTree::Token(
-            Token::Literal(Literal { kind: LiteralKind::Str { value, .. }, .. }),
+            Token::Literal(Literal {
+                kind: LiteralKind::Str { value, .. },
+                ..
+            }),
             _,
         ) => Some(value.clone()),
         _ => None,

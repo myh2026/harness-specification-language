@@ -1,0 +1,21 @@
+// E-3 正面语料（v0.2.73）：枚举命名空间的合法引用 —— 变体路径（表达式 / 模式 /
+// or 模式）、枚举方法（impl 方法名不是变体）、结构体字段访问（字面量接收者 / 注解
+// 接收者 / clone 链）。双端必须都通过。
+enum Color { Red, Green, Blue }
+struct Point { x: i64, y: i64 }
+
+impl Color {
+    fn is_warm(self) -> bool { match self { Color::Red => true, _ => false } }
+}
+
+fn main() -> Result<(), String> {
+    let c = Color::Green;
+    let p: Point = Point { x: 1, y: 2 };
+    let q = p.clone();
+    println!("{} {} {} {}", c as i64, c.is_warm(), p.x, q.y);
+    match c {
+        Color::Red => println!("r"),
+        Color::Green | Color::Blue => println!("cool"),
+    }
+    Ok(())
+}

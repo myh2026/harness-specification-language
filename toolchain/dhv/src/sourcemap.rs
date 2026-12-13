@@ -26,10 +26,17 @@ pub struct SourceRef {
 
 impl SourceRef {
     pub fn new(file: impl Into<String>, line: usize, block: impl Into<String>) -> Self {
-        SourceRef { file: file.into(), line, block: block.into() }
+        SourceRef {
+            file: file.into(),
+            line,
+            block: block.into(),
+        }
     }
     pub fn encode(&self) -> String {
-        format!("{}{}:{}, block: {}", FENCE_BEGIN, self.file, self.line, self.block)
+        format!(
+            "{}{}:{}, block: {}",
+            FENCE_BEGIN, self.file, self.line, self.block
+        )
     }
 }
 
@@ -54,7 +61,10 @@ pub fn comment_style(lang: &str) -> CommentStyle {
             block: spec.comment_close.map(|close| (spec.line_comment, close)),
         },
         // 未注册后端：P-4 已在投射前拦截，正常不可达；保守回退
-        None => CommentStyle { line: "#", block: None },
+        None => CommentStyle {
+            line: "#",
+            block: None,
+        },
     }
 }
 
@@ -69,6 +79,9 @@ pub fn wrap_with_mirror(ref_: &SourceRef, body: &str, lang: &str, mirror: Option
     let style = comment_style(lang);
     let open = |text: &str| match style.block {
         Some((o, c)) => format!("{o} {text} {c}"),
+        // 行注释语言的空行不能再补空格：`# ` 带尾随空格，ruff W291 / 各语言的
+        // trailing-whitespace 检查都会报（镜像围栏里本来就常有无内容的空源行）
+        None if text.is_empty() => style.line.to_string(),
         None => format!("{} {text}", style.line),
     };
     let mut out = String::new();
@@ -79,7 +92,9 @@ pub fn wrap_with_mirror(ref_: &SourceRef, body: &str, lang: &str, mirror: Option
         out.push('\n');
     }
     if let Some(m) = mirror.filter(|m| !m.trim().is_empty()) {
-        out.push_str(&open("@dhv:hsl-mirror — HSL 源镜像（编辑此区后 dhv sync 回写源码）"));
+        out.push_str(&open(
+            "@dhv:hsl-mirror — HSL 源镜像（编辑此区后 dhv sync 回写源码）",
+        ));
         out.push('\n');
         for line in m.lines() {
             out.push_str(&open(line));
@@ -87,6 +102,9 @@ pub fn wrap_with_mirror(ref_: &SourceRef, body: &str, lang: &str, mirror: Option
         }
     }
     out.push_str(&open(FENCE_END));
+    // 文件末尾补换行：此前以 `…@dhv:end-source-map` 结尾（无 \n），
+    // 每个产物都触发「No newline at end of file」（ruff W292 等）
+    out.push('\n');
     out
 }
 
@@ -102,11 +120,14 @@ pub fn generated_header(_lang: &str) -> String {
 pub fn extract_fence(content: &str) -> Option<(SourceRef, String)> {
     let begin_idx = content.find(FENCE_BEGIN)?;
     let line_start = content[..begin_idx].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    let line_end = content[begin_idx..].find('\n').map(|i| begin_idx + i).unwrap_or(content.len());
+    let line_end = content[begin_idx..]
+        .find('\n')
+        .map(|i| begin_idx + i)
+        .unwrap_or(content.len());
     let header = &content[line_start..line_end];
     // 解析 "…@dhv:source-map: main.hsl:15, block: graph_MyAgent…"
     let rest = header.split(FENCE_BEGIN).nth(1)?.trim();
-    let rest = rest.trim_end_matches(|c: char| c == '-' || c == '>' || c == ' ').trim();
+    let rest = rest.trim_end_matches(['-', '>', ' ']).trim();
     // 块注释方言的行尾闭合：`*)`（ocaml；`-->` 已被上面的 trim 吃掉）
     let rest = rest.strip_suffix("*)").map(str::trim_end).unwrap_or(rest);
     // main.hsl:15, block: graph_MyAgent
@@ -126,7 +147,9 @@ pub fn extract_fence(content: &str) -> Option<(SourceRef, String)> {
     if let Some(nl) = content[..body_end].rfind('\n') {
         body_end = nl;
     }
-    let body = content[body_start..body_end].trim_end_matches('\n').to_string();
+    let body = content[body_start..body_end]
+        .trim_end_matches('\n')
+        .to_string();
     Some((source_ref, body))
 }
 
@@ -136,7 +159,10 @@ pub fn write_back(hsl_source: &str, ref_: &SourceRef, _new_body: &str) -> Result
     // P6 实现：File Watcher → 逆向解析器 → AST 节点替换。
     // 骨架阶段：验证 block 存在性并返回原源码（回写闭环在 P6 落地）。
     if !hsl_source.contains(&ref_.block) {
-        return Err(format!("回写目标 block `{}` 在 {} 中不存在", ref_.block, ref_.file));
+        return Err(format!(
+            "回写目标 block `{}` 在 {} 中不存在",
+            ref_.block, ref_.file
+        ));
     }
     Ok(hsl_source.to_string())
 }
@@ -161,7 +187,19 @@ mod tests {
     fn comment_style_follows_registry() {
         // 回归锁定：此前兜底 `#` —— 这些语言里 `#` 不是注释，围栏首行即语法错误
         // （javac「非法字符 '#'」）
-        for lang in ["java", "go", "haskell", "cpp", "csharp", "kotlin", "swift", "typescript", "lua", "erlang", "vb"] {
+        for lang in [
+            "java",
+            "go",
+            "haskell",
+            "cpp",
+            "csharp",
+            "kotlin",
+            "swift",
+            "typescript",
+            "lua",
+            "erlang",
+            "vb",
+        ] {
             assert_ne!(comment_style(lang).line, "#", "{lang} 不应以 # 作行注释");
         }
         assert_eq!(comment_style("java").line, "//");
@@ -181,8 +219,13 @@ mod tests {
         let r = SourceRef::new("main.hsl", 15, "graph_MyAgent");
         for lang in ["markdown", "xml", "ocaml"] {
             let wrapped = wrap_editable(&r, "BODY", lang);
-            let (parsed, body) = extract_fence(&wrapped).unwrap_or_else(|| panic!("{lang} 围栏应可解析"));
-            assert_eq!((parsed.file.as_str(), parsed.line, parsed.block.as_str()), ("main.hsl", 15, "graph_MyAgent"), "{lang}");
+            let (parsed, body) =
+                extract_fence(&wrapped).unwrap_or_else(|| panic!("{lang} 围栏应可解析"));
+            assert_eq!(
+                (parsed.file.as_str(), parsed.line, parsed.block.as_str()),
+                ("main.hsl", 15, "graph_MyAgent"),
+                "{lang}"
+            );
             assert_eq!(body, "BODY", "{lang}");
         }
     }

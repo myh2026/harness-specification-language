@@ -37,7 +37,11 @@ fn import_paths(file: &SourceFile) -> Vec<String> {
 
 /// 从根文件出发加载整个模块闭包（BFS）
 pub fn link(root_name: &str, root: &SourceFile) -> LinkedProject {
-    let mut project = LinkedProject { modules: Vec::new(), module_sources: Vec::new(), errors: Vec::new() };
+    let mut project = LinkedProject {
+        modules: Vec::new(),
+        module_sources: Vec::new(),
+        errors: Vec::new(),
+    };
     let Some(root_dir) = Path::new(root_name).parent().map(|p| p.to_path_buf()) else {
         return project;
     };
@@ -70,7 +74,9 @@ pub fn link(root_name: &str, root: &SourceFile) -> LinkedProject {
         let src = match std::fs::read_to_string(&abs) {
             Ok(s) => s,
             Err(e) => {
-                project.errors.push((importer, display, format!("读取模块失败: {e}")));
+                project
+                    .errors
+                    .push((importer, display, format!("读取模块失败: {e}")));
                 continue;
             }
         };
@@ -111,6 +117,9 @@ fn resolve(dir: &Path, from: &str) -> Option<(PathBuf, String, PathBuf)> {
     let joined = dir.join(from);
     let abs = joined.canonicalize().ok()?;
     let display = abs.display().to_string();
-    let parent = abs.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let parent = abs
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
     Some((abs, display, parent))
 }

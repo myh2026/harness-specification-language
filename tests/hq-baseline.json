@@ -1,0 +1,12 @@
+{
+ "crystal/crystal-build": "missing",
+ "crystal/crystal-format": "missing",
+ "d/dfmt": "missing",
+ "haskell/fourmolu": "missing",
+ "haskell/ghc": "missing",
+ "lua/luacheck": "missing",
+ "objectivec/compile": "fail",
+ "ocaml/ocamlformat": "missing",
+ "swift/swift-format": "missing",
+ "swift/swiftc": "missing"
+}

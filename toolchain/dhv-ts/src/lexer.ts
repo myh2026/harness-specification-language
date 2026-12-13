@@ -39,11 +39,44 @@ export interface Token {
 }
 
 export const KEYWORDS = new Set([
-  'as', 'async', 'await', 'block', 'break', 'const', 'continue', 'dyn', 'edge',
-  'else', 'enum', 'export', 'false', 'fn', 'for', 'graph', 'if', 'impl',
-  'import', 'in', 'let', 'loop', 'match', 'mod', 'mut', 'native', 'on',
-  'project', 'return', 'scale', 'static', 'struct', 'trait', 'true', 'type',
-  'while', 'where', 'move',
+  'as',
+  'async',
+  'await',
+  'block',
+  'break',
+  'const',
+  'continue',
+  'dyn',
+  'edge',
+  'else',
+  'enum',
+  'export',
+  'false',
+  'fn',
+  'for',
+  'graph',
+  'if',
+  'impl',
+  'import',
+  'in',
+  'let',
+  'loop',
+  'match',
+  'mod',
+  'mut',
+  'native',
+  'on',
+  'project',
+  'return',
+  'scale',
+  'static',
+  'struct',
+  'trait',
+  'true',
+  'type',
+  'while',
+  'where',
+  'move',
   // 注：`from` 在 BNF v1.3 中降级为上下文关键字（仅 import 子句），否则与
   // String::from / From trait 生态冲突 —— 见 hsl-spec/BNF.md §8 变更记录。
 ]);
@@ -52,27 +85,118 @@ export const KEYWORDS = new Set([
 export const LANG_IDENTS = new Set([
   // 38 后端注册表（与 backends/registry.ts 一致，BNF v1.4 §5.2）
   // Tier 1 Harness 核心
-  'python', 'typescript', 'javascript', 'rust', 'go', 'cpp', 'java', 'csharp', 'kotlin', 'swift',
+  'python',
+  'typescript',
+  'javascript',
+  'rust',
+  'go',
+  'cpp',
+  'java',
+  'csharp',
+  'kotlin',
+  'swift',
   // Tier 2 脚本与动态
-  'ruby', 'php', 'lua', 'perl', 'bash', 'powershell', 'r', 'julia',
+  'ruby',
+  'php',
+  'lua',
+  'perl',
+  'bash',
+  'powershell',
+  'r',
+  'julia',
   // Tier 3 函数式
-  'scala', 'elixir', 'erlang', 'haskell', 'ocaml', 'fsharp',
+  'scala',
+  'elixir',
+  'erlang',
+  'haskell',
+  'ocaml',
+  'fsharp',
   // Tier 4 系统与现代
-  'zig', 'nim', 'crystal', 'dart', 'groovy', 'objectivec', 'd', 'vb',
+  'zig',
+  'nim',
+  'crystal',
+  'dart',
+  'groovy',
+  'objectivec',
+  'd',
+  'vb',
   // 静态格式
-  'yaml', 'markdown', 'json', 'toml', 'ini', 'xml',
+  'yaml',
+  'markdown',
+  'json',
+  'toml',
+  'ini',
+  'xml',
 ]);
 
 const PUNCTS3 = ['>>=', '<<=', '..='];
-const PUNCTS2 = ['&&', '||', '==', '!=', '<=', '>=', '->', '=>', '::', '..', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>'];
+const PUNCTS2 = [
+  '&&',
+  '||',
+  '==',
+  '!=',
+  '<=',
+  '>=',
+  '->',
+  '=>',
+  '::',
+  '..',
+  '+=',
+  '-=',
+  '*=',
+  '/=',
+  '%=',
+  '&=',
+  '|=',
+  '^=',
+  '<<',
+  '>>',
+];
 const PUNCTS1 = '+-*/%^!&|<>=,;:?@#$()[]{}.'.split('');
 
 const JS_RESERVED = new Set([
-  'const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while',
-  'class', 'new', 'await', 'async', 'typeof', 'instanceof', 'import', 'export',
-  'true', 'false', 'null', 'undefined', 'this', 'throw', 'try', 'catch',
-  'finally', 'switch', 'case', 'break', 'continue', 'do', 'delete', 'in', 'of',
-  'void', 'yield', 'super', 'extends', 'default', 'with', 'static', 'enum',
+  'const',
+  'let',
+  'var',
+  'function',
+  'return',
+  'if',
+  'else',
+  'for',
+  'while',
+  'class',
+  'new',
+  'await',
+  'async',
+  'typeof',
+  'instanceof',
+  'import',
+  'export',
+  'true',
+  'false',
+  'null',
+  'undefined',
+  'this',
+  'throw',
+  'try',
+  'catch',
+  'finally',
+  'switch',
+  'case',
+  'break',
+  'continue',
+  'do',
+  'delete',
+  'in',
+  'of',
+  'void',
+  'yield',
+  'super',
+  'extends',
+  'default',
+  'with',
+  'static',
+  'enum',
 ]);
 
 function isIdentStart(c: string): boolean {
@@ -84,14 +208,16 @@ function isIdentCont(c: string): boolean {
 function isDigit(c: string): boolean {
   return c >= '0' && c <= '9';
 }
-function isHex(c: string): boolean {
-  return /[0-9a-fA-F]/.test(c);
-}
 
 // v0.2.68 L-12（issue #18）：\u{...} 词法域违例带专用码 —— 与 dhv parser 词法层
 // 扫描同码同层（其余 LexError 仍报通用 E-0，与 rust 通用 E0001 对应）。
 export class LexError extends Error {
-  constructor(msg: string, public line: number, public col: number, public code?: string) {
+  constructor(
+    msg: string,
+    public line: number,
+    public col: number,
+    public code?: string,
+  ) {
     super(`${msg} (line ${line}, col ${col})`);
   }
 }
@@ -101,11 +227,13 @@ export class Lexer {
   private line = 1;
   private col = 1;
   private depthMode: 'none' | 'afterNative' | 'afterResource' = 'none';
-  private pendingLang = '';
 
-  constructor(private src: string, public file = '<memory>') {
+  constructor(
+    private src: string,
+    public file = '<memory>',
+  ) {
     // BOM 宽容（UPSTREAM-FEEDBACK A12）：PowerShell `Set-Content -Encoding UTF8`
-    // 会给 .hsl 加 U+FEFF，此前 check 报 `期望项定义，得到 "﻿" (file:1:2)`。
+    // 会给 .hsl 加 U+FEFF，此前 check 报 `期望项定义，得到 "\u{feff}" (file:1:2)`。
     // 与 Rust 侧 parser::parse 同码同层（两边都 strip，保证双引擎一致）。
     if (this.src.charCodeAt(0) === 0xfeff) this.src = this.src.slice(1);
   }
@@ -128,9 +256,13 @@ export class Lexer {
         let depth = 1;
         i += 2;
         while (i < this.src.length && depth > 0) {
-          if (this.src[i] === '/' && this.src[i + 1] === '*') { depth++; i += 2; }
-          else if (this.src[i] === '*' && this.src[i + 1] === '/') { depth--; i += 2; }
-          else i++;
+          if (this.src[i] === '/' && this.src[i + 1] === '*') {
+            depth++;
+            i += 2;
+          } else if (this.src[i] === '*' && this.src[i + 1] === '/') {
+            depth--;
+            i += 2;
+          } else i++;
         }
         continue;
       }
@@ -277,13 +409,16 @@ export class Lexer {
     // ---- 标点 ----
     const three = this.src.slice(this.pos, this.pos + 3);
     if (PUNCTS3.includes(three)) {
-      this.advance(); this.advance(); this.advance();
+      this.advance();
+      this.advance();
+      this.advance();
       return this.mk('punct', three);
     }
     const two = this.src.slice(this.pos, this.pos + 2);
     if (PUNCTS2.includes(two)) {
       // '{{' / '}}' 由 block 扫描器处理，此处不会遇到（模式 A 已截获）
-      this.advance(); this.advance();
+      this.advance();
+      this.advance();
       return this.mk('punct', two);
     }
     if (PUNCTS1.includes(c)) {
@@ -295,13 +430,18 @@ export class Lexer {
   }
 
   private lexNumber(): Token {
-    const line = this.line, col = this.col;
+    const line = this.line,
+      col = this.col;
     let raw = '';
     // 进制
-    if (this.peek() === '0' && (this.peek(1) === 'x' || this.peek(1) === 'o' || this.peek(1) === 'b')) {
+    if (
+      this.peek() === '0' &&
+      (this.peek(1) === 'x' || this.peek(1) === 'o' || this.peek(1) === 'b')
+    ) {
       const radix = this.peek(1) === 'x' ? 16 : this.peek(1) === 'o' ? 8 : 2;
-      this.advance(); this.advance();
-      while (this.pos < this.src.length && (isIdentCont(this.peek()))) raw += this.advance();
+      this.advance();
+      this.advance();
+      while (this.pos < this.src.length && isIdentCont(this.peek())) raw += this.advance();
       const digits = raw.replace(/_/g, '');
       if (digits.length === 0) throw new LexError('进制字面量缺少数字', line, col);
       const prefix = radix === 16 ? '0x' : radix === 8 ? '0o' : '0b';
@@ -309,37 +449,57 @@ export class Lexer {
       return { kind: 'int', text: prefix + raw, value: val, line, col };
     }
     let isFloat = false;
-    while (this.pos < this.src.length && (isDigit(this.peek()) || this.peek() === '_')) raw += this.advance();
+    while (this.pos < this.src.length && (isDigit(this.peek()) || this.peek() === '_'))
+      raw += this.advance();
     // 浮点：'.' 后跟数字（L2：`1..3` 不并入）
     if (this.peek() === '.' && isDigit(this.peek(1))) {
       isFloat = true;
       raw += this.advance();
-      while (this.pos < this.src.length && (isDigit(this.peek()) || this.peek() === '_')) raw += this.advance();
+      while (this.pos < this.src.length && (isDigit(this.peek()) || this.peek() === '_'))
+        raw += this.advance();
     }
     // 指数
-    if ((this.peek() === 'e' || this.peek() === 'E') && (isDigit(this.peek(1)) || ((this.peek(1) === '+' || this.peek(1) === '-') && isDigit(this.peek(2))))) {
+    if (
+      (this.peek() === 'e' || this.peek() === 'E') &&
+      (isDigit(this.peek(1)) ||
+        ((this.peek(1) === '+' || this.peek(1) === '-') && isDigit(this.peek(2))))
+    ) {
       isFloat = true;
       raw += this.advance();
       if (this.peek() === '+' || this.peek() === '-') raw += this.advance();
-      while (this.pos < this.src.length && (isDigit(this.peek()) || this.peek() === '_')) raw += this.advance();
+      while (this.pos < this.src.length && (isDigit(this.peek()) || this.peek() === '_'))
+        raw += this.advance();
     }
     // 后缀（i32/u64/f32/...）
     let suffix = '';
     if (isIdentStart(this.peek())) {
       let s = '';
       let p = this.pos;
-      while (p < this.src.length && isIdentCont(this.src[p]!)) { s += this.src[p]; p++; }
+      while (p < this.src.length && isIdentCont(this.src[p]!)) {
+        s += this.src[p];
+        p++;
+      }
       if (/^(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64)$/.test(s)) {
         suffix = s;
         // v0.2.56 L-14：`1f32`/`2f64` 此前被分派为 int token（带 f 后缀）——
         // 与 dhv 的 float_literal 语法（dec_literal ~ float_suffix）kind 漂移，
         // 值级对拍 float 扩展必失配。后缀 f32/f64 ⇒ 一律 float。
         if (s === 'f32' || s === 'f64') isFloat = true;
-        while (s.length > 0) { s = s.slice(1); this.advance(); }
+        while (s.length > 0) {
+          s = s.slice(1);
+          this.advance();
+        }
       }
     }
     if (isFloat) {
-      return { kind: 'float', text: raw, value: parseFloat(raw.replace(/_/g, '')), suffix, line, col };
+      return {
+        kind: 'float',
+        text: raw,
+        value: parseFloat(raw.replace(/_/g, '')),
+        suffix,
+        line,
+        col,
+      };
     }
     const clean = raw.replace(/_/g, '');
     const n = Number(clean);
@@ -352,19 +512,27 @@ export class Lexer {
     this.advance();
     const e = this.advance();
     switch (e) {
-      case 'n': return '\n';
-      case 'r': return '\r';
-      case 't': return '\t';
-      case '\\': return '\\';
-      case '0': return '\0';
-      case '\'': return '\'';
-      case '"': return '"';
+      case 'n':
+        return '\n';
+      case 'r':
+        return '\r';
+      case 't':
+        return '\t';
+      case '\\':
+        return '\\';
+      case '0':
+        return '\0';
+      case "'":
+        return "'";
+      case '"':
+        return '"';
       case 'x': {
         // v0.2.62：十六进制校验（对齐 \u 的 L-12 严格口径）—— 此前 \xZi 的
         // parseInt('Zi',16)=NaN → String.fromCharCode(NaN) = NUL 字符静默入值
         // （垃圾值污染数据流：字符串"看起来是空的"却 len=1，极难排查）。
         let h = '';
-        h += this.advance(); h += this.advance();
+        h += this.advance();
+        h += this.advance();
         if (h.length !== 2 || /[^0-9a-fA-F]/.test(h)) {
           throw new LexError(`\\x${h} 转义必须是 2 位十六进制`, this.line, this.col);
         }
@@ -380,11 +548,21 @@ export class Lexer {
         // 此前 ts 容忍下划线（\u{_4_1_}）而 dhv 拒绝 —— 双端口径统一为严格式。
         // v0.2.68（issue #18）：域违例升专用码 L-12（与 dhv 词法域扫描同码同层）。
         if (h.length === 0 || /[^0-9a-fA-F]/.test(h)) {
-          throw new LexError(`\\u{${h}} 转义必须是 1-6 位十六进制（不含下划线）`, this.line, this.col, 'L-12');
+          throw new LexError(
+            `\\u{${h}} 转义必须是 1-6 位十六进制（不含下划线）`,
+            this.line,
+            this.col,
+            'L-12',
+          );
         }
         const cp = parseInt(h, 16);
         if (cp > 0x10ffff) {
-          throw new LexError(`\\u{${h}} 超出 Unicode 标量值上限 0x10FFFF`, this.line, this.col, 'L-12');
+          throw new LexError(
+            `\\u{${h}} 超出 Unicode 标量值上限 0x10FFFF`,
+            this.line,
+            this.col,
+            'L-12',
+          );
         }
         return String.fromCodePoint(cp);
       }
@@ -394,13 +572,20 @@ export class Lexer {
   }
 
   private lexString(): Token {
-    const line = this.line, col = this.col;
+    const line = this.line,
+      col = this.col;
     this.advance(); // "
     let out = '';
     while (this.pos < this.src.length) {
       const c = this.peek();
-      if (c === '"') { this.advance(); return { kind: 'string', text: out, value: out, line, col }; }
-      if (c === '\\') { out += this.lexEscape(); continue; }
+      if (c === '"') {
+        this.advance();
+        return { kind: 'string', text: out, value: out, line, col };
+      }
+      if (c === '\\') {
+        out += this.lexEscape();
+        continue;
+      }
       if (c === '\n') throw new LexError('字符串字面量未闭合（含换行）', line, col);
       out += this.advance();
     }
@@ -408,10 +593,13 @@ export class Lexer {
   }
 
   private lexRawString(): Token {
-    const line = this.line, col = this.col;
+    const line = this.line,
+      col = this.col;
     this.advance(); // r
     let hashes = '';
-    while (this.peek() === '#') { hashes += this.advance(); }
+    while (this.peek() === '#') {
+      hashes += this.advance();
+    }
     if (this.peek() !== '"') throw new LexError('原始字符串缺少 "', line, col);
     this.advance();
     let out = '';
@@ -427,7 +615,8 @@ export class Lexer {
   }
 
   private lexCharOrLabel(): Token {
-    const line = this.line, col = this.col;
+    const line = this.line,
+      col = this.col;
     this.advance(); // '
     const c = this.peek();
     if (c === '\\') {
@@ -439,7 +628,8 @@ export class Lexer {
     // 'x' → 字符；'name → 标签（§1.6）
     const second = this.peek(1);
     if (c !== '' && second === "'") {
-      this.advance(); this.advance();
+      this.advance();
+      this.advance();
       return { kind: 'char', text: c, value: c, line, col };
     }
     if (c !== '' && isIdentStart(c)) {
@@ -447,7 +637,11 @@ export class Lexer {
       while (this.pos < this.src.length && isIdentCont(this.peek())) name += this.advance();
       return { kind: 'label', text: name, value: name, line, col };
     }
-    throw new LexError(`无法解析的 ' 开头 token（其后内容："${this.src.slice(this.pos, this.pos + 12).replace(/\n/g, '\\n')}…"）`, line, col);
+    throw new LexError(
+      `无法解析的 ' 开头 token（其后内容："${this.src.slice(this.pos, this.pos + 12).replace(/\n/g, '\\n')}…"）`,
+      line,
+      col,
+    );
   }
 
   // ==========================================================================
@@ -461,10 +655,15 @@ export class Lexer {
     const ts = lang === 'typescript' || lang === 'javascript';
     const done = (): string | null => this.src.slice(startPos, this.pos);
     if (py) {
-      if (c === '#') { while (this.pos < this.src.length && this.peek() !== '\n') this.advance(); return done(); }
+      if (c === '#') {
+        while (this.pos < this.src.length && this.peek() !== '\n') this.advance();
+        return done();
+      }
       if (this.src.startsWith('"""', this.pos) || this.src.startsWith("'''", this.pos)) {
         const q = this.src.slice(this.pos, this.pos + 3);
-        this.advance(); this.advance(); this.advance();
+        this.advance();
+        this.advance();
+        this.advance();
         while (this.pos < this.src.length && !this.src.startsWith(q, this.pos)) this.advance();
         for (let i = 0; i < 3 && this.pos < this.src.length; i++) this.advance();
         return done();
@@ -477,9 +676,16 @@ export class Lexer {
     if ((ts || rs) && c === '/' && this.peek(1) === '*') {
       let depth = 0;
       while (this.pos < this.src.length) {
-        if (this.peek() === '/' && this.peek(1) === '*') { depth++; this.advance(); this.advance(); }
-        else if (this.peek() === '*' && this.peek(1) === '/') { depth--; this.advance(); this.advance(); if (depth === 0) break; }
-        else this.advance();
+        if (this.peek() === '/' && this.peek(1) === '*') {
+          depth++;
+          this.advance();
+          this.advance();
+        } else if (this.peek() === '*' && this.peek(1) === '/') {
+          depth--;
+          this.advance();
+          this.advance();
+          if (depth === 0) break;
+        } else this.advance();
       }
       return done();
     }
@@ -487,7 +693,9 @@ export class Lexer {
       // r"..." / r#"..."#（rust 原始字符串）
       this.advance();
       let hashes = '';
-      while (this.peek() === '#') { hashes += this.advance(); }
+      while (this.peek() === '#') {
+        hashes += this.advance();
+      }
       if (this.peek() === '"') {
         this.advance();
         const closer = '"' + hashes;
@@ -503,8 +711,15 @@ export class Lexer {
       const q = c;
       this.advance();
       while (this.pos < this.src.length) {
-        if (this.peek() === '\\') { this.advance(); this.advance(); continue; }
-        if (this.peek() === q) { this.advance(); break; }
+        if (this.peek() === '\\') {
+          this.advance();
+          this.advance();
+          continue;
+        }
+        if (this.peek() === q) {
+          this.advance();
+          break;
+        }
         // TS 模板串允许跨行
         this.advance();
       }
@@ -543,22 +758,40 @@ export class Lexer {
         let inClass = false;
         while (this.pos < this.src.length) {
           const ch = this.peek();
-          if (ch === '\\') { this.advance(); this.advance(); continue; }
-          if (ch === '[') { inClass = true; }
-          else if (ch === ']') { inClass = false; }
-          else if (ch === '/' && inClass == false) { this.advance(); break; }
-          else if (ch === '\n') { break; } // 跨行 → 不是正则，回退按普通字符
+          if (ch === '\\') {
+            this.advance();
+            this.advance();
+            continue;
+          }
+          if (ch === '[') {
+            inClass = true;
+          } else if (ch === ']') {
+            inClass = false;
+          } else if (ch === '/' && inClass == false) {
+            this.advance();
+            break;
+          } else if (ch === '\n') {
+            break;
+          } // 跨行 → 不是正则，回退按普通字符
           this.advance();
         }
         // 消费标志位（g/i/m/s/u/y/d/v）
-        while (this.pos < this.src.length && /[a-zA-Z]/.test(this.peek())) { this.advance(); }
+        while (this.pos < this.src.length && /[a-zA-Z]/.test(this.peek())) {
+          this.advance();
+        }
         const seg = this.src.slice(startPos, this.pos);
         out += seg;
         lastMeaningful = '/';
         continue;
       }
-      if (c.trim() !== '') { lastMeaningful = c; }
-      if (c === '{') { depth++; out += this.advance(); continue; }
+      if (c.trim() !== '') {
+        lastMeaningful = c;
+      }
+      if (c === '{') {
+        depth++;
+        out += this.advance();
+        continue;
+      }
       if (c === '}') {
         depth--;
         if (depth === 0) return out;
@@ -597,7 +830,11 @@ export class Lexer {
       if (c === '"') {
         text += this.advance();
         while (this.pos < this.src.length) {
-          if (this.peek() === '\\') { text += this.advance(); text += this.advance(); continue; }
+          if (this.peek() === '\\') {
+            text += this.advance();
+            text += this.advance();
+            continue;
+          }
           const ch = this.advance();
           text += ch;
           if (ch === '"') break;
@@ -606,39 +843,59 @@ export class Lexer {
       }
       // 插值 {{ expr }}
       if (c === '{' && this.peek(1) === '{') {
-        this.advance(); this.advance();
-        const eline = this.line, ecol = this.col;
+        this.advance();
+        this.advance();
+        const eline = this.line,
+          ecol = this.col;
         flush();
         let src = '';
         let d = 0;
         while (this.pos < this.src.length) {
-          if (this.peek() === '"') { // 表达式内的字符串
+          if (this.peek() === '"') {
+            // 表达式内的字符串
             src += this.advance();
             while (this.pos < this.src.length) {
-              if (this.peek() === '\\') { src += this.advance(); src += this.advance(); continue; }
+              if (this.peek() === '\\') {
+                src += this.advance();
+                src += this.advance();
+                continue;
+              }
               src += this.advance();
               if (src.endsWith('"')) break;
             }
             continue;
           }
-          if (this.peek() === '{') { d++; src += this.advance(); continue; }
+          if (this.peek() === '{') {
+            d++;
+            src += this.advance();
+            continue;
+          }
           if (this.peek() === '}') {
             if (d === 0 && this.peek(1) === '}') {
-              this.advance(); this.advance();
+              this.advance();
+              this.advance();
               parts.push({ t: 'expr', src, line: eline, col: ecol });
               break;
             }
-            d--; src += this.advance();
+            d--;
+            src += this.advance();
             continue;
           }
           src += this.advance();
         }
         continue;
       }
-      if (c === '{') { depth++; text += this.advance(); continue; }
+      if (c === '{') {
+        depth++;
+        text += this.advance();
+        continue;
+      }
       if (c === '}') {
         depth--;
-        if (depth === 0) { flush(); return parts; }
+        if (depth === 0) {
+          flush();
+          return parts;
+        }
         text += this.advance();
         continue;
       }

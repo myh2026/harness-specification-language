@@ -1,0 +1,22 @@
+// 值域语料 15（v0.2.73）：graph 位 —— edge `with` 属性值（int / float / string / bool）、
+// 表达式守卫、字面量守卫、graph 体内嵌套项（fn / const / impl）、node 初值表达式、
+// 图体内 for / while 与区间字面量
+// （dhv 侧 attr.value 一直在 dump，dhv-ts 侧属性值此前没有 token 可比对 ——
+//   属性里的字面量长期只有单侧参与）
+enum Action { Tick, Tock }
+
+graph G {
+  node a: i64 = 1 + 2;
+  node b: i64 = 8;
+  node c: f64 = 0.25;
+  edge a -> b with retry = 3, weight = 1.5, label = "relay", strict = true;
+  edge a -> c with budget = 300u32;
+  edge b -> c on 5;
+  edge a -> b on n > 3;
+  const K: i64 = 6;
+  fn helper(x: i64) -> i64 { x + 50 }
+  impl Action { fn code(&self) -> i64 { 60 } }
+  let total = K + 7;
+  for i in 0..4 { let s = i + 70; }
+  while false { break; }
+}

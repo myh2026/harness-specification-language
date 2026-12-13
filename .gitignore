@@ -17,6 +17,10 @@ gen/
 .ruff_cache/
 __pycache__/
 *.pyc
+# uv 管理的虚拟环境与覆盖率产物（pyproject.toml + uv.lock 入库，环境本身不入库）
+.venv/
+.coverage
+coverage.xml
 
 # IDE / OS
 .vscode/settings.json
@@ -31,3 +35,8 @@ gha-creds-*.json
 # HSL IDE 打包（临时捆绑与产物，勿提交）
 ide/dhv-ts/
 dist-ide/
+
+# Agent / 安全插件的工作状态（每会话生成，含本地路径与散列基线；勿提交）
+.mimosa/
+.video_agent/
+**/.mimosa/

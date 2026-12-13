@@ -1,6 +1,6 @@
-use pest::Parser as _;
 use dhv::parser::HslParser;
 use dhv::parser::Rule;
+use pest::Parser as _;
 
 #[test]
 fn raw_string_probe() {
@@ -12,7 +12,10 @@ fn raw_string_probe() {
     ] {
         let r = HslParser::parse(rule, input);
         match r {
-            Ok(p) => println!("{label}: OK consumed {:?}", p.clone().last().map(|q| q.as_str().to_string())),
+            Ok(p) => println!(
+                "{label}: OK consumed {:?}",
+                p.clone().next_back().map(|q| q.as_str().to_string())
+            ),
             Err(e) => println!("{label}: ERR {e:?}"),
         }
     }

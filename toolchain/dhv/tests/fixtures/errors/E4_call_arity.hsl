@@ -1,0 +1,10 @@
+// E-4：函数调用实参个数与签名不符（v0.2.73）—— 解释器静默丢弃多出的实参 /
+// 缺失的实参为 undefined。双端诊断码集合恰为 {E-4}。
+fn add(a: i64, b: i64) -> i64 { a + b }
+
+fn main() -> Result<(), String> {
+    let x = add(1);
+    let y = add(1, 2, 3);
+    println!("{} {}", x, y);
+    Ok(())
+}

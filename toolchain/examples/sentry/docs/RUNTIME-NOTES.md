@@ -37,7 +37,7 @@ Chinese characters in paths (`D:\下载\...`) work; UTF-8 probe outputs round-tr
 
 `run` last lines (verbatim, note the misleading first line):
 
-```
+```text
 ✓ harness 返回 Ok（1026 ms）
 
 产物：D:\...\out-run/report.md · transcript.jsonl · events.jsonl · run.json
@@ -61,7 +61,7 @@ Exit codes / diagnostics actually observed:
 | situation | output | exit |
 |---|---|---|
 | `check` clean | `✓ N 个模块全部通过检查` (plus `dhv-ts check: 0 error(s), 0 warning(s)`) | 0 |
-| `check` has errors | `error[<CODE>]: <msg>` + `  --> <abs path>:L:C` + `dhv-ts check: N error(s), M warning(s)` | 1 |
+| `check` has errors | `error[<CODE>]: <msg>` + `--> <abs path>:L:C` + `dhv-ts check: N error(s), M warning(s)` | 1 |
 | unknown flag | `error[E-0]: 未知参数 --xxx` | 1 |
 | missing entry | usage text | 2 |
 | `run` Ok | `✓ harness 返回 Ok（N ms）` + debug payload (truncated 2000 chars) | 0 |
@@ -74,7 +74,7 @@ Exit codes / diagnostics actually observed:
 
 Check diagnostic examples (verbatim, from probes):
 
-```
+```text
 error[G-1]: graph Flow 缺少 AgentLoop（graph body 必须恰含至少一个 loop）
   --> D:\下载\hsl\toolchain\examples\sentry\docs\probe\p5-emit.hsl:22:13
 ```
@@ -126,7 +126,7 @@ Fault targets: `fs.read`, `fs.write`, `fs.edit`, `fs.list`, `shell.run`, `json.p
 
 Exhaustion / config errors — verbatim (all exit 1, wrapped by the native-block prefix when thrown from `native typescript`):
 
-```
+```text
 fixture 未配置（--fixture）
 fixture acts 已耗尽（1 条）
 fixture reviews 已耗尽（0 条）—— 审查判定不可静默伪造（accept 不是安全缺省；需要恒 accept 请显式写足剧本条目）
@@ -150,7 +150,7 @@ Every trigger emits an event first: `fault_injected {target, nth, kind, message}
 
 Observed outputs (fixture `f1.json`, verbatim):
 
-```
+```text
 R1_EMPTY len=0 val=""
 R2_CORRUPT val="alpha content h\n[fault:corrupt]"
 R3_NORMAL val="alpha content here\nsecond line\n"
@@ -166,7 +166,7 @@ the Map. `fs.write` empty returns `0`. `fs.edit` empty returns unit, so reading 
 
 Async fault outputs (`f2.json`):
 
-```
+```text
 S1_EMPTY ok=false code=0 out="" err="[fault:empty]"
 S2_CORRUPT ok=true code=0 out="payload\n[fault:corrupt]" err=""
 S3_SLOW ok=true out="payload-12345\n" elapsed_ms=448
@@ -245,7 +245,7 @@ let p = native typescript { return $host.make("Point", payload); };   // p debug
   `code` is a **string here**, not a number.
 * Verified `--allow 'ls,echo,cat,sleep,true'` probe output:
 
-```
+```text
 A_OK ok=true code=0 out="hello-from-shell\n" err=""
 B_LS ok=true code=0 out="a.txt\n" err=""
 C_CAT ok=true code=0 out="HELLO 世界\nsecond LINE\n"
@@ -391,7 +391,7 @@ bun toolchain/dhv-ts/src/main.ts sync <generated-file> --root <dir-with-hsl-sour
 * Verified: editing the `#     x + 1` mirror line to `x + 5` and running sync with `--root` gave
   `围栏：1 个 · 回写：1 处 · 错误：0 个（55 ms）`, `↩ 回写 entry.hsl:3 block:helper（镜像 5 行）`,
   `✓ 已回写 1 处 HSL 源码 —— 运行 emit 重新生成活体翻译区`, exit 0, and the `.hsl` source line became `x + 5`.
-  Re-running sync → `  无变化 entry.hsl:3 block:helper（镜像 5 行）`, exit 0.
+  Re-running sync → `无变化 entry.hsl:3 block:helper（镜像 5 行）`, exit 0.
 * Wrong root → `✗ 模块文件不存在：entry.hsl（root=<dir>）`, exit 1 (`围栏：1 个 · 回写：0 处 · 错误：1 个`).
 
 ---

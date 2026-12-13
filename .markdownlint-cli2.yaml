@@ -1,0 +1,16 @@
+# markdownlint-cli2 的扫描范围（配置项见 .markdownlint.json；规则口径与校验包的
+# markdown 语言套件一致，只豁免与中文长文 / CHANGELOG 结构天然冲突的规则）
+globs:
+  - "**/*.md"
+ignores:
+  - "node_modules/**"
+  - "toolchain/node_modules/**"
+  - ".venv/**"
+  - "toolchain/dhv/target/**"
+  - ".hsl-runs/**"
+  - ".mimosa/**"
+  - "**/.mimosa/**"
+  - "dist/**"
+  - "dist-ide/**"
+  - "ide/dhv-ts/**"
+  - "fixtures/**"

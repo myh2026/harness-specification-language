@@ -1,0 +1,86 @@
+// S-21 正面语料（v0.2.73）：注解与值的静态形相容的常见形态 —— 标量五类、as 转换、
+// Vec/HashMap/Option/Result 构造与载荷、元组/定长数组、用户结构体·枚举、函数返回
+// 注解作中转、常量作中转、node 注解、带返回注解的闭包、分支同形的 if/match 值、
+// 赋值。双端必须都通过（零误报是 S-21 的硬约束）。
+struct Point { x: i64, y: i64 }
+struct Config { name: String, retries: i64 }
+enum Color { Red, Green, Blue }
+enum Shape { Circle { r: f64 }, Rect(f64, f64), Unit }
+
+const MAX_RETRIES: i64 = 5;
+const GREETING: &str = "hello";
+
+fn new_origin() -> Point { Point { x: 0, y: 0 } }
+fn count(items: Vec<i64>) -> i64 { items.len() }
+fn parse_line(line: String) -> Result<i64, String> { line.trim().parse::<i64>() }
+fn pick(c: Color) -> i64 {
+    match c {
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Blue => 3,
+    }
+}
+fn area(s: Shape) -> f64 {
+    match s {
+        Shape::Circle { r } => 3.0 * r * r,
+        Shape::Rect(w, h) => w * h,
+        Shape::Unit => 0.0,
+    }
+}
+
+graph Pipeline(mut fuel: i64) -> Result<i64, String> {
+    node source: i64 = fuel;
+    node budget: i64 = source;
+    edge source -> budget;
+    loop {
+        match fuel {
+            0 => break,
+            _ => fuel -= 1,
+        }
+    }
+    Ok(fuel)
+}
+
+fn main() -> Result<(), String> {
+    let n: i64 = 42;
+    let neg: i64 = -n;
+    let ratio: f64 = 3.14;
+    let casted: f64 = n as f64 / 2.0;
+    let flag: bool = n > 0;
+    let text: String = String::from("hello");
+    let greet: &str = GREETING;
+    let ch: char = 'H';
+    let one: char = "x";
+    let v: Vec<i64> = vec![1, 2, 3];
+    let names: Vec<String> = text.split(',').map(|s| s.to_string()).collect();
+    let mut m: HashMap<String, i64> = HashMap::new();
+    let some: Option<i64> = Some(n);
+    let none: Option<i64> = None;
+    let ok: Result<i64, String> = Ok(1);
+    let err: Result<i64, String> = Err(String::from("bad"));
+    let unit: Result<(), String> = Ok(());
+    let pair: (i64, String) = (n, text.clone());
+    let arr: [i64; 3] = [1, 2, 3];
+    let pt: Point = Point { x: 1, y: 2 };
+    let cfg = Config { name: String::from("a"), retries: MAX_RETRIES };
+    let color: Color = Color::Green;
+    let shape: Shape = Shape::Rect(2.0, 3.0);
+    let origin = new_origin();
+    let cnt: i64 = count(v.clone());
+    let parsed = parse_line(String::from("7"));
+    let mut total: i64 = cnt;
+    total = total + neg;
+    let closure = |a: i64| -> i64 { a * 2 };
+    let doubled: i64 = closure(3);
+    let budget: i64 = if flag { 10 } else { 20 };
+    let rank: i64 = match color { Color::Red => 1, Color::Green => 2, Color::Blue => 3 };
+    m.insert(String::from("k"), 1);
+    println!("{} {} {} {} {} {} {} {}", n, ratio, casted, flag, text, ch, one, greet);
+    println!("{} {} {} {} {} {}", names.len(), m.len(), some.is_some(), none.is_none(), ok.is_ok(), err.is_err());
+    println!("{} {} {} {} {} {}", unit.is_ok(), pair.0, pair.1.len(), arr[0], pt.x + cfg.retries);
+    println!("{} {} {} {} {} {}", cfg.name, color as i64, area(shape), origin.y, parsed.is_ok());
+    println!("{} {} {} {} {}", cnt, total, doubled, budget, rank + pick(Color::Blue));
+    let outcome = Pipeline::run(3)?;
+    println!("{}", outcome);
+    Ok(())
+}

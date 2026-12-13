@@ -1,0 +1,43 @@
+// 值域语料 14（v0.2.73）：项体位 —— impl 方法 / impl 关联常量（与方法交错）/
+// trait 默认方法 + trait 常量 / 嵌套 fn / 结构体简写字段 + `..base` /
+// `[x; n]` 重复数组 / 闭包形参模式 / export 项 / 带模式的函数形参
+// （dhv 侧 impl·trait 方法体、`..base`、`[x; n]`、闭包形参模式此前都不进 dump；
+//   dhv-ts 侧嵌套项 / impl·trait 体 / arrayrep 完全没有收集）
+struct Cfg { retries: i64, timeout: i64, name: String }
+struct P { base: i64 }
+
+trait Probe {
+  const BASE: i64 = 3;
+  fn probe(&self) -> i64 { 42 }
+  fn declared(&self) -> i64;
+  fn twice(&self) -> i64 { self.probe() * 2 }
+}
+
+impl P {
+  fn probe(&self) -> i64 { self.base + 1000 }
+  const LIMIT: i64 = 17;
+  fn tail(&self) -> i64 { let k = 5; k * 20 }
+}
+
+impl Probe for P {
+  fn probe(&self) -> i64 { 7 }
+}
+
+fn pair_sum((a, b): (i64, i64)) -> i64 { a + b + 13 }
+
+fn outer() -> i64 {
+  fn inner(x: i64) -> i64 { x + 64 }
+  const LOCAL: i64 = 21;
+  let base = Cfg { retries: 1, timeout: 2, name: String::from("b") };
+  let r = 3;
+  let short = Cfg { retries: r, timeout: 30, name: base.name };
+  let upd = Cfg { retries: 40, ..base };
+  let zeros = [0; 256];
+  let ones = [1u8; 300];
+  let add = |a: i64, b: i64| a + b + 5;
+  let pick = |(a, 0)| a + 6;
+  inner(8) + 9 + LOCAL
+}
+
+export const EXPORTED: i64 = 123;
+export fn exported_fn(x: i64) -> i64 { x * 11 }

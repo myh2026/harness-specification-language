@@ -4,7 +4,7 @@
 > 你写 HSL，它真的跑起来——包括接真实 LLM 的 Agent harness；
 > 你声明 project{}，它把逻辑真实转译到 38 个后端语言。
 
-```
+```text
   ┌─────────────────────────────────────────────────┐
   │  dhv-ts — HSL 参考解释器          v0.2.72       │
   │  Harness Specification Language · BNF v1.5.0    │
@@ -22,7 +22,7 @@
 | 定位 | 生产编译器 | 参考/开发运行时 + 38 后端投射器 |
 | 执行方式 | 静态投射 | 逐 AST 解释执行 + emit 多目标生成 |
 | 后端数 | 38（注册表 + 核心后端 + 通用契约后端） | 38（full 3 / logic 3 / contract 26 / 静态 6，宿主工具链交叉校验） |
-| 类型检查 | 字面量级规则 + 符号表 lint（S/P/G 规则；无表达式类型推导） | 结构级铁律（S2/S4/S6/S7/S8 + G/P/N 子集；S1 仅运行期；无表达式类型推导 —— 类型注解不受校验） |
+| 类型检查 | 字面量级规则 + 符号表 lint（S/P/G/E 规则；S1 字面量条件；无表达式类型推导） | 结构级铁律（S2/S4/S6/S7/S8 + G/P/N 子集）+ 与 dhv 同码的字面量级闸门（S13~S21、E-1/E-3/E-4/E-5；S1 仅运行期；无表达式类型推导） |
 | `native` 块 | 按目标语言生成胶水（P5） | **运行期真实执行**（typescript 进程内 / python 子进程） |
 | 标准库 | std 方法面 | **10 模块**（core/collections/text/math/io/json/time/random/env/iter） |
 | 双向工程 | watch（源文件） | **sync 围栏回写 + watch**（@dhv:hsl-mirror 三标记协议） |
@@ -54,7 +54,7 @@ bun dhv-ts/src/main.ts watch <entry.hsl> --out DIR
 
 **run 的常用参数**：
 
-```
+```text
 --workspace DIR     Agent 工作区（路径监狱：所有 fs 操作限制在内）
 --task TEXT         任务描述
 --model NAME        scripted（确定性剧本）| deepseek（真实 LLM）
@@ -70,7 +70,7 @@ bun dhv-ts/src/main.ts watch <entry.hsl> --out DIR
 
 ## 架构
 
-```
+```text
 .hsl 源文件
    │
    ▼
@@ -105,7 +105,7 @@ parser.ts ─────► AST（BNF §2/§3 全构件：graph/edge/node/proje
 
 真实 LLM 运行的事件流（节选，完整见 `examples/dsh` README）：
 
-```
+```text
 run_start → node(model/executor/reviewer) → edge(model→executor on Tool)×7
 → observed×7 → capability_denied×2（模型尝试 deno/cd 被白名单拦截）
 → edge(model→reviewer on Done) → run_end(ok)
@@ -164,7 +164,9 @@ maxTokens 余量）。
 
 ## 已知限制（诚实声明）
 
-- 无完整静态类型推导（类型注解在运行期基本忽略；`?` 的 From 转换按标注的返回类型驱动）——这是 dhv Rust 编译器的职责
+- 无完整静态类型推导（类型注解在运行期基本忽略；`?` 的 From 转换按标注的返回类型驱动）。
+  check 期有**字面量级**的注解闸门：S-21 在注解与值的静态形都可判且不相容时报错
+  （v0.2.73，与 dhv(Rust) 同码）；方法返回类型、泛型例化、trait 求解不做静态判定
 - impl 方法解析按类型名全局注册（跨模块同名类型会冲突）
 - 宏展开支持基础 frag（ident/literal/tt/expr/ty）与重复，复杂 matcher（嵌套重复、多规则优先级）未覆盖
 - 赋值索引仅支持字面量/变量下标（`arr[i] += 1` 的 i 为复杂表达式时不支持）
@@ -185,7 +187,7 @@ maxTokens 余量）。
 
 ## 目录
 
-```
+```text
 dhv-ts/
 ├── src/
 │   ├── main.ts     CLI（check / run / emit）
@@ -300,7 +302,7 @@ dhv-ts/
   返回 kind；`case 'macro'` 识别 `vec!` 宏返回 'vec' kind —— 后续方法分发可正确感知
 - **Option 链式家族扩至 cpp/go**（Task 21 移交建议①）：map / and_then / or /
   unwrap_or_else / expect 五方法。cpp 用模板助手 `_dhvOptMap`（`std::optional<decltype(f(*opt)>`）
-  / `_dhvOptAndThen`（lambda 须返回 std::optional）/ `_dhvOptOr`（同型选择）/ 
+  / `_dhvOptAndThen`（lambda 须返回 std::optional）/ `_dhvOptOr`（同型选择）/
   `_dhvOptUnwrapOrElse`（零参 lambda）/ `_dhvOptExpect`（throw std::runtime_error）；
   go 仅扩非闭包方法 `_dhvOptOr` / `_dhvOptExpect`（HSL 闭包无类型注解，go func literal
   需显式类型 —— 诚实回退 contract；map/and_then/unwrap_or_else 暂不映射 go）

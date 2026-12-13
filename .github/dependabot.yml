@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 HSL/DHV contributors
+# SPDX-License-Identifier: MIT
+# Dependabot —— 依赖与 action 的自动更新（OpenSSF Scorecard: Dependency-Update-Tool）
+# 所有 action 都钉到 commit SHA，靠这里保持新鲜：Dependabot 会同步更新 SHA 与
+# 行尾的版本注释。四个生态每周一各提一组 PR，全部先过 CI（ruff / clippy 新版本
+# 带来的新规则在 PR 上暴露，而不是某天本地突然变红）。
+# cooldown（冷却期）：新版本发布后先等几天再收 —— 被投毒 / 被撤回的版本通常
+# 活不过冷却期；大版本（semver-major）风险最高，等得最久。
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 7
+      semver-major-days: 14
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: cargo
+    directory: /toolchain/dhv
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 7
+      semver-major-days: 14
+    groups:
+      cargo:
+        patterns: ['*']
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 7
+      semver-major-days: 14
+    groups:
+      python:
+        patterns: ['*']
+
+  - package-ecosystem: bun
+    directory: /toolchain
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 7
+      semver-major-days: 14
+    groups:
+      bun:
+        patterns: ['*']

@@ -1,0 +1,9 @@
+// S-21：Ok / Err / Some 的载荷与注解的类型实参不符（v0.2.73；相容时下沉一层载荷）。
+// 双端诊断码集合恰为 {S-21}。
+fn main() -> Result<(), String> {
+    let r: Result<i64, String> = Ok("oops");
+    let e: Result<i64, String> = Err(5);
+    let o: Option<String> = Some(5);
+    println!("{:?} {:?} {:?}", r.is_ok(), e.is_err(), o.is_some());
+    Ok(())
+}

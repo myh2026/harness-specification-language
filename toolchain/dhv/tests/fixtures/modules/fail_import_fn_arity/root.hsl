@@ -1,0 +1,7 @@
+// 回归锁定（跨模块，v0.2.73）：导入函数的实参个数校验（E-4）—— 按源模块签名判定。
+// 双端必须都失败（E-4）。
+import { Point, distance } from "./shapes.hsl";
+
+export fn main() -> i64 {
+    distance(Point { x: 1, y: 2 }) as i64
+}

@@ -1,0 +1,20 @@
+// 解析修复语料（v0.2.73）—— 双端都必须通过：
+//   1. 生命周期标注 `&'static str` / `&'a T`（HSL 无借用语义，标注解析后丢弃）
+//   2. 关键字作成员名 `cfg.scale`（主机对象 / 配置对象字段名不受关键字表约束）
+//   3. 括号分组的块表达式作运算 LHS `(if c { 1 } else { 2 }) + 3`
+struct Cfg { scale: String, graph: String, on: bool }
+
+fn label() -> &'static str { "ready" }
+fn pick() -> String {
+    let c = Cfg { scale: String::from("micro"), graph: String::from("Loop"), on: true };
+    let t = (if c.on { 1 } else { 2 }) + 3;
+    println!("{} {} {} {}", c.scale, c.graph, c.on, label());
+    println!("{}", t);
+    c.scale
+}
+
+fn main() -> Result<(), String> {
+    let s = pick();
+    println!("{}", s);
+    Ok(())
+}

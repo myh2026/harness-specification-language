@@ -34,7 +34,7 @@ export function printType(ty: HType | undefined, lang: LangSpec): string {
       return applyTypeMap('Vec', [printType(ty.elem, lang)], lang);
     case 'fnptr': {
       const params = ty.params.map((t) => printType(t, lang)).join(', ');
-      const ret = ty.ret ? printType(ty.ret, lang) : lang.types.unit ?? 'void';
+      const ret = ty.ret ? printType(ty.ret, lang) : (lang.types.unit ?? 'void');
       if (lang.id === 'rust') return `fn(${params}) -> ${ret}`;
       if (lang.id === 'typescript' || lang.id === 'javascript') return `(${params}) => ${ret}`;
       return `${ret} (*)(${params})`;
@@ -54,8 +54,15 @@ export function printType(ty: HType | undefined, lang: LangSpec): string {
 }
 
 const GENERIC_ARITY: Record<string, number> = {
-  Vec: 1, HashSet: 1, Option: 1, Box: 1, Rc: 1, Arc: 1,
-  HashMap: 2, BTreeMap: 2, Result: 2,
+  Vec: 1,
+  HashSet: 1,
+  Option: 1,
+  Box: 1,
+  Rc: 1,
+  Arc: 1,
+  HashMap: 2,
+  BTreeMap: 2,
+  Result: 2,
 };
 
 function applyTypeMap(name: string, args: string[], lang: LangSpec): string {
@@ -76,13 +83,16 @@ function applyTypeMap(name: string, args: string[], lang: LangSpec): string {
     return out;
   }
   // 未映射的自定义类型：拼接泛型参数
+  // OCaml 的类型标识符必须小写（`(x : Action)` 是语法错误，ocamlc 实测）——
+  // HSL 类型名多为 PascalCase，投射时首字母下沉。
+  const decl = lang.id === 'ocaml' ? name.charAt(0).toLowerCase() + name.slice(1) : name;
   if (args.length > 0) {
-    if (lang.id === 'rust') return `${name}<${args.join(', ')}>`;
-    if (lang.id === 'typescript') return `${name}<${args.join(', ')}>`;
-    if (lang.id === 'go') return `${name}[${args.join(', ')}]`;
-    return `${name}<${args.join(', ')}>`;
+    if (lang.id === 'rust') return `${decl}<${args.join(', ')}>`;
+    if (lang.id === 'typescript') return `${decl}<${args.join(', ')}>`;
+    if (lang.id === 'go') return `${decl}[${args.join(', ')}]`;
+    return `${decl}<${args.join(', ')}>`;
   }
-  return name;
+  return decl;
 }
 
 function segs0(name: string): string {

@@ -1,0 +1,15 @@
+// 回归锁定（跨模块，v0.2.73）：import 别名与跨模块注册表 ——
+// - `import { Shape as S }` 后 S::Circle 参与字面量字段（S-20）与形判定（S-21）
+// - 导入结构体的字面量字段、导入函数的实参个数与实参形（E-4 / S-21）按源模块定义判定
+import { Shape as S, Point, distance } from "./shapes.hsl";
+
+export fn main() -> i64 {
+    let c = S::Circle { r: 1.5 };
+    let p = Point { x: 1, y: 2 };
+    let d: f64 = distance(p, Point { x: 3, y: 4 });
+    match c {
+        S::Circle { r } => println!("{}", r),
+        S::Unit => println!("unit"),
+    }
+    d as i64
+}

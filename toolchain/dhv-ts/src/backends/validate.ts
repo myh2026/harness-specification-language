@@ -32,7 +32,10 @@ const VALIDATE_TIMEOUT_MS = (() => {
 /** 跨平台 python 启动：python3 优先，宿主无该别名（Windows 常态：只有
  *  python）时回退 python；并注入 PYTHONUTF8=1（Windows 默认 cp1252 代码页
  *  读 UTF-8 生成物会 UnicodeDecodeError —— 三平台 CI 实测）。 */
-async function execPy(args: string[], opts: { timeout?: number; env?: NodeJS.ProcessEnv; maxBuffer?: number } = {}) {
+async function execPy(
+  args: string[],
+  opts: { timeout?: number; env?: NodeJS.ProcessEnv; maxBuffer?: number } = {},
+) {
   const env = { ...process.env, PYTHONUTF8: '1', ...(opts.env ?? {}) };
   try {
     return await execFileP('python3', args, { ...opts, env });
@@ -50,7 +53,10 @@ export interface ValidationResult {
   detail?: string;
 }
 
-export async function validateGeneratedFile(absPath: string, langId: string): Promise<ValidationResult> {
+export async function validateGeneratedFile(
+  absPath: string,
+  langId: string,
+): Promise<ValidationResult> {
   try {
     switch (langId) {
       case 'python': {
@@ -59,11 +65,16 @@ export async function validateGeneratedFile(absPath: string, langId: string): Pr
         // 命令与语义不变（仍为 python3 -m py_compile）。
         const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dhv-pycache-'));
         try {
-          await execPy(['-m', 'py_compile', absPath], { timeout: VALIDATE_TIMEOUT_MS, env: { PYTHONPYCACHEPREFIX: cacheRoot } });
+          await execPy(['-m', 'py_compile', absPath], {
+            timeout: VALIDATE_TIMEOUT_MS,
+            env: { PYTHONPYCACHEPREFIX: cacheRoot },
+          });
         } finally {
           try {
             fs.rmSync(cacheRoot, { recursive: true, force: true });
-          } catch { /* 受限内核上的清理失败不影响校验结论 */ }
+          } catch {
+            /* 受限内核上的清理失败不影响校验结论 */
+          }
         }
         return { ok: true, tool: 'python3 -m py_compile' };
       }
@@ -100,11 +111,16 @@ export async function validateGeneratedFile(absPath: string, langId: string): Pr
 
 function toolName(langId: string): string {
   switch (langId) {
-    case 'python': return 'python3 -m py_compile';
-    case 'typescript': return 'bun transpiler (ts)';
-    case 'javascript': return 'bun transpiler (js)';
-    case 'bash': return 'bash -n';
-    default: return 'heuristic:balanced';
+    case 'python':
+      return 'python3 -m py_compile';
+    case 'typescript':
+      return 'bun transpiler (ts)';
+    case 'javascript':
+      return 'bun transpiler (js)';
+    case 'bash':
+      return 'bash -n';
+    default:
+      return 'heuristic:balanced';
   }
 }
 
@@ -139,14 +155,25 @@ export function balanceCheck(code: string, langId = ''): { ok: boolean; detail?:
   const ocamlStyleComment = langId === 'ocaml' || langId === 'fsharp' || langId === 'pascal';
   while (i < code.length) {
     const c = code[i]!;
-    if (c === '\n') { line++; i++; continue; }
+    if (c === '\n') {
+      line++;
+      i++;
+      continue;
+    }
     if (inMlComment) {
-      if (c === '*' && code[i + 1] === ')') { inMlComment = false; i += 2; continue; }
+      if (c === '*' && code[i + 1] === ')') {
+        inMlComment = false;
+        i += 2;
+        continue;
+      }
       i++;
       continue;
     }
     if (inStr) {
-      if (c === '\\') { i += 2; continue; }
+      if (c === '\\') {
+        i += 2;
+        continue;
+      }
       if (c === inStr) inStr = null;
       i++;
       continue;
@@ -157,18 +184,53 @@ export function balanceCheck(code: string, langId = ''): { ok: boolean; detail?:
       continue;
     }
     // (* ... *)（ocaml/fsharp/pascal 方言）
-    if (ocamlStyleComment && c === '(' && code[i + 1] === '*') { inMlComment = true; i += 2; continue; }
-    if (c === '"' || c === "'") { inStr = c; i++; continue; }
-    // 行注释（# -- 等，仅行首位置；% 仅 erlang）
-    if (c === '#' || (c === '%' && langId === 'erlang')) {
-      const lineStart = i === 0 || code[i - 1] === '\n' || /\s/.test(code[i - 1] ?? '');
-      if (lineStart) { while (i < code.length && code[i] !== '\n') i++; continue; }
+    if (ocamlStyleComment && c === '(' && code[i + 1] === '*') {
+      inMlComment = true;
+      i += 2;
+      continue;
     }
-    if (c === '-' && code[i + 1] === '-' && (i === 0 || code[i - 1] === '\n' || /\s/.test(code[i - 1] ?? ''))) {
+    if (c === '"' || c === "'") {
+      inStr = c;
+      i++;
+      continue;
+    }
+    // 行注释（# -- 等，仅行首位置；% 仅 erlang）。`#` 只在真正用 # 作注释的语言里成立：
+    // rust 的 `#![allow(...)]` / C 的 `#include` 是属性 / 预处理指令，按注释吞掉整行会让
+    // 多行属性的 `)]` 变成「多余闭合括号」（rustfmt 把单行属性折行后实测）
+    const hashComment = new Set([
+      'python',
+      'bash',
+      'r',
+      'perl',
+      'julia',
+      'elixir',
+      'crystal',
+      'nim',
+      'powershell',
+      'ruby',
+      'yaml',
+      'toml',
+      'ini',
+    ]);
+    if ((c === '#' && hashComment.has(langId)) || (c === '%' && langId === 'erlang')) {
+      const lineStart = i === 0 || code[i - 1] === '\n' || /\s/.test(code[i - 1] ?? '');
+      if (lineStart) {
+        while (i < code.length && code[i] !== '\n') i++;
+        continue;
+      }
+    }
+    if (
+      c === '-' &&
+      code[i + 1] === '-' &&
+      (i === 0 || code[i - 1] === '\n' || /\s/.test(code[i - 1] ?? ''))
+    ) {
       while (i < code.length && code[i] !== '\n') i++;
       continue;
     }
-    if (c === '/' && code[i + 1] === '/') { while (i < code.length && code[i] !== '\n') i++; continue; }
+    if (c === '/' && code[i + 1] === '/') {
+      while (i < code.length && code[i] !== '\n') i++;
+      continue;
+    }
     if (c === '{' || c === '(' || c === '[') depth++;
     if (c === '}' || c === ')' || c === ']') depth--;
     if (depth < 0) return { ok: false, detail: `第 ${line} 行出现多余闭合括号` };

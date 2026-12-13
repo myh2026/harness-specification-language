@@ -1,0 +1,22 @@
+# 统一行尾：仓库里所有文本文件用 LF（Windows 检出也一样）。
+# 生成物的行尾由各引擎的格式化器口径决定（见 toolchain/dhv-ts/src/backends/formatters.tsv），
+# 与本题无关：产物目录不在仓库内。
+* text=auto eol=lf
+
+# 二进制文件不做行尾转换（列出常见类型，避免 git 误判为文本）
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.7z binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.jar binary
+*.wasm binary
+*.beam binary

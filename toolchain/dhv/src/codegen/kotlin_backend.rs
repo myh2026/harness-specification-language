@@ -20,7 +20,10 @@ impl CodegenBackend for KotlinBackend {
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
-        out.push_str(&format!("// {}\n", crate::sourcemap::generated_header("kotlin")));
+        out.push_str(&format!(
+            "// {}\n",
+            crate::sourcemap::generated_header("kotlin")
+        ));
         out.push_str("// HSL-generated Kotlin code — do not edit manually\n\n");
 
         match item {
@@ -49,16 +52,78 @@ impl CodegenBackend for KotlinBackend {
 // ────────────────────────────────────────────────────────────────
 
 const KT_KW: &[&str] = &[
-    "as", "as?", "break", "class", "continue", "do", "else", "false", "for",
-    "fun", "if", "in", "!in", "interface", "is", "!is", "null", "object",
-    "package", "return", "super", "this", "throw", "true", "try", "typealias",
-    "val", "var", "when", "while",
-    "abstract", "actual", "annotation", "companion", "const", "constructor",
-    "crossinline", "data", "enum", "external", "final", "infix", "inline",
-    "inner", "internal", "lateinit", "noinline", "open", "operator", "out",
-    "override", "private", "protected", "public", "reified", "sealed", "suspend",
-    "tailrec", "vararg", "where", "by", "catch", "finally", "import",
-    "init", "dynamic", "field", "property", "get", "set", "it", "_",
+    "as",
+    "as?",
+    "break",
+    "class",
+    "continue",
+    "do",
+    "else",
+    "false",
+    "for",
+    "fun",
+    "if",
+    "in",
+    "!in",
+    "interface",
+    "is",
+    "!is",
+    "null",
+    "object",
+    "package",
+    "return",
+    "super",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typealias",
+    "val",
+    "var",
+    "when",
+    "while",
+    "abstract",
+    "actual",
+    "annotation",
+    "companion",
+    "const",
+    "constructor",
+    "crossinline",
+    "data",
+    "enum",
+    "external",
+    "final",
+    "infix",
+    "inline",
+    "inner",
+    "internal",
+    "lateinit",
+    "noinline",
+    "open",
+    "operator",
+    "out",
+    "override",
+    "private",
+    "protected",
+    "public",
+    "reified",
+    "sealed",
+    "suspend",
+    "tailrec",
+    "vararg",
+    "where",
+    "by",
+    "catch",
+    "finally",
+    "import",
+    "init",
+    "dynamic",
+    "field",
+    "property",
+    "get",
+    "set",
+    "it",
+    "_",
 ];
 
 fn kt_ident(s: &str) -> String {
@@ -75,6 +140,63 @@ fn kt_capitalize(s: &str) -> String {
         None => String::new(),
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
     }
+}
+
+/// HSL 的 snake_case 名 → Kotlin 的 camelCase 值名（参数 / 属性 / 局部变量）。
+/// detekt 的 ConstructorParameterNaming / FunctionNaming 与 ktlint 的命名规则均为
+/// `[a-z][A-Za-z0-9]*`（生成物对拍实测），逐字 snake_case 会 fail。
+fn kt_camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for (i, ch) in s.chars().enumerate() {
+        if ch == '_' {
+            if i > 0 && !out.is_empty() {
+                upper = true;
+            }
+            continue;
+        }
+        if out.is_empty() {
+            out.push(ch.to_ascii_lowercase());
+        } else if upper {
+            out.push(ch.to_ascii_uppercase());
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}
+
+fn kt_value_name(s: &str) -> String {
+    kt_ident(&kt_camel(s))
+}
+
+/// 方法 / 顶层函数名：同 camelCase（detekt FunctionNaming）。
+fn kt_method_name(s: &str) -> String {
+    kt_ident(&kt_camel(s))
+}
+
+/// HSL 类型名 → Kotlin 类型名（PascalCase；detekt 的 ClassNaming 为 `[A-Z][a-zA-Z0-9]*`）。
+fn kt_type_name(s: &str) -> String {
+    let camel = kt_camel(s);
+    let mut chars = camel.chars();
+    let mut out = match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "DhvAnon".into(),
+    };
+    // ClassNaming 要求字母开头：纯数字文件 stem 加 T 前缀
+    if out
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+    {
+        out.insert(0, 'T');
+    }
+    out
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -123,28 +245,25 @@ fn kt_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "List<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(kt_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
                 "HashMap" => {
                     let (k, v) = kt_two_generic_args(&pt.generic_args);
-                    format!("HashMap<{}, {}>", k, v)
+                    format!("Map<{}, {}>", k, v)
                 }
                 "HashSet" => format!(
-                    "HashSet<{}>",
+                    "Set<{}>",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(kt_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
                 "Option" => format!(
                     "{}?",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(kt_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -213,7 +332,7 @@ fn kt_param(p: &Param) -> Option<String> {
         ParamKind::Self_(_) => None,
         ParamKind::Pattern(pat) => {
             let name = match &pat.kind {
-                PatternKind::Ident { name, .. } => kt_ident(&name.name),
+                PatternKind::Ident { name, .. } => kt_value_name(&name.name),
                 _ => "_arg".into(),
             };
             Some(format!("{}: {}", name, kt_type(&p.ty)))
@@ -226,109 +345,108 @@ fn kt_param(p: &Param) -> Option<String> {
 // ────────────────────────────────────────────────────────────────
 
 fn kt_struct(s: &StructDef) -> String {
-    let name = kt_ident(&s.name.name);
+    let name = kt_type_name(&s.name.name);
     match &s.kind {
         StructKind::Named(fields) => {
             let fs: Vec<String> = fields
                 .iter()
-                .map(|f| {
+                .enumerate()
+                .map(|(i, f)| {
                     let fn_ = f
                         .name
                         .as_ref()
-                        .map(|n| kt_ident(&n.name))
-                        .unwrap_or_else(|| "_".into());
+                        .map(|n| kt_value_name(&n.name))
+                        .unwrap_or_else(|| format!("f{i}"));
                     format!("    val {}: {}", fn_, kt_type(&f.ty))
                 })
                 .collect();
             format!("data class {}(\n{}\n)\n\n", name, fs.join(",\n"))
         }
-        StructKind::Tuple(fields) => {
-            let mut o = format!("class {}(\n", name);
-            for (i, f) in fields.iter().enumerate() {
-                o.push_str(&format!(
-                    "    val component{}: {}\n",
-                    i + 1,
-                    kt_type(&f.ty)
-                ));
-            }
-            o.push_str(")\n\n");
-            o
+        StructKind::Tuple(fields) if !fields.is_empty() => {
+            // data class 主构造只接受带名字的属性参数（`data class X(Double)` 是语法错误）；
+            // 元组字段按位置命名 f0/f1…（detekt ConstructorParameterNaming 要求小写字母开头）
+            let fs: Vec<String> = fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("    val f{}: {}", i, kt_type(&f.ty)))
+                .collect();
+            format!("data class {}(\n{}\n)\n\n", name, fs.join(",\n"))
         }
-        StructKind::Unit => format!("class {}\n\n", name),
+        StructKind::Tuple(_) | StructKind::Unit => format!("class {}\n\n", name),
     }
 }
 
 fn kt_enum(e: &EnumDef) -> String {
-    let name = kt_ident(&e.name.name);
+    let name = kt_type_name(&e.name.name);
     let has_data = e
         .variants
         .iter()
         .any(|v| !matches!(&v.fields, StructKind::Unit));
     if !has_data {
-        // 简单枚举 → enum class
+        // 无负载枚举 → enum class（变体按 Kotlin 常量命名约定）
         let mut o = format!("enum class {} {{\n", name);
         for (i, v) in e.variants.iter().enumerate() {
-            let comma = if i < e.variants.len() - 1 {
-                ","
-            } else {
-                ""
-            };
-            o.push_str(&format!(
-                "    {}{}\n",
-                kt_capitalize(&kt_ident(&v.name.name)),
-                comma
-            ));
+            let comma = if i < e.variants.len() - 1 { "," } else { "" };
+            o.push_str(&format!("    {}{}\n", kt_type_name(&v.name.name), comma));
         }
         o.push_str("}\n\n");
         o
     } else {
-        // 带数据的枚举 → sealed class/interface + data class
-        let mut o = format!("sealed class {}\n\n", name);
+        // 带数据的枚举 → sealed class，变体嵌套在类体内（引用写作 Action.CallTool）。
+        // 顶层 data class 与 sealed class 同名规则不冲突，但嵌套形态与 dhv-ts 金标准一致，
+        // 且避免 detekt MatchingDeclarationName 在「一个文件多项」时的歧义。
+        let mut o = format!("sealed class {} {{\n", name);
         for v in &e.variants {
-            let vn = kt_capitalize(&kt_ident(&v.name.name));
+            let vn = kt_type_name(&v.name.name);
             match &v.fields {
                 StructKind::Unit => {
-                    o.push_str(&format!(
-                        "object {} : {}()\n\n",
-                        vn, name
-                    ));
+                    o.push_str(&format!("    object {} : {}()\n\n", vn, name));
                 }
                 StructKind::Named(fields) => {
                     let fs: Vec<String> = fields
                         .iter()
-                        .map(|f| {
+                        .enumerate()
+                        .map(|(i, f)| {
                             let fn_ = f
                                 .name
                                 .as_ref()
-                                .map(|n| kt_ident(&n.name))
-                                .unwrap_or_else(|| "_".into());
-                            format!("    val {}: {}", fn_, kt_type(&f.ty))
+                                .map(|n| kt_value_name(&n.name))
+                                .unwrap_or_else(|| format!("f{i}"));
+                            format!("        val {}: {}", fn_, kt_type(&f.ty))
                         })
                         .collect();
                     o.push_str(&format!(
-                        "data class {}(\n{}\n) : {}()\n\n",
+                        "    data class {}(\n{}\n    ) : {}()\n\n",
                         vn,
                         fs.join(",\n"),
                         name
                     ));
                 }
-                StructKind::Tuple(fields) => {
-                    let fs: Vec<String> = fields.iter().map(|f| kt_type(&f.ty)).collect();
+                StructKind::Tuple(fields) if !fields.is_empty() => {
+                    let fs: Vec<String> = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| format!("        val f{}: {}", i, kt_type(&f.ty)))
+                        .collect();
                     o.push_str(&format!(
-                        "data class {}({}) : {}()\n\n",
+                        "    data class {}(\n{}\n    ) : {}()\n\n",
                         vn,
-                        fs.join(", "),
+                        fs.join(",\n"),
                         name
                     ));
                 }
+                StructKind::Tuple(_) => {
+                    o.push_str(&format!("    object {} : {}()\n\n", vn, name));
+                }
             }
         }
+        o.push_str("}\n\n");
         o
     }
 }
 
 fn kt_trait(t: &TraitDef) -> String {
-    let name = kt_ident(&t.name.name);
+    let name = kt_type_name(&t.name.name);
     let mut o = format!("interface {} {{\n", name);
     for ti in &t.items {
         match ti {
@@ -339,9 +457,11 @@ fn kt_trait(t: &TraitDef) -> String {
                     .as_ref()
                     .map(|t| format!(": {}", kt_type(t)))
                     .unwrap_or_default();
+                let suspend = if sig.is_async { "suspend " } else { "" };
                 o.push_str(&format!(
-                    "    fun {}({}){}\n",
-                    kt_ident(&sig.name.name),
+                    "    {}fun {}({}){}\n",
+                    suspend,
+                    kt_method_name(&sig.name.name),
                     ps.join(", "),
                     r
                 ));
@@ -353,15 +473,16 @@ fn kt_trait(t: &TraitDef) -> String {
                     .as_ref()
                     .map(|t| format!(": {}", kt_type(t)))
                     .unwrap_or_default();
+                let suspend = if f.is_async { "suspend " } else { "" };
                 o.push_str(&format!(
-                    "    fun {}({}){} {{\n",
-                    kt_ident(&f.name.name),
+                    "    {}fun {}({}){} {{\n",
+                    suspend,
+                    kt_method_name(&f.name.name),
                     ps.join(", "),
                     r
                 ));
-                if let Some(body) = &f.body {
-                    o.push_str(&emit_block_kt(body, 2));
-                }
+                // contract 级：默认方法体不投射（HSL 逻辑保留在 @dhv:source-map 围栏）
+                o.push_str(&kt_stub_body(2, &f.name.name));
                 o.push_str("    }\n");
             }
             TraitItem::Const(_) | TraitItem::TypeAlias(_) => {}
@@ -371,8 +492,16 @@ fn kt_trait(t: &TraitDef) -> String {
     o
 }
 
+/// contract 桩：如实抛「未实现」（绝不输出半截翻译的函数体）
+fn kt_stub_body(indent: usize, name: &str) -> String {
+    let pad = "    ".repeat(indent);
+    format!(
+        "{pad}TODO(\"dhv: {name} 未翻译 — HSL 逻辑在 @dhv:source-map 围栏内，运行请用 dhv-ts 或 dhv 编译\")\n"
+    )
+}
+
 fn kt_fn(f: &FnDef) -> String {
-    let name = kt_ident(&f.name.name);
+    let name = kt_method_name(&f.name.name);
     let ret = f
         .ret
         .as_ref()
@@ -383,69 +512,25 @@ fn kt_fn(f: &FnDef) -> String {
     if f.is_async {
         o.push_str("suspend ");
     }
-    o.push_str(&format!(
-        "fun {}({}){} {{\n",
-        name,
-        ps.join(", "),
-        ret
-    ));
-    if let Some(body) = &f.body {
-        o.push_str(&emit_block_kt(body, 1));
-    }
+    o.push_str(&format!("fun {}({}){} {{\n", name, ps.join(", "), ret));
+    // contract 级：函数体以 @dhv:source-map 围栏内嵌 HSL 原文 + 显式未实现标记
+    o.push_str(&kt_stub_body(1, &f.name.name));
     o.push_str("}\n\n");
     o
 }
 
 fn kt_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
-    let gn = kt_ident(&g.name.name);
-    let mut o = format!(
-        "// graph {} -- scale: {:?}\n",
+    // graph 的节点/边/循环在 contract 级没有可复现的运行时原语：只保留注释脚手架，
+    // 不生成 main —— 否则会产出「能编译但语义错误」的桩（检测器还会报
+    // MatchingDeclarationName / UtilityClassWithPublicConstructor / MagicNumber）。
+    format!(
+        "// graph {} — scale: {:?}\n// 拓扑与 AgentLoop 以 @dhv:hsl-mirror 内的 HSL 源为准\n// contract 级：graph 体不投射到 Kotlin\n\n",
         g.name.name, ctx.scale
-    );
-    o.push_str(&format!(
-        "class {} {{\n    companion object {{\n",
-        gn
-    ));
-    o.push_str("        @JvmStatic\n");
-    o.push_str("        fun main(args: Array<String>) {\n");
-    for gs in &g.body {
-        match gs {
-            GraphStmt::Node(n) => o.push_str(&format!(
-                "            // node {}: {}\n",
-                kt_ident(&n.name.name),
-                kt_type(&n.ty)
-            )),
-            GraphStmt::Edge(e) => {
-                let ep: Vec<String> = e
-                    .endpoints
-                    .iter()
-                    .map(|p| p.last().name.clone())
-                    .collect();
-                o.push_str(&format!(
-                    "            // edge: {}\n",
-                    ep.join(" -> ")
-                ));
-            }
-            GraphStmt::Let(l) => o.push_str(&format!(
-                "            {}",
-                emit_let_kt(l, 3)
-            )),
-            GraphStmt::Stmt(s) => o.push_str(&emit_stmt_kt(s, 3)),
-            GraphStmt::Item(_) => {}
-        }
-    }
-    o.push_str("        }\n");
-    o.push_str("    }\n");
-    o.push_str("}\n\n");
-    o
+    )
 }
 
 fn kt_impl(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| kt_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(kt_type).unwrap_or_default();
     let sn = kt_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("class {} : {} {{\n", sn, tn)
@@ -455,28 +540,29 @@ fn kt_impl(imp: &ImplDef) -> String {
     for item in &imp.items {
         match item {
             ImplItem::Fn(f) => {
-                let fn_ = kt_ident(&f.name.name);
+                let fn_ = kt_method_name(&f.name.name);
                 let r = f
                     .ret
                     .as_ref()
                     .map(|t| format!(": {}", kt_type(t)))
                     .unwrap_or_default();
                 let ps: Vec<String> = f.params.iter().filter_map(kt_param).collect();
+                let override_kw = if tn.is_empty() { "" } else { "override " };
                 o.push_str(&format!(
-                    "    fun {}({}){} {{\n",
+                    "    {}fun {}({}){} {{\n",
+                    override_kw,
                     fn_,
                     ps.join(", "),
                     r
                 ));
-                if let Some(body) = &f.body {
-                    o.push_str(&emit_block_kt(body, 2));
-                }
+                // contract 级：impl 方法体同样回退未实现桩
+                o.push_str(&kt_stub_body(2, &f.name.name));
                 o.push_str("    }\n");
             }
             ImplItem::Const(c) => {
                 o.push_str(&format!(
                     "    companion object {{ const val {} = {} }}\n",
-                    kt_ident(&c.name.name),
+                    kt_ident(&c.name.name.to_uppercase()),
                     emit_expr_kt(&c.value, 0)
                 ));
             }
@@ -488,9 +574,10 @@ fn kt_impl(imp: &ImplDef) -> String {
 }
 
 fn kt_const(c: &ConstDef) -> String {
+    // detekt 的 TopLevelPropertyNaming 要求 const 为 UPPER_SNAKE_CASE
     format!(
         "const val {}: {} = {}\n\n",
-        kt_ident(&c.name.name),
+        c.name.name.to_uppercase(),
         kt_type(&c.ty),
         emit_expr_kt(&c.value, 0)
     )
@@ -498,8 +585,8 @@ fn kt_const(c: &ConstDef) -> String {
 
 fn kt_typealias(a: &TypeAliasDef) -> String {
     format!(
-        "// Type alias: {} = {}\n",
-        kt_ident(&a.name.name),
+        "typealias {} = {}\n",
+        kt_type_name(&a.name.name),
         kt_type(&a.ty)
     )
 }
@@ -526,16 +613,17 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             kt_binop(op),
             emit_expr_kt(rhs, 0)
         ),
-        ExprKind::Unary { op, operand } => format!(
-            "{}{}",
-            kt_unop(op),
-            emit_expr_kt(operand, 0)
-        ),
+        ExprKind::Unary { op, operand } => format!("{}{}", kt_unop(op), emit_expr_kt(operand, 0)),
         ExprKind::Call { callee, args } => {
             let as_ = args.iter().map(|a| emit_expr_kt(a, 0)).collect::<Vec<_>>();
             format!("{}({})", emit_expr_kt(callee, 0), as_.join(", "))
         }
-        ExprKind::MethodCall { receiver, method, generic_args: _, args } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            generic_args: _,
+            args,
+        } => {
             let mn = kt_ident(&method.name);
             let as_ = args.iter().map(|a| emit_expr_kt(a, 0)).collect::<Vec<_>>();
             format!("{}.{}({})", emit_expr_kt(receiver, 0), mn, as_.join(", "))
@@ -569,16 +657,14 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             }
         }
         ExprKind::Range(r) => {
-            let l = r
-                .lo
-                .as_ref()
-                .map(|e| emit_expr_kt(e, 0))
-                .unwrap_or_else(|| "0".into());
-            let hi = r
-                .hi
-                .as_ref()
-                .map(|e| emit_expr_kt(e, 0))
-                .unwrap_or_else(|| "???".into());
+            let l =
+                r.lo.as_ref()
+                    .map(|e| emit_expr_kt(e, 0))
+                    .unwrap_or_else(|| "0".into());
+            let hi =
+                r.hi.as_ref()
+                    .map(|e| emit_expr_kt(e, 0))
+                    .unwrap_or_else(|| "???".into());
             if r.inclusive {
                 format!("{}..{}", l, hi)
             } else {
@@ -633,10 +719,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
                 };
                 match &arm.body.kind {
                     ExprKind::Block(b) => {
-                        o.push_str(&format!(
-                            "{}    {}{} -> {{\n",
-                            ind, p, g
-                        ));
+                        o.push_str(&format!("{}    {}{} -> {{\n", ind, p, g));
                         o.push_str(&emit_block_kt(b, indent + 2));
                         o.push_str(&format!("{}    }}\n", ind));
                     }
@@ -654,7 +737,12 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::For { label: _, pattern, iter, body } => {
+        ExprKind::For {
+            label: _,
+            pattern,
+            iter,
+            body,
+        } => {
             let mut o = format!(
                 "for ({} in {}) {{\n",
                 kt_pattern(pattern),
@@ -664,13 +752,22 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::While { label: _, cond, body } => {
+        ExprKind::While {
+            label: _,
+            cond,
+            body,
+        } => {
             let mut o = format!("while ({}) {{\n", emit_expr_kt(cond, 0));
             o.push_str(&emit_block_kt(body, indent + 1));
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::WhileLet { label: _, pattern, expr: scrut, body } => {
+        ExprKind::WhileLet {
+            label: _,
+            pattern,
+            expr: scrut,
+            body,
+        } => {
             // while let pat = expr → while (expr matches pat)
             let mut o = format!(
                 "while ({} is {}) {{\n",
@@ -691,7 +788,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::Closure { params, body, ret: _, .. } => {
+        ExprKind::Closure { params, body, .. } => {
             let ps: Vec<String> = params
                 .iter()
                 .filter_map(|p| match &p.kind {
@@ -705,11 +802,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             if let ExprKind::Block(be) = &body.kind {
                 if be.stmts.is_empty() {
                     if let Some(tail) = &be.tail {
-                        return format!(
-                            "{{ {} -> {} }}",
-                            ps.join(", "),
-                            emit_expr_kt(tail, 0)
-                        );
+                        return format!("{{ {} -> {} }}", ps.join(", "), emit_expr_kt(tail, 0));
                     }
                 }
                 let mut o = format!("{{ {} ->\n", ps.join(", "));
@@ -717,11 +810,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
                 o.push_str(&format!("{}}}\n", ind));
                 o
             } else {
-                format!(
-                    "{{ {} -> {} }}",
-                    ps.join(", "),
-                    emit_expr_kt(body, 0)
-                )
+                format!("{{ {} -> {} }}", ps.join(", "), emit_expr_kt(body, 0))
             }
         }
         ExprKind::Return(value) => {
@@ -763,7 +852,11 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
                 emit_expr_kt(elem, 0)
             )
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let name = kt_ident(&path.last().name);
             let fs: Vec<String> = fields
                 .iter()
@@ -785,7 +878,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             } else {
                 String::new()
             };
-            format!("{}({}{}{})", name, fs.join(", "), fs.is_empty().then(|| "" ).unwrap_or(""), spread_str)
+            format!("{}({}{})", name, fs.join(", "), spread_str)
         }
         ExprKind::Tuple(elems) => {
             let es: Vec<String> = elems.iter().map(|e| emit_expr_kt(e, 0)).collect();
@@ -800,11 +893,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
             let mut o = "run {\n".to_string();
             o.push_str(&emit_block_kt(be, indent + 1));
             if let Some(tail) = &be.tail {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_kt(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_kt(tail, 0)));
             }
             o.push_str(&format!("{}}}\n", ind));
             o
@@ -817,16 +906,18 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
         ExprKind::Try(inner) => {
             // Kotlin: try expression
             let inner_str = emit_expr_kt(inner, 0);
-            format!(
-                "try {{ {} }} catch (e: Exception) {{ throw e }}",
-                inner_str
-            )
+            format!("try {{ {} }} catch (e: Exception) {{ throw e }}", inner_str)
         }
         ExprKind::Await(inner) => emit_expr_kt(inner, 0),
         ExprKind::Cast { expr: inner, ty } => {
             format!("{} as {}", emit_expr_kt(inner, 0), kt_type(ty))
         }
-        ExprKind::IfLet { pattern, expr: scrut, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr: scrut,
+            then,
+            else_,
+        } => {
             let mut o = format!(
                 "if ({} is {}) {{\n",
                 emit_expr_kt(scrut, 0),
@@ -849,10 +940,7 @@ pub fn emit_expr_kt(expr: &Expr, indent: usize) -> String {
 fn kt_literal(lit: &Literal) -> String {
     match &lit.kind {
         LiteralKind::Str { value, .. } => {
-            format!(
-                "\"{}\"",
-                value.replace('\\', "\\\\").replace('"', "\\\"")
-            )
+            format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
         }
         LiteralKind::Bool(b) => {
             if *b {
@@ -941,22 +1029,24 @@ fn kt_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| kt_pattern(p))
+                        .map(kt_pattern)
                         .unwrap_or_else(|| kt_ident(&f.name.name));
                     format!("{} = {}", fn_, p)
                 })
                 .collect();
-            format!("{}({}{}{})", n, fs.join(", "), if fs.is_empty() { "" } else { ", " }, "/* .. */")
+            format!(
+                "{}({}{}{})",
+                n,
+                fs.join(", "),
+                if fs.is_empty() { "" } else { ", " },
+                "/* .. */"
+            )
         }
         PatternKind::Tuple { elems, .. } => {
             let es: Vec<String> = elems.iter().map(kt_pattern).collect();
             format!("({})", es.join(", "))
         }
-        PatternKind::Or(elems) => elems
-            .iter()
-            .map(|e| kt_pattern(e))
-            .collect::<Vec<_>>()
-            .join(", "),
+        PatternKind::Or(elems) => elems.iter().map(kt_pattern).collect::<Vec<_>>().join(", "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = kt_pattern(lo);
             let r = kt_pattern(hi);
@@ -993,53 +1083,36 @@ pub fn emit_block_kt(be: &BlockExpr, indent: usize) -> String {
         match stmt {
             Stmt::Let(l) => o.push_str(&format!("{}{}", ind, emit_let_kt(l, 0))),
             Stmt::Item(_) | Stmt::Empty(_) => {}
-            Stmt::Expr { expr, has_semi: _ } => {
-                match &expr.kind {
-                    ExprKind::If { .. }
-                    | ExprKind::Match { .. }
-                    | ExprKind::For { .. }
-                    | ExprKind::While { .. }
-                    | ExprKind::WhileLet { .. }
-                    | ExprKind::Loop { .. }
-                    | ExprKind::Block(_)
-                    | ExprKind::Try(_)
-                    | ExprKind::AsyncBlock { .. }
-                    | ExprKind::IfLet { .. } => {
-                        o.push_str(&format!("{}\n", emit_expr_kt(expr, indent)));
-                    }
-                    ExprKind::Return(_) => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            emit_expr_kt(expr, 0)
-                        ));
-                    }
-                    _ => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            emit_expr_kt(expr, 0)
-                        ));
-                    }
+            Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+                ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::For { .. }
+                | ExprKind::While { .. }
+                | ExprKind::WhileLet { .. }
+                | ExprKind::Loop { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Try(_)
+                | ExprKind::AsyncBlock { .. }
+                | ExprKind::IfLet { .. } => {
+                    o.push_str(&format!("{}\n", emit_expr_kt(expr, indent)));
                 }
-            }
+                ExprKind::Return(_) => {
+                    o.push_str(&format!("{}{}\n", ind, emit_expr_kt(expr, 0)));
+                }
+                _ => {
+                    o.push_str(&format!("{}{}\n", ind, emit_expr_kt(expr, 0)));
+                }
+            },
         }
     }
     if let Some(tail) = &be.tail {
         match &tail.kind {
-            ExprKind::If { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Block(_) => {
+            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
                 // These are expression forms that can be the last expression in a block
-                o.push_str(&format!("{}", emit_expr_kt(tail, indent)));
-
+                o.push_str(&emit_expr_kt(tail, indent).to_string());
             }
             _ => {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_kt(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_kt(tail, 0)));
             }
         }
     }
@@ -1080,23 +1153,21 @@ pub fn emit_stmt_kt(stmt: &Stmt, indent: usize) -> String {
             format!("{}{}", ind, emit_let_kt(l, 0))
         }
         Stmt::Item(_) | Stmt::Empty(_) => String::new(),
-        Stmt::Expr { expr, has_semi: _ } => {
-            match &expr.kind {
-                ExprKind::If { .. }
-                | ExprKind::Match { .. }
-                | ExprKind::For { .. }
-                | ExprKind::While { .. }
-                | ExprKind::WhileLet { .. }
-                | ExprKind::Loop { .. }
-                | ExprKind::Block(_)
-                | ExprKind::Try(_)
-                | ExprKind::AsyncBlock { .. }
-                | ExprKind::IfLet { .. } => emit_expr_kt(expr, indent) + "\n",
-                _ => {
-                    let ind = "    ".repeat(indent);
-                    format!("{}{}\n", ind, emit_expr_kt(expr, 0))
-                }
+        Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+            ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::For { .. }
+            | ExprKind::While { .. }
+            | ExprKind::WhileLet { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Try(_)
+            | ExprKind::AsyncBlock { .. }
+            | ExprKind::IfLet { .. } => emit_expr_kt(expr, indent) + "\n",
+            _ => {
+                let ind = "    ".repeat(indent);
+                format!("{}{}\n", ind, emit_expr_kt(expr, 0))
             }
-        }
+        },
     }
 }

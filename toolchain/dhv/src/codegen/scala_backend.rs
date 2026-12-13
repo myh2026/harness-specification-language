@@ -21,7 +21,10 @@ impl CodegenBackend for ScalaBackend {
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
         let mut out = String::new();
-        out.push_str(&format!("// {}\n", crate::sourcemap::generated_header("scala")));
+        out.push_str(&format!(
+            "// {}\n",
+            crate::sourcemap::generated_header("scala")
+        ));
         out.push_str("// HSL-generated Scala 3 code — do not edit manually\n\n");
 
         match item {
@@ -50,14 +53,56 @@ impl CodegenBackend for ScalaBackend {
 // ───────0──────────────────────────────────────────────
 
 const SC_KW: &[&str] = &[
-    "abstract", "case", "class", "def", "do", "else", "extends", "false",
-    "final", "for", "if", "implicit", "import", "lazy", "match", "new",
-    "null", "object", "override", "package", "private", "protected", "return",
-    "sealed", "super", "this", "throw", "trait", "true", "try", "type",
-    "val", "var", "while", "with", "yield",
+    "abstract",
+    "case",
+    "class",
+    "def",
+    "do",
+    "else",
+    "extends",
+    "false",
+    "final",
+    "for",
+    "if",
+    "implicit",
+    "import",
+    "lazy",
+    "match",
+    "new",
+    "null",
+    "object",
+    "override",
+    "package",
+    "private",
+    "protected",
+    "return",
+    "sealed",
+    "super",
+    "this",
+    "throw",
+    "trait",
+    "true",
+    "try",
+    "type",
+    "val",
+    "var",
+    "while",
+    "with",
+    "yield",
     // Scala 3 keywords
-    "given", "using", "enum", "then", "end", "extension", "inline",
-    "opaque", "open", "transparent", "export", "as", "derives",
+    "given",
+    "using",
+    "enum",
+    "then",
+    "end",
+    "extension",
+    "inline",
+    "opaque",
+    "open",
+    "transparent",
+    "export",
+    "as",
+    "derives",
 ];
 
 fn sc_ident(s: &str) -> String {
@@ -112,8 +157,7 @@ fn sc_type(ty: &Type) -> String {
                 "Vec" => format!(
                     "List[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sc_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -124,16 +168,14 @@ fn sc_type(ty: &Type) -> String {
                 "HashSet" | "BTreeSet" => format!(
                     "Set[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sc_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
                 "Option" => format!(
                     "Option[{}]",
                     pt.generic_args
-                        .iter()
-                        .next()
+                        .first()
                         .map(sc_generic_arg)
                         .unwrap_or_else(|| "Any".into())
                 ),
@@ -229,7 +271,10 @@ fn sc_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         }
         "fold" => {
             if args_str.len() == 2 {
-                Some(format!("{}.foldLeft({})({})", receiver, args_str[0], args_str[1]))
+                Some(format!(
+                    "{}.foldLeft({})({})",
+                    receiver, args_str[0], args_str[1]
+                ))
             } else {
                 None
             }
@@ -305,7 +350,10 @@ fn sc_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         }
         "replace" => {
             if args_str.len() == 2 {
-                Some(format!("{}.replace({}, {})", receiver, args_str[0], args_str[1]))
+                Some(format!(
+                    "{}.replace({}, {})",
+                    receiver, args_str[0], args_str[1]
+                ))
             } else {
                 None
             }
@@ -317,7 +365,10 @@ fn sc_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         "unwrap" | "get" => Some(format!("{}.get", receiver)),
         "expect" => {
             if args_str.len() == 1 {
-                Some(format!("{}.get.orElse(throw new RuntimeException({}))", receiver, args_str[0]))
+                Some(format!(
+                    "{}.get.orElse(throw new RuntimeException({}))",
+                    receiver, args_str[0]
+                ))
             } else {
                 Some(format!("{}.get", receiver))
             }
@@ -343,7 +394,10 @@ fn sc_std_method(receiver: &str, method: &str, args: &[Expr]) -> Option<String> 
         // Map methods
         "insert" | "updated" => {
             if args_str.len() == 2 {
-                Some(format!("{}.updated({}, {})", receiver, args_str[0], args_str[1]))
+                Some(format!(
+                    "{}.updated({}, {})",
+                    receiver, args_str[0], args_str[1]
+                ))
             } else {
                 None
             }
@@ -412,9 +466,12 @@ fn sc_enum(e: &EnumDef) -> String {
         .any(|v| !matches!(&v.fields, StructKind::Unit));
     if !has_data {
         // 简单枚举 → sealed abstract class + case object
-        let mut o = format!("sealed abstract class {}
+        let mut o = format!(
+            "sealed abstract class {}
 
-", name);
+",
+            name
+        );
         for v in &e.variants {
             let vn = sc_ident(&v.name.name);
             o.push_str(&format!("case object {} extends {}\n\n", vn, name));
@@ -422,17 +479,17 @@ fn sc_enum(e: &EnumDef) -> String {
         o
     } else {
         // 带数据的枚举 → sealed abstract class + case class
-        let mut o = format!("sealed abstract class {}
+        let mut o = format!(
+            "sealed abstract class {}
 
-", name);
+",
+            name
+        );
         for v in &e.variants {
             let vn = sc_ident(&v.name.name);
             match &v.fields {
                 StructKind::Unit => {
-                    o.push_str(&format!(
-                        "case object {} extends {}\n\n",
-                        vn, name
-                    ));
+                    o.push_str(&format!("case object {} extends {}\n\n", vn, name));
                 }
                 StructKind::Named(fields) => {
                     let fs: Vec<String> = fields
@@ -528,12 +585,7 @@ fn sc_fn(f: &FnDef) -> String {
     if f.is_async {
         o.push_str("// async ");
     }
-    o.push_str(&format!(
-        "def {}({}){} = {{\n",
-        name,
-        ps.join(", "),
-        ret
-    ));
+    o.push_str(&format!("def {}({}){} = {{\n", name, ps.join(", "), ret));
     if let Some(body) = &f.body {
         o.push_str(&emit_block_sc(body, 1));
     }
@@ -543,10 +595,7 @@ fn sc_fn(f: &FnDef) -> String {
 
 fn sc_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
     let _gn = sc_ident(&g.name.name);
-    let mut o = format!(
-        "// graph {} -- scale: {:?}\n",
-        g.name.name, ctx.scale
-    );
+    let mut o = format!("// graph {} -- scale: {:?}\n", g.name.name, ctx.scale);
     o.push_str("@main def main(): Unit = {\n");
     for gs in &g.body {
         match gs {
@@ -556,20 +605,10 @@ fn sc_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
                 sc_type(&n.ty)
             )),
             GraphStmt::Edge(e) => {
-                let ep: Vec<String> = e
-                    .endpoints
-                    .iter()
-                    .map(|p| p.last().name.clone())
-                    .collect();
-                o.push_str(&format!(
-                    "  // edge: {}\n",
-                    ep.join(" -> ")
-                ));
+                let ep: Vec<String> = e.endpoints.iter().map(|p| p.last().name.clone()).collect();
+                o.push_str(&format!("  // edge: {}\n", ep.join(" -> ")));
             }
-            GraphStmt::Let(l) => o.push_str(&format!(
-                "  {}",
-                emit_let_sc(l, 0)
-            )),
+            GraphStmt::Let(l) => o.push_str(&format!("  {}", emit_let_sc(l, 0))),
             GraphStmt::Stmt(s) => o.push_str(&emit_stmt_sc(s, 1)),
             GraphStmt::Item(_) => {}
         }
@@ -579,11 +618,7 @@ fn sc_graph(g: &GraphDef, ctx: &CodegenContext) -> String {
 }
 
 fn sc_impl(imp: &ImplDef) -> String {
-    let tn = imp
-        .trait_ty
-        .as_ref()
-        .map(|t| sc_type(t))
-        .unwrap_or_default();
+    let tn = imp.trait_ty.as_ref().map(sc_type).unwrap_or_default();
     let sn = sc_type(&imp.self_ty);
     let mut o = if !tn.is_empty() {
         format!("class {} extends {} {{\n", sn, tn)
@@ -600,12 +635,7 @@ fn sc_impl(imp: &ImplDef) -> String {
                     .map(|t| format!(": {}", sc_type(t)))
                     .unwrap_or_default();
                 let ps: Vec<String> = f.params.iter().filter_map(sc_param).collect();
-                o.push_str(&format!(
-                    "  def {}({}){} = {{\n",
-                    fn_,
-                    ps.join(", "),
-                    r
-                ));
+                o.push_str(&format!("  def {}({}){} = {{\n", fn_, ps.join(", "), r));
                 if let Some(body) = &f.body {
                     o.push_str(&emit_block_sc(body, 2));
                 }
@@ -664,11 +694,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             sc_binop(op),
             emit_expr_sc(rhs, 0)
         ),
-        ExprKind::Unary { op, operand } => format!(
-            "{}{}",
-            sc_unop(op),
-            emit_expr_sc(operand, 0)
-        ),
+        ExprKind::Unary { op, operand } => format!("{}{}", sc_unop(op), emit_expr_sc(operand, 0)),
         ExprKind::Call { callee, args } => {
             // Check for println! / format! macros (represented as Path calls)
             let callee_str = if let ExprKind::Path(p) = &callee.kind {
@@ -682,7 +708,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                         "println()".into()
                     } else if args.len() == 1 {
                         if let ExprKind::Literal(lit) = &args[0].kind {
-                            if let LiteralKind::Str { value: _, .. } = &lit.kind {
+                            if let LiteralKind::Str { .. } = &lit.kind {
                                 // println!("text") -> println("text")
                                 return format!("println({})", sc_literal(lit));
                             }
@@ -690,14 +716,26 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                         format!("println({})", emit_expr_sc(&args[0], 0))
                     } else {
                         // Multiple args: use string interpolation
-                        format!("println({})", args.iter().map(|a| emit_expr_sc(a, 0)).collect::<Vec<_>>().join(" + "))
+                        format!(
+                            "println({})",
+                            args.iter()
+                                .map(|a| emit_expr_sc(a, 0))
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        )
                     }
                 }
                 Some("eprintln") => {
                     if args.is_empty() {
                         "System.err.println()".into()
                     } else {
-                        format!("System.err.println({})", args.iter().map(|a| emit_expr_sc(a, 0)).collect::<Vec<_>>().join(" + "))
+                        format!(
+                            "System.err.println({})",
+                            args.iter()
+                                .map(|a| emit_expr_sc(a, 0))
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        )
                     }
                 }
                 Some("format") => {
@@ -710,7 +748,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                         }
                     }
                     let as_ = args.iter().map(|a| emit_expr_sc(a, 0)).collect::<Vec<_>>();
-                    format!("{}", as_.join(" + "))
+                    as_.join(" + ").to_string()
                 }
                 Some("vec") => {
                     let as_ = args.iter().map(|a| emit_expr_sc(a, 0)).collect::<Vec<_>>();
@@ -723,16 +761,19 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                         "throw new RuntimeException()".into()
                     }
                 }
-                Some("todo") | Some("unimplemented") => {
-                    "???".into()
-                }
+                Some("todo") | Some("unimplemented") => "???".into(),
                 _ => {
                     let as_ = args.iter().map(|a| emit_expr_sc(a, 0)).collect::<Vec<_>>();
                     format!("{}({})", emit_expr_sc(callee, 0), as_.join(", "))
                 }
             }
         }
-        ExprKind::MethodCall { receiver, method, generic_args: _, args } => {
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            generic_args: _,
+            args,
+        } => {
             let mn = &method.name;
             let recv_str = emit_expr_sc(receiver, 0);
             // Check std method mapping
@@ -780,16 +821,14 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             }
         }
         ExprKind::Range(r) => {
-            let l = r
-                .lo
-                .as_ref()
-                .map(|e| emit_expr_sc(e, 0))
-                .unwrap_or_else(|| "0".into());
-            let hi = r
-                .hi
-                .as_ref()
-                .map(|e| emit_expr_sc(e, 0))
-                .unwrap_or_else(|| "???".into());
+            let l =
+                r.lo.as_ref()
+                    .map(|e| emit_expr_sc(e, 0))
+                    .unwrap_or_else(|| "0".into());
+            let hi =
+                r.hi.as_ref()
+                    .map(|e| emit_expr_sc(e, 0))
+                    .unwrap_or_else(|| "???".into());
             if r.inclusive {
                 format!("{} to {}", l, hi)
             } else {
@@ -843,10 +882,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                 };
                 match &arm.body.kind {
                     ExprKind::Block(b) => {
-                        o.push_str(&format!(
-                            "{}  case {}{} =>\n",
-                            ind, p, g
-                        ));
+                        o.push_str(&format!("{}  case {}{} =>\n", ind, p, g));
                         o.push_str(&emit_block_sc(b, indent + 2));
                     }
                     _ => {
@@ -863,7 +899,12 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::For { label: _, pattern, iter, body } => {
+        ExprKind::For {
+            label: _,
+            pattern,
+            iter,
+            body,
+        } => {
             let mut o = format!(
                 "for ({} <- {}) {{\n",
                 sc_pattern(pattern),
@@ -873,13 +914,22 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::While { label: _, cond, body } => {
+        ExprKind::While {
+            label: _,
+            cond,
+            body,
+        } => {
             let mut o = format!("while ({}) {{\n", emit_expr_sc(cond, 0));
             o.push_str(&emit_block_sc(body, indent + 1));
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::WhileLet { label: _, pattern, expr: scrut, body } => {
+        ExprKind::WhileLet {
+            label: _,
+            pattern,
+            expr: scrut,
+            body,
+        } => {
             // while let pat = expr → while (expr match { case pat => true; case _ => false })
             let mut o = format!(
                 "while ({} match {{ case {} => true; case _ => false }}) {{\n",
@@ -900,7 +950,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::Closure { params, body, ret: _, .. } => {
+        ExprKind::Closure { params, body, .. } => {
             let ps: Vec<String> = params
                 .iter()
                 .filter_map(|p| match &p.kind {
@@ -914,11 +964,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             if let ExprKind::Block(be) = &body.kind {
                 if be.stmts.is_empty() {
                     if let Some(tail) = &be.tail {
-                        return format!(
-                            "({} => {})",
-                            ps.join(", "),
-                            emit_expr_sc(tail, 0)
-                        );
+                        return format!("({} => {})", ps.join(", "), emit_expr_sc(tail, 0));
                     }
                 }
                 let mut o = format!("({} =>\n", ps.join(", "));
@@ -926,11 +972,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                 o.push_str(&format!("{} )\n", ind));
                 o
             } else {
-                format!(
-                    "({} => {})",
-                    ps.join(", "),
-                    emit_expr_sc(body, 0)
-                )
+                format!("({} => {})", ps.join(", "), emit_expr_sc(body, 0))
             }
         }
         ExprKind::Return(value) => {
@@ -973,7 +1015,11 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                 emit_expr_sc(elem, 0)
             )
         }
-        ExprKind::Struct { path, fields, spread } => {
+        ExprKind::Struct {
+            path,
+            fields,
+            spread,
+        } => {
             let name = sc_ident(&path.last().name);
             let fs: Vec<String> = fields
                 .iter()
@@ -995,7 +1041,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             } else {
                 String::new()
             };
-            format!("{}({}{}{})", name, fs.join(", "), if fs.is_empty() { "" } else { "" }, spread_str)
+            format!("{}({}{})", name, fs.join(", "), spread_str)
         }
         ExprKind::Tuple(elems) => {
             let es: Vec<String> = elems.iter().map(|e| emit_expr_sc(e, 0)).collect();
@@ -1008,11 +1054,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             let mut o = "{\n".to_string();
             o.push_str(&emit_block_sc(be, indent + 1));
             if let Some(tail) = &be.tail {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_sc(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_sc(tail, 0)));
             }
             o.push_str(&format!("{}}}", ind));
             o
@@ -1022,11 +1064,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             o.push_str("{\n");
             o.push_str(&emit_block_sc(body, indent + 1));
             if let Some(tail) = &body.tail {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_sc(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_sc(tail, 0)));
             }
             o.push_str(&format!("{}}}", ind));
             o
@@ -1034,19 +1072,24 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
         ExprKind::Try(inner) => {
             // Scala: try/catch - wrap in Try for error propagation
             let inner_str = emit_expr_sc(inner, 0);
-            format!(
-                "scala.util.Try({}).toOption",
-                inner_str
-            )
+            format!("scala.util.Try({}).toOption", inner_str)
         }
         ExprKind::Await(inner) => {
             // Scala: Await.result for Future
-            format!("scala.concurrent.Await.result({}, scala.concurrent.duration.Duration.Inf)", emit_expr_sc(inner, 0))
+            format!(
+                "scala.concurrent.Await.result({}, scala.concurrent.duration.Duration.Inf)",
+                emit_expr_sc(inner, 0)
+            )
         }
         ExprKind::Cast { expr: inner, ty } => {
             format!("{}.asInstanceOf[{}]", emit_expr_sc(inner, 0), sc_type(ty))
         }
-        ExprKind::IfLet { pattern, expr: scrut, then, else_ } => {
+        ExprKind::IfLet {
+            pattern,
+            expr: scrut,
+            then,
+            else_,
+        } => {
             // if let pat = expr → expr match { case pat => ... } or scala.util.Using
             let mut o = format!(
                 "{} match {{\n  case {} =>\n",
@@ -1055,20 +1098,13 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             );
             o.push_str(&emit_block_sc(then, indent + 2));
             if let Some(els) = else_ {
-                o.push_str(&format!(
-                    "{}  case _ =>\n",
-                    ind
-                ));
+                o.push_str(&format!("{}  case _ =>\n", ind));
                 match &els.kind {
                     ExprKind::Block(b) => {
                         o.push_str(&emit_block_sc(b, indent + 2));
                     }
                     _ => {
-                        o.push_str(&format!(
-                            "{}    {}\n",
-                            ind,
-                            emit_expr_sc(els, 0)
-                        ));
+                        o.push_str(&format!("{}    {}\n", ind, emit_expr_sc(els, 0)));
                     }
                 }
             }
@@ -1092,7 +1128,10 @@ fn sc_literal(lit: &Literal) -> String {
         LiteralKind::Str { value, .. } => {
             format!(
                 "\"{}\"",
-                value.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
+                value
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('$', "\\$")
             )
         }
         LiteralKind::Bool(b) => {
@@ -1147,9 +1186,9 @@ fn sc_format_string(fmt: &str, args: &[Expr]) -> String {
             result.push('}');
         } else if c == '}' && chars.peek() == Some(&'}') {
             chars.next();
-            result.push_str("}");
+            result.push('}');
         } else if c == '}' {
-            result.push_str("}");
+            result.push('}');
         } else {
             result.push(c);
         }
@@ -1213,7 +1252,7 @@ fn sc_pattern(pat: &Pattern) -> String {
                     let p = f
                         .pattern
                         .as_ref()
-                        .map(|p| sc_pattern(p))
+                        .map(sc_pattern)
                         .unwrap_or_else(|| sc_ident(&f.name.name));
                     format!("{} = {}", fn_, p)
                 })
@@ -1228,11 +1267,7 @@ fn sc_pattern(pat: &Pattern) -> String {
             let es: Vec<String> = elems.iter().map(sc_pattern).collect();
             format!("({})", es.join(", "))
         }
-        PatternKind::Or(elems) => elems
-            .iter()
-            .map(|e| sc_pattern(e))
-            .collect::<Vec<_>>()
-            .join(" | "),
+        PatternKind::Or(elems) => elems.iter().map(sc_pattern).collect::<Vec<_>>().join(" | "),
         PatternKind::Range { lo, hi, inclusive } => {
             let l = sc_pattern(lo);
             let r = sc_pattern(hi);
@@ -1269,51 +1304,35 @@ pub fn emit_block_sc(be: &BlockExpr, indent: usize) -> String {
         match stmt {
             Stmt::Let(l) => o.push_str(&format!("{}{}", ind, emit_let_sc(l, 0))),
             Stmt::Item(_) | Stmt::Empty(_) => {}
-            Stmt::Expr { expr, has_semi: _ } => {
-                match &expr.kind {
-                    ExprKind::If { .. }
-                    | ExprKind::Match { .. }
-                    | ExprKind::For { .. }
-                    | ExprKind::While { .. }
-                    | ExprKind::WhileLet { .. }
-                    | ExprKind::Loop { .. }
-                    | ExprKind::Block(_)
-                    | ExprKind::Try(_)
-                    | ExprKind::AsyncBlock { .. }
-                    | ExprKind::IfLet { .. } => {
-                        o.push_str(&format!("{}\n", emit_expr_sc(expr, indent)));
-                    }
-                    ExprKind::Return(_) => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            emit_expr_sc(expr, 0)
-                        ));
-                    }
-                    _ => {
-                        o.push_str(&format!(
-                            "{}{}\n",
-                            ind,
-                            emit_expr_sc(expr, 0)
-                        ));
-                    }
+            Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+                ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::For { .. }
+                | ExprKind::While { .. }
+                | ExprKind::WhileLet { .. }
+                | ExprKind::Loop { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Try(_)
+                | ExprKind::AsyncBlock { .. }
+                | ExprKind::IfLet { .. } => {
+                    o.push_str(&format!("{}\n", emit_expr_sc(expr, indent)));
                 }
-            }
+                ExprKind::Return(_) => {
+                    o.push_str(&format!("{}{}\n", ind, emit_expr_sc(expr, 0)));
+                }
+                _ => {
+                    o.push_str(&format!("{}{}\n", ind, emit_expr_sc(expr, 0)));
+                }
+            },
         }
     }
     if let Some(tail) = &be.tail {
         match &tail.kind {
-            ExprKind::If { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Block(_) => {
-                o.push_str(&format!("{}", emit_expr_sc(tail, indent)));
+            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
+                o.push_str(&emit_expr_sc(tail, indent).to_string());
             }
             _ => {
-                o.push_str(&format!(
-                    "{}{}\n",
-                    ind,
-                    emit_expr_sc(tail, 0)
-                ));
+                o.push_str(&format!("{}{}\n", ind, emit_expr_sc(tail, 0)));
             }
         }
     }
@@ -1354,23 +1373,21 @@ pub fn emit_stmt_sc(stmt: &Stmt, indent: usize) -> String {
             format!("{}{}", ind, emit_let_sc(l, 0))
         }
         Stmt::Item(_) | Stmt::Empty(_) => String::new(),
-        Stmt::Expr { expr, has_semi: _ } => {
-            match &expr.kind {
-                ExprKind::If { .. }
-                | ExprKind::Match { .. }
-                | ExprKind::For { .. }
-                | ExprKind::While { .. }
-                | ExprKind::WhileLet { .. }
-                | ExprKind::Loop { .. }
-                | ExprKind::Block(_)
-                | ExprKind::Try(_)
-                | ExprKind::AsyncBlock { .. }
-                | ExprKind::IfLet { .. } => emit_expr_sc(expr, indent) + "\n",
-                _ => {
-                    let ind = "  ".repeat(indent);
-                    format!("{}{}\n", ind, emit_expr_sc(expr, 0))
-                }
+        Stmt::Expr { expr, has_semi: _ } => match &expr.kind {
+            ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::For { .. }
+            | ExprKind::While { .. }
+            | ExprKind::WhileLet { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Try(_)
+            | ExprKind::AsyncBlock { .. }
+            | ExprKind::IfLet { .. } => emit_expr_sc(expr, indent) + "\n",
+            _ => {
+                let ind = "  ".repeat(indent);
+                format!("{}{}\n", ind, emit_expr_sc(expr, 0))
             }
-        }
+        },
     }
 }

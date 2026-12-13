@@ -1,0 +1,369 @@
+// ============================================================================
+// zcode/zcode.hsl — 编码型 Agent（ZCode 形态）的完整 HSL 规格
+// ----------------------------------------------------------------------------
+// 复现一个 CLI 编码助手 harness 的核心循环：
+//   planner ──on Action::Tool──> sandbox ──on Action::Done──> verifier
+//   verifier ──on Action::Plan──> planner
+// （条件环拓扑：G3 环上每条边都带 guard）
+//
+// 与 dsh（对话型）、sentry（事故分诊型）并列的第三个完整 harness：
+// 工具调用是结构化枚举（读 / 写 / 改 / 执行），沙箱是唯一执行者，
+// 预算（回合 / bash 次数）在 graph 内逐轮结算。
+//
+// 文法覆盖：struct / enum（数据变体）/ trait + impl Trait for Type /
+//           impl 固有方法 / const / 多分支 fn / graph（node + 条件边 +
+//           AgentLoop + 穷尽 match + ? 传播）/ 六个静态资源块 /
+//           scale = microkernel / project{} 多语言投射（32 编程语言 + 6 静态格式）
+// ============================================================================
+
+const MAX_TURNS: i64 = 24;
+const MAX_BASH: i64 = 12;
+
+struct Prompt {
+    system: String,
+    user: String,
+}
+
+struct ToolResult {
+    tool: String,
+    output: String,
+    ok: bool,
+}
+
+struct Sandbox {
+    root: String,
+    read_only: bool,
+}
+
+struct SessionStats {
+    turns: i64,
+    tool_calls: i64,
+    bash_calls: i64,
+    failures: i64,
+}
+
+enum ToolCall {
+    Read { path: String },
+    Write { path: String, content: String },
+    Edit { path: String, old_text: String, new_text: String },
+    Bash { command: String },
+}
+
+enum Action {
+    Tool { call: ToolCall },
+    Done { summary: String },
+    Plan { steps: Vec<String> },
+}
+
+enum ZcodeError {
+    // 变体名带 Error 后缀：Python 后端把和类型变体投射为继承基类的异常类，
+    // ruff 的 N818（异常类名必须以 Error 结尾）对 `Protocol` / `Budget` 会报错
+    ProtocolError { message: String },
+    BudgetError { limit: String },
+}
+
+trait Executor {
+    fn run(self, call: ToolCall) -> Result<ToolResult, ZcodeError>;
+}
+
+impl Prompt {
+    fn total_len(self) -> i64 {
+        self.system.len() + self.user.len()
+    }
+}
+
+impl Sandbox {
+    fn new(root: String) -> Sandbox {
+        Sandbox { root, read_only: false }
+    }
+}
+
+impl Executor for Sandbox {
+    fn run(self, call: ToolCall) -> Result<ToolResult, ZcodeError> {
+        match call {
+            ToolCall::Read { path } => Ok(ToolResult {
+                tool: String::from("read"),
+                output: format!("{} under {}", path, self.root),
+                ok: true,
+            }),
+            ToolCall::Write { path, content } => Ok(ToolResult {
+                tool: String::from("write"),
+                output: format!("{} <- {} chars", path, content.len()),
+                ok: self.read_only == false,
+            }),
+            ToolCall::Edit { path, old_text, new_text } => Ok(ToolResult {
+                tool: String::from("edit"),
+                output: format!("{}: {} -> {}", path, old_text.len(), new_text.len()),
+                ok: true,
+            }),
+            ToolCall::Bash { command } => Ok(ToolResult {
+                tool: String::from("bash"),
+                output: command,
+                ok: true,
+            }),
+        }
+    }
+}
+
+fn parse_action(raw: String) -> Action {
+    if raw == String::from("done") {
+        Action::Done { summary: String::from("[zcode] 任务完成") }
+    } else if raw == String::from("plan") {
+        Action::Plan { steps: vec![String::from("inspect"), String::from("patch"), String::from("verify")] }
+    } else {
+        Action::Tool { call: ToolCall::Read { path: raw } }
+    }
+}
+
+fn clamp_turns(turns: i64, lo: i64, hi: i64) -> i64 {
+    if turns < lo {
+        lo
+    } else if turns > hi {
+        hi
+    } else {
+        turns
+    }
+}
+
+fn summarize(results: Vec<ToolResult>) -> String {
+    let mut ok_count: i64 = 0;
+    for r in results {
+        if r.ok {
+            ok_count = ok_count + 1;
+        }
+    }
+    format!("{} / {} 工具调用成功", ok_count, results.len())
+}
+
+graph Zcode(mut turns: i64) -> Result<i64, ZcodeError> {
+    node planner: Prompt = Prompt { system: String::from("plan"), user: String::from("fix the failing test") };
+    node sandbox: Sandbox = Sandbox::new(String::from("."));
+    node verifier: Sandbox = Sandbox::new(String::from("."));
+    let budget: i64 = clamp_turns(MAX_TURNS, 1, 24);
+
+    // 条件环（G3：每条边都带 on Guard）
+    edge planner  -> sandbox  on Action::Tool;
+    edge sandbox  -> verifier on Action::Done;
+    edge verifier -> planner  on Action::Plan;
+
+    loop {
+        if turns >= budget {
+            break;
+        }
+        let action = parse_action(String::from("done"));
+        match action {
+            Action::Tool { call } => {
+                let result = sandbox.run(call)?;
+                turns = turns + 1;
+                println!("[zcode] {} -> {}", result.tool, result.output);
+                continue;
+            },
+            Action::Plan { steps } => {
+                turns = turns + 1;
+                println!("[zcode] plan: {} steps · prompt={}", steps.len(), planner.total_len());
+                continue;
+            },
+            Action::Done { summary } => {
+                println!("[zcode] {}", summary);
+                break;
+            },
+        }
+    }
+    Ok(turns)
+}
+
+// ── 静态资源：同一份 zcode 配置语义，各自写成目标格式的合法内容 ──
+block zcode_config {
+    agent:
+      name: ZCode
+      version: 1
+      max_turns: {{MAX_TURNS}}
+      max_bash: {{MAX_BASH}}
+      languages: 38
+}
+
+block zcode_config_json {
+    {
+      "agent": "ZCode",
+      "max_turns": {{MAX_TURNS}},
+      "max_bash": {{MAX_BASH}}
+    }
+}
+
+block zcode_config_toml {
+    [agent]
+    name = "ZCode"
+    max_turns = {{MAX_TURNS}}
+    max_bash = {{MAX_BASH}}
+}
+
+block zcode_config_ini {
+    [agent]
+    name=ZCode
+    max_turns={{MAX_TURNS}}
+    max_bash={{MAX_BASH}}
+}
+
+block zcode_config_xml {
+    <agent>
+      <name>ZCode</name>
+      <max_turns>{{MAX_TURNS}}</max_turns>
+      <max_bash>{{MAX_BASH}}</max_bash>
+    </agent>
+}
+
+block zcode_readme {
+    # ZCode
+
+    编码型 Agent harness：planner -> sandbox -> verifier 的条件环，
+    工具调用是结构化枚举，预算（回合 / bash 次数）逐轮结算。
+}
+
+scale = microkernel;
+
+project {
+    // ── Prompt：铺进全部 32 个编程语言 ──
+    Prompt          -> "gen/python/prompt.py" : python,
+    Prompt          -> "gen/typescript/prompt.ts" : typescript,
+    Prompt          -> "gen/rust/prompt.rs" : rust,
+    Prompt          -> "gen/go/prompt.go" : go,
+    Prompt          -> "gen/java/Prompt.java" : java,
+    Prompt          -> "gen/ruby/prompt.rb" : ruby,
+    Prompt          -> "gen/elixir/prompt.ex" : elixir,
+    Prompt          -> "gen/erlang/prompt.erl" : erlang,
+    Prompt          -> "gen/javascript/prompt.js" : javascript,
+    Prompt          -> "gen/cpp/prompt.cpp" : cpp,
+    Prompt          -> "gen/csharp/Prompt.cs" : csharp,
+    Prompt          -> "gen/kotlin/Prompt.kt" : kotlin,
+    Prompt          -> "gen/swift/Prompt.swift" : swift,
+    Prompt          -> "gen/scala/Prompt.scala" : scala,
+    Prompt          -> "gen/dart/prompt.dart" : dart,
+    Prompt          -> "gen/groovy/prompt.groovy" : groovy,
+    Prompt          -> "gen/php/prompt.php" : php,
+    Prompt          -> "gen/lua/prompt.lua" : lua,
+    Prompt          -> "gen/perl/Prompt.pl" : perl,
+    Prompt          -> "gen/bash/prompt.sh" : bash,
+    Prompt          -> "gen/powershell/prompt.ps1" : powershell,
+    Prompt          -> "gen/r/prompt.R" : r,
+    Prompt          -> "gen/julia/prompt.jl" : julia,
+    Prompt          -> "gen/haskell/Prompt.hs" : haskell,
+    Prompt          -> "gen/ocaml/Prompt.ml" : ocaml,
+    Prompt          -> "gen/fsharp/Prompt.fs" : fsharp,
+    Prompt          -> "gen/zig/prompt.zig" : zig,
+    Prompt          -> "gen/nim/prompt.nim" : nim,
+    Prompt          -> "gen/crystal/prompt.cr" : crystal,
+    Prompt          -> "gen/d/prompt.d" : d,
+    Prompt          -> "gen/vb/Prompt.vb" : vb,
+    Prompt          -> "gen/objectivec/Prompt.m" : objectivec,
+
+    // ── python：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/python/tool_result.py" : python,
+    Sandbox         -> "gen/python/sandbox.py" : python,
+    ToolCall        -> "gen/python/tool_call.py" : python,
+    Action          -> "gen/python/action.py" : python,
+    ZcodeError      -> "gen/python/zcode_error.py" : python,
+    Executor        -> "gen/python/executor.py" : python,
+    parse_action    -> "gen/python/parse_action.py" : python,
+    clamp_turns     -> "gen/python/clamp_turns.py" : python,
+    summarize       -> "gen/python/summarize.py" : python,
+
+    // ── typescript：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/typescript/tool_result.ts" : typescript,
+    Sandbox         -> "gen/typescript/sandbox.ts" : typescript,
+    ToolCall        -> "gen/typescript/tool_call.ts" : typescript,
+    Action          -> "gen/typescript/action.ts" : typescript,
+    ZcodeError      -> "gen/typescript/zcode_error.ts" : typescript,
+    Executor        -> "gen/typescript/executor.ts" : typescript,
+    parse_action    -> "gen/typescript/parse_action.ts" : typescript,
+    clamp_turns     -> "gen/typescript/clamp_turns.ts" : typescript,
+    summarize       -> "gen/typescript/summarize.ts" : typescript,
+
+    // ── rust：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/rust/tool_result.rs" : rust,
+    Sandbox         -> "gen/rust/sandbox.rs" : rust,
+    ToolCall        -> "gen/rust/tool_call.rs" : rust,
+    Action          -> "gen/rust/action.rs" : rust,
+    ZcodeError      -> "gen/rust/zcode_error.rs" : rust,
+    Executor        -> "gen/rust/executor.rs" : rust,
+    parse_action    -> "gen/rust/parse_action.rs" : rust,
+    clamp_turns     -> "gen/rust/clamp_turns.rs" : rust,
+    summarize       -> "gen/rust/summarize.rs" : rust,
+
+    // ── go：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/go/tool_result.go" : go,
+    Sandbox         -> "gen/go/sandbox.go" : go,
+    ToolCall        -> "gen/go/tool_call.go" : go,
+    Action          -> "gen/go/action.go" : go,
+    ZcodeError      -> "gen/go/zcode_error.go" : go,
+    Executor        -> "gen/go/executor.go" : go,
+    parse_action    -> "gen/go/parse_action.go" : go,
+    clamp_turns     -> "gen/go/clamp_turns.go" : go,
+    summarize       -> "gen/go/summarize.go" : go,
+
+    // ── java：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/java/ToolResult.java" : java,
+    Sandbox         -> "gen/java/Sandbox.java" : java,
+    ToolCall        -> "gen/java/ToolCall.java" : java,
+    Action          -> "gen/java/Action.java" : java,
+    ZcodeError      -> "gen/java/ZcodeError.java" : java,
+    Executor        -> "gen/java/Executor.java" : java,
+    parse_action    -> "gen/java/ParseAction.java" : java,
+    clamp_turns     -> "gen/java/ClampTurns.java" : java,
+    summarize       -> "gen/java/Summarize.java" : java,
+
+    // ── ruby：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/ruby/tool_result.rb" : ruby,
+    Sandbox         -> "gen/ruby/sandbox.rb" : ruby,
+    ToolCall        -> "gen/ruby/tool_call.rb" : ruby,
+    Action          -> "gen/ruby/action.rb" : ruby,
+    ZcodeError      -> "gen/ruby/zcode_error.rb" : ruby,
+    Executor        -> "gen/ruby/executor.rb" : ruby,
+    parse_action    -> "gen/ruby/parse_action.rb" : ruby,
+    clamp_turns     -> "gen/ruby/clamp_turns.rb" : ruby,
+    summarize       -> "gen/ruby/summarize.rb" : ruby,
+
+    // ── elixir：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/elixir/tool_result.ex" : elixir,
+    Sandbox         -> "gen/elixir/sandbox.ex" : elixir,
+    ToolCall        -> "gen/elixir/tool_call.ex" : elixir,
+    Action          -> "gen/elixir/action.ex" : elixir,
+    ZcodeError      -> "gen/elixir/zcode_error.ex" : elixir,
+    Executor        -> "gen/elixir/executor.ex" : elixir,
+    parse_action    -> "gen/elixir/parse_action.ex" : elixir,
+    clamp_turns     -> "gen/elixir/clamp_turns.ex" : elixir,
+    summarize       -> "gen/elixir/summarize.ex" : elixir,
+
+    // ── erlang：完整类型集 + 函数（跨文件引用必须闭合） ──
+    ToolResult      -> "gen/erlang/tool_result.erl" : erlang,
+    Sandbox         -> "gen/erlang/sandbox.erl" : erlang,
+    ToolCall        -> "gen/erlang/tool_call.erl" : erlang,
+    // Erlang 的 -type 是模块局部的：Action 引用 ToolCall 的类型须同模块，跨文件投射
+    // 会生成未定义类型（erlc 实测）—— 契约层不做跨模块类型引用，故不投 Action
+    ZcodeError      -> "gen/erlang/zcode_error.erl" : erlang,
+    Executor        -> "gen/erlang/executor.erl" : erlang,
+    parse_action    -> "gen/erlang/parse_action.erl" : erlang,
+    clamp_turns     -> "gen/erlang/clamp_turns.erl" : erlang,
+    summarize       -> "gen/erlang/summarize.erl" : erlang,
+
+    // ── 常量：契约层 / 逻辑层支持的语言（go 后端暂不支持 const） ──
+    MAX_TURNS       -> "gen/rust/max_turns.rs" : rust,
+    MAX_BASH        -> "gen/rust/max_bash.rs" : rust,
+    MAX_TURNS       -> "gen/ruby/max_turns.rb" : ruby,
+    MAX_BASH        -> "gen/ruby/max_bash.rb" : ruby,
+    MAX_TURNS       -> "gen/elixir/max_turns.ex" : elixir,
+    MAX_BASH        -> "gen/elixir/max_bash.ex" : elixir,
+
+    // ── 主编排 graph：完整翻译车道 ──
+    Zcode           -> "gen/python/zcode.py" : python,
+    Zcode           -> "gen/typescript/zcode.ts" : typescript,
+    Zcode           -> "gen/ruby/zcode.rb" : ruby,
+    Zcode           -> "gen/elixir/zcode.ex" : elixir,
+
+    // ── 静态格式（6） ──
+    zcode_config    -> "config/zcode.yml" : yaml,
+    zcode_config_json -> "config/zcode.json" : json,
+    zcode_config_toml -> "config/zcode.toml" : toml,
+    zcode_config_ini -> "config/zcode.ini" : ini,
+    zcode_config_xml -> "config/zcode.xml" : xml,
+    zcode_readme    -> "config/ZCODE.md" : markdown,
+}

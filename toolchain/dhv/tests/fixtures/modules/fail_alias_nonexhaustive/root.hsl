@@ -1,0 +1,11 @@
+// 回归锁定（跨模块，v0.2.73）：import 别名前缀的 match 臂必须参与 S-6 穷尽性 ——
+// 此前 dhv(Rust) 对 `S::Circle` 臂完全不判（别名首段不在 enum 注册表），漏报 Unit；
+// dhv-ts 自 v0.2.53（L-2）起已拦。双端必须都失败（S-6）。
+import { Shape as S } from "./shapes.hsl";
+
+export fn main() -> i64 {
+    let c = S::Unit;
+    match c {
+        S::Circle { r } => r as i64,
+    }
+}

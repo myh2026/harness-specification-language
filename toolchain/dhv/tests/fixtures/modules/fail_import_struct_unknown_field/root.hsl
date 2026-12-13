@@ -1,0 +1,8 @@
+// 回归锁定（跨模块，v0.2.73）：导入结构体的字面量字段校验（S-20）—— 未知字段按
+// 源模块定义判定。双端必须都失败（S-20）。
+import { Point } from "./shapes.hsl";
+
+export fn main() -> i64 {
+    let p = Point { x: 1, y: 2, z: 3 };
+    p.x
+}

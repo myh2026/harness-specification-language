@@ -1,0 +1,16 @@
+// E-5：循环深度不跨越闭包边界（v0.2.73）—— 闭包体内的 break 不指向外层循环
+//（闭包应使用 return）。外层 loop 自己的 break 合法。
+// 双端诊断码集合恰为 {E-5}。
+fn main() -> Result<(), String> {
+    let mut hits = 0;
+    loop {
+        let probe = |n: i64| {
+            if n > 3 { break; }
+            n
+        };
+        hits = probe(5);
+        break;
+    }
+    println!("{}", hits);
+    Ok(())
+}

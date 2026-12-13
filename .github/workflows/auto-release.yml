@@ -2,18 +2,27 @@
 #
 # 触发链（无人值守发布）：
 #   push main（Cargo.toml/package.json 版本变更）
-#     → CI（四 job 全绿，含 version-sync 守卫）
+#     → CI（全部 job 全绿，含 version-sync 守卫）
 #     → 本工作流（workflow_run 监听 CI 成功）
 #     → 比对 toolchain/dhv/Cargo.toml 版本 vs 已有 release tag
 #     → 若 v{VER} 不存在：自动打 annotated tag 并 push
-#     → tag push 触发 release.yml（四平台构建 + sha256sums + Post-release CI）
+#     → tag push 触发 release.yml（五平台构建 + sha256sums + Post-release CI）
 #
 # 幂等性：tag 已存在 → skip（success，无副作用）。
 # 手动触发：workflow_dispatch（用于补发漏发的版本）。
+#
+# 安全口径（zizmor）：
+#   · action 钉完整 commit SHA；workflow_run 只监听 CI、只在 main 上触发，
+#     并要求被监听的 run 来自本仓库（不是 fork）
+#   · 步骤输出 / ref 一律先进 env 再进脚本（防模板注入）
+#   · 唯一保留 checkout 令牌的地方是 tag job —— 下一步要 git push tag
 
 name: Auto Release
 
 on:
+  # zizmor: ignore[dangerous-triggers] —— workflow_run 是「CI 全绿后才打 tag」这个设计
+  # 本身的机制，没有等价的无 workflow_run 写法。已按最小面收敛：只听 CI、只听 main、
+  # job 级 if 再核对 conclusion == success 且 head_repository 是本仓库。
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -21,7 +30,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write # 打 tag 并 push
   actions: write # v0.2.58（issue #9）：gh workflow run 调度 Release 所需
 
 concurrency:
@@ -31,15 +40,18 @@ concurrency:
 jobs:
   tag:
     name: Auto-tag on version change (after CI green)
-    # 仅在 CI 成功（或手动触发）时运行
+    # 仅在 CI 成功（或手动触发）时运行；fork 上的 CI run 不触发发布
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'main')
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout CI'd commit
-        uses: actions/checkout@v4
+        # zizmor: ignore[artipacked] —— 后面的步骤要 git push tag，必须保留令牌
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # workflow_run：取被监听 CI run 的确切 commit；
           # workflow_dispatch：取 main 最新。
@@ -73,10 +85,11 @@ jobs:
 
       - name: Auto-tag and push (triggers Release workflow)
         if: steps.ver.outputs.skip == 'false'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.ver.outputs.tag }}"
-          VER="${{ steps.ver.outputs.version }}"
 
           git config user.name "cd-bot"
           git config user.email "actions@github.com"
@@ -97,14 +110,22 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run Release --repo "${GITHUB_REPOSITORY}" --ref "${TAG}"
-          echo "Dispatched Release workflow for ${TAG}（四平台构建 + sha256sums + Post-release CI）"
+          echo "Dispatched Release workflow for ${TAG}（五平台构建 + sha256sums + Post-release CI）"
 
       - name: Summary
+        env:
+          SKIP: ${{ steps.ver.outputs.skip }}
+          VER: ${{ steps.ver.outputs.version }}
         run: |
-          if [ "${{ steps.ver.outputs.skip }}" == "true" ]; then
-            echo "### CD: no-op ✅" >> $GITHUB_STEP_SUMMARY
-            echo "v${{ steps.ver.outputs.version }} already released." >> $GITHUB_STEP_SUMMARY
+          if [ "$SKIP" == "true" ]; then
+            {
+              echo "### CD: no-op ✅"
+              echo "v${VER} already released."
+            } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "### CD: released 🚀" >> $GITHUB_STEP_SUMMARY
-            echo "Tagged v${{ steps.ver.outputs.version }} → Release workflow running (4 platforms + sha256sums)." >> $GITHUB_STEP_SUMMARY
+            {
+              echo "### CD: released 🚀"
+              echo "Tagged v${VER} → Release workflow running"
+              echo "(5 targets + sha256sums)."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi

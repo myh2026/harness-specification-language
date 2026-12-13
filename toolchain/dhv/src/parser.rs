@@ -41,7 +41,11 @@ pub fn parse(file_id: FileId, src: &str) -> Result<SourceFile, Diagnostics> {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     match HslParser::parse(Rule::source_file, src) {
         Ok(mut pairs) => {
-            let mut sess = ParseSession { file_id, src, diags: Diagnostics::new() };
+            let mut sess = ParseSession {
+                file_id,
+                src,
+                diags: Diagnostics::new(),
+            };
             let root = pairs.next().expect("source_file yields one pair");
             let span = sp(root.as_span(), file_id);
             // v0.2.68 L-12（issue #18）：\u{...} 词法域校验 —— escape 文法已放宽为
@@ -74,8 +78,7 @@ pub fn parse(file_id: FileId, src: &str) -> Result<SourceFile, Diagnostics> {
             let msg = localize_pest_error(&err.variant);
             let span = Span::new(file_id, start, end);
             diags.push(
-                Diagnostic::error(DiagCode::Parse, msg, span)
-                    .note("文法依据: hsl-spec/BNF.md"),
+                Diagnostic::error(DiagCode::Parse, msg, span).note("文法依据: hsl-spec/BNF.md"),
             );
             Err(diags)
         }
@@ -173,7 +176,9 @@ fn check_unicode_escapes(text: &str, lit_span: pest::Span<'_>, sess: &mut ParseS
 fn rule_friendly_name(rule: &Rule) -> String {
     // 隐藏 pest 内部规则（注释/空白/原子标记）
     match rule {
-        Rule::block_comment | Rule::line_comment | Rule::COMMENT | Rule::WHITESPACE => return "注释或空白".into(),
+        Rule::block_comment | Rule::line_comment | Rule::COMMENT | Rule::WHITESPACE => {
+            return "注释或空白".into()
+        }
         Rule::EOI => return "文件结束".into(),
         _ => {}
     }
@@ -183,9 +188,17 @@ fn rule_friendly_name(rule: &Rule) -> String {
         "identifier" | "raw_identifier" => "标识符".into(),
         "fn_param" => "函数参数".into(),
         "type_rule" | "type_no_bounds" => "类型".into(),
-        "expression" | "expr_no_struct" | "assignment_expr" | "or_expr"
-        | "and_expr" | "comparison_expr" | "additive_expr" | "multiplicative_expr"
-        | "unary_expr" | "postfix_expr" | "primary_expr" => "表达式".into(),
+        "expression"
+        | "expr_no_struct"
+        | "assignment_expr"
+        | "or_expr"
+        | "and_expr"
+        | "comparison_expr"
+        | "additive_expr"
+        | "multiplicative_expr"
+        | "unary_expr"
+        | "postfix_expr"
+        | "primary_expr" => "表达式".into(),
         "block_expression" => "\"{\" 块".into(),
         "pattern" | "single_pattern" => "模式".into(),
         "statement" | "let_statement" | "expr_statement" => "语句".into(),
@@ -199,8 +212,8 @@ fn rule_friendly_name(rule: &Rule) -> String {
         "node_decl" => "node 声明".into(),
         "edge_decl" => "edge 声明".into(),
         "source_file" | "item" | "item_or_projection" => "项定义".into(),
-        "literal" | "integer_literal" | "float_literal" | "string_literal"
-        | "char_literal" | "boolean_literal" | "raw_string_lit" => "字面量".into(),
+        "literal" | "integer_literal" | "float_literal" | "string_literal" | "char_literal"
+        | "boolean_literal" | "raw_string_lit" => "字面量".into(),
         _ => name,
     }
 }
@@ -208,7 +221,10 @@ fn rule_friendly_name(rule: &Rule) -> String {
 /// 将 pest 原始英文错误消息转为中文「期望 X，得到 Y」格式（对齐 dhv-ts）。
 fn localize_pest_error(variant: &ErrorVariant<Rule>) -> String {
     match variant {
-        ErrorVariant::ParsingError { positives, negatives } => {
+        ErrorVariant::ParsingError {
+            positives,
+            negatives,
+        } => {
             // 过滤掉 pest 内部规则（注释/空白），只保留有意义的期望项
             let expected: Vec<String> = positives
                 .iter()
@@ -226,7 +242,11 @@ fn localize_pest_error(variant: &ErrorVariant<Rule>) -> String {
             } else if expected.len() == 1 {
                 expected[0].clone()
             } else {
-                format!("{} 或 {}", expected[..expected.len()-1].join("、"), expected.last().unwrap())
+                format!(
+                    "{} 或 {}",
+                    expected[..expected.len() - 1].join("、"),
+                    expected.last().unwrap()
+                )
             };
 
             let found_str = if found.is_empty() {
@@ -234,7 +254,11 @@ fn localize_pest_error(variant: &ErrorVariant<Rule>) -> String {
             } else if found.len() == 1 {
                 found[0].clone()
             } else {
-                format!("{} 或 {}", found[..found.len()-1].join("、"), found.last().unwrap())
+                format!(
+                    "{} 或 {}",
+                    found[..found.len() - 1].join("、"),
+                    found.last().unwrap()
+                )
             };
 
             if expected_str.is_empty() {
@@ -254,12 +278,54 @@ fn localize_pest_error(variant: &ErrorVariant<Rule>) -> String {
 // ============================================================================
 
 fn sp(span: pest::Span<'_>, f: FileId) -> Span {
-    Span::new(f, span.start(), span.end())
+    let base = SPAN_BASE.with(|b| b.get());
+    Span::new(f, span.start() + base, span.end() + base)
 }
 
 fn pair_span(pair: &Pair<'_, Rule>, f: FileId) -> Span {
-    let s = pair.as_span();
-    Span::new(f, s.start(), s.end())
+    sp(pair.as_span(), f)
+}
+
+// v0.2.73：pest 位置 → 源文件偏移的附加基址。宏实参按「子串再解析」得到表达式
+// AST（parse_macro_arg_exprs），子串的 0 点不是源文件的 0 点 —— 基址让 span 直接
+// 指向源文件真实位置（诊断行号才正确）。解析器单线程同步递归：进入子串解析前
+// 保存、结束后恢复，嵌套宏（println!("{}", format!(..))）自然正确。
+thread_local! {
+    static SPAN_BASE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// v0.2.73：宏实参 → 表达式列表（与 dhv-ts checker.ts 的 macroExprs 同构）。
+///
+/// `args_text` = 源文件中宏实参定界符之间的原文（不含定界符）；`base` = 它在源文件
+/// 中的起始字节偏移。只有「逗号分隔的表达式列表」形态可解析（println! / format! /
+/// `vec![a, b]` 的实参）；`vec![x; n]`、模式宏（matches!）等 → None（调用方不检查）。
+/// 此前 dhv(Rust) 对宏实参只做标识符「已使用」标记，实参里的实参个数 / S-14 /
+/// S-19 / S-21 全部失明（dhv-ts 一直在检查）—— 双端分歧的存量来源。
+pub fn parse_macro_arg_exprs(file_id: FileId, args_text: &str, base: usize) -> Option<Vec<Expr>> {
+    let lead = args_text.len() - args_text.trim_start().len();
+    let text = args_text.trim();
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    // pest 对非 EOI 规则不保证吃完全部输入：自行核对末位
+    let mut pairs = HslParser::parse(Rule::call_args, text).ok()?;
+    let root = pairs.next()?;
+    if root.as_span().end() != text.len() {
+        return None;
+    }
+    let prev = SPAN_BASE.with(|b| b.replace(base + lead));
+    let mut sess = ParseSession {
+        file_id,
+        src: text,
+        diags: Diagnostics::new(),
+    };
+    let out = root
+        .into_inner()
+        .filter(|p| p.as_rule() == Rule::expression)
+        .map(|p| expr(p, &mut sess))
+        .collect();
+    SPAN_BASE.with(|b| b.set(prev));
+    Some(out)
 }
 
 fn ident(pair: Pair<'_, Rule>, f: FileId) -> Ident {
@@ -268,7 +334,10 @@ fn ident(pair: Pair<'_, Rule>, f: FileId) -> Ident {
 
 /// 只取 Pair 的唯一子 Pair
 fn sole(pairs: Pairs<'_, Rule>) -> Pair<'_, Rule> {
-    pairs.into_iter().next().expect("rule has exactly one child")
+    pairs
+        .into_iter()
+        .next()
+        .expect("rule has exactly one child")
 }
 
 // ============================================================================
@@ -320,7 +389,10 @@ fn item(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Item {
             let mut mi = inner.into_inner();
             let path = simple_path(mi.next().expect("macro path"), f);
             let delim = mi.next().expect("macro args");
-            Item::MacroCall { path, args: macro_args(delim, f) }
+            Item::MacroCall {
+                path,
+                args: macro_args(delim, f),
+            }
         }
         r => unreachable!("unexpected item rule: {r:?}"),
     }
@@ -416,7 +488,11 @@ fn simple_path(pair: Pair<'_, Rule>, f: FileId) -> Path {
     }
     // "::"? 前缀由原文判断
     let leading = span.end > span.start && pair.as_str().starts_with("::");
-    Path { leading_colon: leading, segments, span }
+    Path {
+        leading_colon: leading,
+        segments,
+        span,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -436,7 +512,11 @@ fn struct_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> StructDef {
     // struct_body 为 named 规则（含 named_field/tuple_field），需解包
     // （v0.2.10 修复：此前直接 match named_field 永不命中，字段被静默丢弃）
     let fields_iter = inner.flat_map(|p| {
-        if p.as_rule() == Rule::struct_body { p.into_inner().collect::<Vec<_>>() } else { vec![p] }
+        if p.as_rule() == Rule::struct_body {
+            p.into_inner().collect::<Vec<_>>()
+        } else {
+            vec![p]
+        }
     });
     for p in fields_iter {
         match p.as_rule() {
@@ -446,14 +526,24 @@ fn struct_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> StructDef {
                 let fattrs = attributes(&mut fi, f);
                 let fname = ident(fi.next().expect("field name"), f);
                 let fty = ty(sole(fi), sess);
-                named.push(FieldDef { attrs: fattrs, name: Some(fname), ty: fty, span: fs });
+                named.push(FieldDef {
+                    attrs: fattrs,
+                    name: Some(fname),
+                    ty: fty,
+                    span: fs,
+                });
             }
             Rule::tuple_field => {
                 let fs = pair_span(&p, f);
                 let mut fi = p.into_inner();
                 let fattrs = attributes(&mut fi, f);
                 let fty = ty(sole(fi), sess);
-                tuple.push(FieldDef { attrs: fattrs, name: None, ty: fty, span: fs });
+                tuple.push(FieldDef {
+                    attrs: fattrs,
+                    name: None,
+                    ty: fty,
+                    span: fs,
+                });
             }
             _ => {}
         }
@@ -464,9 +554,19 @@ fn struct_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> StructDef {
         StructKind::Tuple(tuple)
     } else {
         // 由原文判断 unit 还是空 named
-        if pair.as_str().trim_end().ends_with(";") { StructKind::Unit } else { StructKind::Named(vec![]) }
+        if pair.as_str().trim_end().ends_with(";") {
+            StructKind::Unit
+        } else {
+            StructKind::Named(vec![])
+        }
     };
-    StructDef { attrs, name, generics, kind, span }
+    StructDef {
+        attrs,
+        name,
+        generics,
+        kind,
+        span,
+    }
 }
 
 fn enum_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> EnumDef {
@@ -496,14 +596,24 @@ fn enum_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> EnumDef {
                     let fattrs = attributes(&mut fi, f);
                     let fname = ident(fi.next().expect("field name"), f);
                     let fty = ty(sole(fi), sess);
-                    named.push(FieldDef { attrs: fattrs, name: Some(fname), ty: fty, span: fs });
+                    named.push(FieldDef {
+                        attrs: fattrs,
+                        name: Some(fname),
+                        ty: fty,
+                        span: fs,
+                    });
                 }
                 Rule::tuple_field => {
                     let fs = pair_span(&q, f);
                     let mut fi = q.into_inner();
                     let fattrs = attributes(&mut fi, f);
                     let fty = ty(sole(fi), sess);
-                    tuple.push(FieldDef { attrs: fattrs, name: None, ty: fty, span: fs });
+                    tuple.push(FieldDef {
+                        attrs: fattrs,
+                        name: None,
+                        ty: fty,
+                        span: fs,
+                    });
                 }
                 Rule::integer_literal => discriminant = Some(literal(q, f)),
                 _ => {}
@@ -516,9 +626,21 @@ fn enum_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> EnumDef {
         } else {
             StructKind::Unit
         };
-        variants.push(VariantDef { attrs: vattrs, name: vname, fields, discriminant, span: vs });
+        variants.push(VariantDef {
+            attrs: vattrs,
+            name: vname,
+            fields,
+            discriminant,
+            span: vs,
+        });
     }
-    EnumDef { attrs, name, generics, variants, span }
+    EnumDef {
+        attrs,
+        name,
+        generics,
+        variants,
+        span,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -548,7 +670,10 @@ fn trait_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> TraitDef {
             Rule::trait_fn_sig => {
                 let s = pair_span(&p, f);
                 let mut ti = p.into_inner();
-                let is_async = ti.peek().map(|x| x.as_rule() == Rule::async_kw).unwrap_or(false);
+                let is_async = ti
+                    .peek()
+                    .map(|x| x.as_rule() == Rule::async_kw)
+                    .unwrap_or(false);
                 if is_async {
                     ti.next();
                 }
@@ -556,7 +681,14 @@ fn trait_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> TraitDef {
                 let generics = take_generic_params(&mut ti, sess);
                 let params = fn_params(ti.next().expect("fn params"), sess);
                 let ret = ti.next().map(|x| ty(x, sess));
-                items.push(TraitItem::FnSig(FnSig { is_async, name: fname, generics, params, ret, span: s }));
+                items.push(TraitItem::FnSig(FnSig {
+                    is_async,
+                    name: fname,
+                    generics,
+                    params,
+                    ret,
+                    span: s,
+                }));
             }
             Rule::const_def => items.push(TraitItem::Const(const_def(p, sess))),
             Rule::type_alias_def => items.push(TraitItem::TypeAlias(type_alias_def(p, sess))),
@@ -564,7 +696,14 @@ fn trait_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> TraitDef {
             _ => {}
         }
     }
-    TraitDef { attrs, name, generics, supertraits, items, span }
+    TraitDef {
+        attrs,
+        name,
+        generics,
+        supertraits,
+        items,
+        span,
+    }
 }
 
 fn impl_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> ImplDef {
@@ -599,7 +738,14 @@ fn impl_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> ImplDef {
             _ => {}
         }
     }
-    ImplDef { attrs, trait_ty, self_ty, generics, items, span }
+    ImplDef {
+        attrs,
+        trait_ty,
+        self_ty,
+        generics,
+        items,
+        span,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -611,7 +757,10 @@ fn fn_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> FnDef {
     let span = pair_span(&pair, f);
     let mut inner = pair.into_inner();
     let attrs = attributes(&mut inner, f);
-    let is_async = inner.peek().map(|p| p.as_rule() == Rule::async_kw).unwrap_or(false);
+    let is_async = inner
+        .peek()
+        .map(|p| p.as_rule() == Rule::async_kw)
+        .unwrap_or(false);
     if is_async {
         inner.next();
     }
@@ -636,7 +785,17 @@ fn fn_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> FnDef {
             _ => {}
         }
     }
-    FnDef { attrs, is_async, name, generics, params, ret, where_clause, body, span }
+    FnDef {
+        attrs,
+        is_async,
+        name,
+        generics,
+        params,
+        ret,
+        where_clause,
+        body,
+        span,
+    }
 }
 
 fn fn_params(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Vec<Param> {
@@ -663,7 +822,10 @@ fn fn_params(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Vec<Param> {
             }
             _ => {
                 // [pat_mut?, pattern, type_rule]
-                let has_mut = nodes.first().map(|x| x.as_rule() == Rule::pat_mut).unwrap_or(false);
+                let has_mut = nodes
+                    .first()
+                    .map(|x| x.as_rule() == Rule::pat_mut)
+                    .unwrap_or(false);
                 let idx = if has_mut { 1 } else { 0 };
                 let mut pat = pattern(nodes[idx].clone(), sess);
                 // mut 参数（`mut fuel` / `mut state`）：可变性传入模式绑定，S4 赋值检查依赖它
@@ -687,15 +849,21 @@ fn mutify_pattern(pat: &mut Pattern) {
     match &mut pat.kind {
         PatternKind::Ident { mutable, .. } => *mutable = true,
         PatternKind::Tuple { elems, .. } => {
-            for p in elems { mutify_pattern(p); }
+            for p in elems {
+                mutify_pattern(p);
+            }
         }
         PatternKind::Struct { fields, .. } => {
             for f in fields {
-                if let Some(p) = &mut f.pattern { mutify_pattern(p); }
+                if let Some(p) = &mut f.pattern {
+                    mutify_pattern(p);
+                }
             }
         }
         PatternKind::Or(pats) => {
-            for p in pats { mutify_pattern(p); }
+            for p in pats {
+                mutify_pattern(p);
+            }
         }
         _ => {}
     }
@@ -709,7 +877,13 @@ fn const_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> ConstDef {
     let name = ident(inner.next().expect("const name"), f);
     let ty = ty(inner.next().expect("const type"), sess);
     let value = expr(inner.next().expect("const value"), sess);
-    ConstDef { attrs, name, ty, value, span }
+    ConstDef {
+        attrs,
+        name,
+        ty,
+        value,
+        span,
+    }
 }
 
 fn type_alias_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> TypeAliasDef {
@@ -720,7 +894,13 @@ fn type_alias_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> TypeAliasDef
     let name = ident(inner.next().expect("alias name"), f);
     let generics = take_generic_params(&mut inner, sess);
     let ty = ty(inner.next().expect("alias type"), sess);
-    TypeAliasDef { attrs, name, generics, ty, span }
+    TypeAliasDef {
+        attrs,
+        name,
+        generics,
+        ty,
+        span,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -745,7 +925,12 @@ fn generic_params(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> GenericParam
                         _ => {}
                     }
                 }
-                gp.type_params.push(TypeParam { name, bounds, default, span: s });
+                gp.type_params.push(TypeParam {
+                    name,
+                    bounds,
+                    default,
+                    span: s,
+                });
             }
             Rule::const_param => {
                 let mut inner = p.into_inner();
@@ -782,8 +967,15 @@ fn where_clause_items(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Vec<Wher
         let mut inner = p.into_inner();
         let ty_pair = inner.next().expect("where subject");
         let tyv = ty(ty_pair, sess);
-        let bounds = inner.filter(|q| q.as_rule() == Rule::type_bound).map(|q| type_bound(q, sess)).collect();
-        out.push(WherePredicate { ty: tyv, bounds, span: s });
+        let bounds = inner
+            .filter(|q| q.as_rule() == Rule::type_bound)
+            .map(|q| type_bound(q, sess))
+            .collect();
+        out.push(WherePredicate {
+            ty: tyv,
+            bounds,
+            span: s,
+        });
     }
     out
 }
@@ -792,7 +984,10 @@ fn type_bound(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> TypeBound {
     let f = sess.file_id;
     let span = pair_span(&pair, f);
     let inner = sole(pair.into_inner());
-    TypeBound { ty: ty(inner, sess), span }
+    TypeBound {
+        ty: ty(inner, sess),
+        span,
+    }
 }
 
 // ============================================================================
@@ -831,7 +1026,10 @@ fn ty(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Type {
             let elem = ty(inner.next().expect("array elem"), sess);
             let len_pair = inner.next().expect("array len");
             let len = const_arg(len_pair, sess);
-            TypeKind::Array { elem: Box::new(elem), len }
+            TypeKind::Array {
+                elem: Box::new(elem),
+                len,
+            }
         }
         Rule::slice_type => {
             let inner = sole(pair.into_inner());
@@ -839,12 +1037,26 @@ fn ty(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Type {
         }
         Rule::reference_type => {
             let mut inner = pair.into_inner();
-            let mutable = inner.peek().map(|p| p.as_rule() == Rule::pat_mut).unwrap_or(false);
+            // v0.2.73：生命周期标注（`&'static str`）—— 解析后丢弃（HSL 无借用语义）
+            if inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::lifetime)
+                .unwrap_or(false)
+            {
+                inner.next();
+            }
+            let mutable = inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::pat_mut)
+                .unwrap_or(false);
             if mutable {
                 inner.next();
             }
             let inner_ty = ty(inner.next().expect("ref target"), sess);
-            TypeKind::Ref { mutable, inner: Box::new(inner_ty) }
+            TypeKind::Ref {
+                mutable,
+                inner: Box::new(inner_ty),
+            }
         }
         Rule::fn_ptr_type => {
             let mut inner = pair.into_inner();
@@ -861,7 +1073,10 @@ fn ty(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Type {
         Rule::path_type => {
             let inner = sole(pair.into_inner());
             let (path, args) = type_path(inner, sess);
-            TypeKind::Path(PathType { path, generic_args: args })
+            TypeKind::Path(PathType {
+                path,
+                generic_args: args,
+            })
         }
         Rule::trait_object_type => {
             let bounds = pair.into_inner().map(|p| type_bound(p, sess)).collect();
@@ -892,7 +1107,9 @@ fn type_path(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> (Path, Vec<Generi
                         Rule::identifier => segments.push(ident(q, f)),
                         Rule::generic_args => {
                             for g in q.into_inner() {
-                                args.push(generic_arg(g, sess));
+                                if let Some(a) = generic_arg(g, sess) {
+                                    args.push(a);
+                                }
                             }
                         }
                         _ => {}
@@ -901,26 +1118,37 @@ fn type_path(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> (Path, Vec<Generi
             }
             Rule::generic_args => {
                 for g in p.into_inner() {
-                    args.push(generic_arg(g, sess));
+                    if let Some(a) = generic_arg(g, sess) {
+                        args.push(a);
+                    }
                 }
             }
             _ => {}
         }
     }
     let leading = span.end > span.start && pair.as_str().starts_with("::");
-    (Path { leading_colon: leading, segments, span }, args)
+    (
+        Path {
+            leading_colon: leading,
+            segments,
+            span,
+        },
+        args,
+    )
 }
 
-fn generic_arg(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> GenericArg {
+fn generic_arg(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Option<GenericArg> {
     let inner = sole(pair.into_inner());
     match inner.as_rule() {
-        Rule::type_rule => GenericArg::Type(ty(inner, sess)),
+        Rule::type_rule => Some(GenericArg::Type(ty(inner, sess))),
+        // v0.2.73：生命周期实参 `&'a str` / `<'static>` —— HSL 无借用语义，直接丢弃
+        Rule::lifetime => None,
         Rule::literal => {
             let s = pair_span(&inner, sess.file_id);
-            GenericArg::Const(ConstArg {
+            Some(GenericArg::Const(ConstArg {
                 kind: ConstArgKind::Literal(literal(inner, sess.file_id)),
                 span: s,
-            })
+            }))
         }
         r => unreachable!("unexpected generic arg: {r:?}"),
     }
@@ -949,8 +1177,14 @@ fn pattern(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Pattern {
     if singles.len() == 1 {
         single_pattern(singles.into_iter().next().unwrap(), sess)
     } else {
-        let alts = singles.into_iter().map(|p| single_pattern(p, sess)).collect();
-        Pattern { kind: PatternKind::Or(alts), span }
+        let alts = singles
+            .into_iter()
+            .map(|p| single_pattern(p, sess))
+            .collect();
+        Pattern {
+            kind: PatternKind::Or(alts),
+            span,
+        }
     }
 }
 
@@ -966,8 +1200,19 @@ fn single_pattern(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Pattern {
             if negative {
                 lit.raw = format!("-{}", lit.raw);
                 lit.kind = match lit.kind {
-                    LiteralKind::Int { value, suffix, overflow } => LiteralKind::Int { value: -value, suffix, overflow },
-                    LiteralKind::Float { value, suffix } => LiteralKind::Float { value: -value, suffix },
+                    LiteralKind::Int {
+                        value,
+                        suffix,
+                        overflow,
+                    } => LiteralKind::Int {
+                        value: -value,
+                        suffix,
+                        overflow,
+                    },
+                    LiteralKind::Float { value, suffix } => LiteralKind::Float {
+                        value: -value,
+                        suffix,
+                    },
                     other => other,
                 };
             }
@@ -975,7 +1220,10 @@ fn single_pattern(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Pattern {
         }
         Rule::identifier_pattern => {
             let mut inner = pair.into_inner();
-            let mutable = inner.peek().map(|p| p.as_rule() == Rule::pat_mut).unwrap_or(false);
+            let mutable = inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::pat_mut)
+                .unwrap_or(false);
             if mutable {
                 inner.next();
             }
@@ -999,40 +1247,40 @@ fn single_pattern(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Pattern {
             let mut fields = Vec::new();
             let mut rest = false;
             for p in inner {
-                match p.as_rule() {
-                    Rule::struct_pattern_elem => {
-                        let fs = pair_span(&p, f);
-                        let elem: Vec<Pair<'_, Rule>> = p.into_inner().collect();
-                        match elem.as_slice() {
-                            [id, pat] if id.as_rule() == Rule::identifier && pat.as_rule() == Rule::pattern => {
+                if p.as_rule() == Rule::struct_pattern_elem {
+                    let fs = pair_span(&p, f);
+                    let elem: Vec<Pair<'_, Rule>> = p.into_inner().collect();
+                    match elem.as_slice() {
+                        [id, pat]
+                            if id.as_rule() == Rule::identifier
+                                && pat.as_rule() == Rule::pattern =>
+                        {
+                            fields.push(StructPatternField {
+                                name: ident(id.clone(), f),
+                                pattern: Some(pattern(pat.clone(), sess)),
+                                span: fs,
+                            });
+                        }
+                        [id, _] if id.as_rule() == Rule::pat_mut => {
+                            // { mut x }：elem = [pat_mut, identifier]
+                            if let Some(id2) = elem.get(1) {
                                 fields.push(StructPatternField {
-                                    name: ident(id.clone(), f),
-                                    pattern: Some(pattern(pat.clone(), sess)),
-                                    span: fs,
-                                });
-                            }
-                            [id, _] if id.as_rule() == Rule::pat_mut => {
-                                // { mut x }：elem = [pat_mut, identifier]
-                                if let Some(id2) = elem.get(1) {
-                                    fields.push(StructPatternField {
-                                        name: ident(id2.clone(), f),
-                                        pattern: None,
-                                        span: fs,
-                                    });
-                                }
-                            }
-                            [id] if id.as_rule() == Rule::identifier => {
-                                fields.push(StructPatternField {
-                                    name: ident(id.clone(), f),
+                                    name: ident(id2.clone(), f),
                                     pattern: None,
                                     span: fs,
                                 });
                             }
-                            [r] if r.as_rule() == Rule::rest_pattern => rest = true,
-                            _ => {}
                         }
+                        [id] if id.as_rule() == Rule::identifier => {
+                            fields.push(StructPatternField {
+                                name: ident(id.clone(), f),
+                                pattern: None,
+                                span: fs,
+                            });
+                        }
+                        [r] if r.as_rule() == Rule::rest_pattern => rest = true,
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
             PatternKind::Struct { path, fields, rest }
@@ -1051,7 +1299,11 @@ fn single_pattern(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Pattern {
                     }
                 }
             }
-            PatternKind::TupleStruct { path, elems, rest_at }
+            PatternKind::TupleStruct {
+                path,
+                elems,
+                rest_at,
+            }
         }
         Rule::tuple_pattern => {
             let mut elems = Vec::new();
@@ -1119,12 +1371,17 @@ fn path_from_segments(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Path {
                     }
                 }
             }
-            Rule::generic_args => { /* 表达式位置泛型实参（turbofish）v1 骨架忽略 */ }
+            Rule::generic_args => { /* 表达式位置泛型实参（turbofish）v1 骨架忽略 */
+            }
             _ => {}
         }
     }
     let leading = pair.as_str().starts_with("::");
-    Path { leading_colon: leading, segments, span }
+    Path {
+        leading_colon: leading,
+        segments,
+        span,
+    }
 }
 
 // ============================================================================
@@ -1174,7 +1431,11 @@ fn literal(pair: Pair<'_, Rule>, f: FileId) -> Literal {
                 Ok(v) => (v, false),
                 Err(_) => (0, true),
             };
-            LiteralKind::Int { value, suffix, overflow }
+            LiteralKind::Int {
+                value,
+                suffix,
+                overflow,
+            }
         }
         Rule::float_literal => {
             let raw_text = inner.as_str();
@@ -1206,7 +1467,10 @@ fn literal(pair: Pair<'_, Rule>, f: FileId) -> Literal {
                 .trim_end_matches('"')
                 .trim_end_matches('#')
                 .to_string();
-            LiteralKind::Str { value, raw_string: true }
+            LiteralKind::Str {
+                value,
+                raw_string: true,
+            }
         }
         Rule::char_literal => {
             let s = inner.as_str();
@@ -1226,10 +1490,18 @@ fn literal(pair: Pair<'_, Rule>, f: FileId) -> Literal {
 
 fn int_suffix(text: &str) -> Option<IntSuffix> {
     const SUFFIXES: &[(&str, IntSuffix)] = &[
-        ("i128", IntSuffix::I128), ("i64", IntSuffix::I64), ("i32", IntSuffix::I32),
-        ("i16", IntSuffix::I16), ("i8", IntSuffix::I8), ("isize", IntSuffix::Isize),
-        ("u128", IntSuffix::U128), ("u64", IntSuffix::U64), ("u32", IntSuffix::U32),
-        ("u16", IntSuffix::U16), ("u8", IntSuffix::U8), ("usize", IntSuffix::Usize),
+        ("i128", IntSuffix::I128),
+        ("i64", IntSuffix::I64),
+        ("i32", IntSuffix::I32),
+        ("i16", IntSuffix::I16),
+        ("i8", IntSuffix::I8),
+        ("isize", IntSuffix::Isize),
+        ("u128", IntSuffix::U128),
+        ("u64", IntSuffix::U64),
+        ("u32", IntSuffix::U32),
+        ("u16", IntSuffix::U16),
+        ("u8", IntSuffix::U8),
+        ("usize", IntSuffix::Usize),
     ];
     for (s, suffix) in SUFFIXES {
         if text.ends_with(s) {
@@ -1285,8 +1557,12 @@ fn unescape_string(s: &str) -> String {
                     // 原始转义文本（不丢内容、可诊断），而非静默丢弃。
                     let mut hex = String::new();
                     for c2 in chars.by_ref() {
-                        if c2 == '}' { break; }
-                        if c2 == '{' || c2 == '_' { continue; }
+                        if c2 == '}' {
+                            break;
+                        }
+                        if c2 == '{' || c2 == '_' {
+                            continue;
+                        }
                         hex.push(c2);
                     }
                     match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
@@ -1322,7 +1598,9 @@ fn unescape_char(s: &str) -> char {
         Some('"') => '"',
         Some('x') => {
             let hex: String = chars.take(2).collect();
-            u8::from_str_radix(&hex, 16).map(|b| b as char).unwrap_or('\0')
+            u8::from_str_radix(&hex, 16)
+                .map(|b| b as char)
+                .unwrap_or('\0')
         }
         Some(other) => other,
         None => '\0',
@@ -1342,7 +1620,7 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
         }
         // block_primary 为 named 包裹层（含 if/match/loop/while/for/block），解包
         Rule::block_primary => expr(sole(pair.into_inner()), sess),
-        // §2.11.1 含块表达式（BNF v1.4.5 定义补全）：block_primary ~ postfix_op* —— 
+        // §2.11.1 含块表达式（BNF v1.4.5 定义补全）：block_primary ~ postfix_op* ——
         // 结构与 postfix_expression 同构（首个 inner 为块表达式，其余为后缀操作）
         Rule::expression_with_block => {
             let mut inner = pair.into_inner();
@@ -1361,7 +1639,10 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                 let rhs = expr(inner.next().expect("assign rhs"), sess);
                 let op_str = op.as_str();
                 let kind = if op_str == "=" {
-                    ExprKind::Assign { lhs: Box::new(lhs), rhs: Box::new(rhs) }
+                    ExprKind::Assign {
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                    }
                 } else {
                     ExprKind::CompoundAssign {
                         op: compound_op(op_str),
@@ -1389,7 +1670,11 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                     }
                     Rule::or_expression | Rule::ns_or_expression => {
                         let e = expr(p, sess);
-                        if has_op { hi = Some(e); } else { lo = Some(e); }
+                        if has_op {
+                            hi = Some(e);
+                        } else {
+                            lo = Some(e);
+                        }
                     }
                     r => unreachable!("unexpected range child: {r:?}"),
                 }
@@ -1436,7 +1721,11 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                 let rhs = expr(inner.next().expect("binary rhs"), sess);
                 let op = binary_op(op.as_str());
                 lhs = Expr {
-                    kind: ExprKind::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs) },
+                    kind: ExprKind::Binary {
+                        op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                    },
                     span: Span::merge(span, op_span),
                 };
             }
@@ -1451,7 +1740,10 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                 let ty_pair = inner.next().expect("cast target type");
                 let target = ty(ty_pair, sess);
                 e = Expr {
-                    kind: ExprKind::Cast { expr: Box::new(e), ty: target },
+                    kind: ExprKind::Cast {
+                        expr: Box::new(e),
+                        ty: target,
+                    },
                     span,
                 };
             }
@@ -1470,19 +1762,35 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                         "*" => UnaryOp::Deref,
                         _ => unreachable!(),
                     };
-                    Expr { kind: ExprKind::Unary { op, operand: Box::new(operand) }, span }
+                    Expr {
+                        kind: ExprKind::Unary {
+                            op,
+                            operand: Box::new(operand),
+                        },
+                        span,
+                    }
                 }
                 Rule::ref_op => {
                     let mutable = first.into_inner().any(|p| p.as_rule() == Rule::pat_mut);
                     let operand = expr(inner.next().expect("ref operand"), sess);
-                    let op = if mutable { UnaryOp::RefMut } else { UnaryOp::Ref };
-                    Expr { kind: ExprKind::Unary { op, operand: Box::new(operand) }, span }
+                    let op = if mutable {
+                        UnaryOp::RefMut
+                    } else {
+                        UnaryOp::Ref
+                    };
+                    Expr {
+                        kind: ExprKind::Unary {
+                            op,
+                            operand: Box::new(operand),
+                        },
+                        span,
+                    }
                 }
                 Rule::postfix_expression | Rule::ns_postfix_expression => {
                     // unary_expression 直接包裹 postfix（无 unary op）
                     let mut e = expr(first, sess);
-                    let mut ops = inner;
-                    while let Some(op) = ops.next() {
+                    let ops = inner;
+                    for op in ops {
                         e = apply_postfix(e, op, sess);
                     }
                     e
@@ -1499,21 +1807,27 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
             }
             e
         }
-        Rule::primary_expression | Rule::ns_primary_expression => expr(sole(pair.into_inner()), sess),
+        Rule::primary_expression | Rule::ns_primary_expression => {
+            expr(sole(pair.into_inner()), sess)
+        }
         // 具体表达式
         Rule::literal_expression => {
             let span = pair_span(&pair, f);
             let lit = literal(sole(pair.into_inner()), f);
-            Expr { kind: ExprKind::Literal(lit), span }
+            Expr {
+                kind: ExprKind::Literal(lit),
+                span,
+            }
         }
         Rule::path_expression => {
             let span = pair_span(&pair, f);
             let path = path_from_segments(sole(pair.into_inner()), sess);
-            Expr { kind: ExprKind::Path(path), span }
+            Expr {
+                kind: ExprKind::Path(path),
+                span,
+            }
         }
-        Rule::grouped_expression => {
-            expr(sole(pair.into_inner()), sess)
-        }
+        Rule::grouped_expression => expr(sole(pair.into_inner()), sess),
         Rule::tuple_expression => {
             let span = pair_span(&pair, f);
             let mut elems = Vec::new();
@@ -1530,7 +1844,10 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                     elems.push(expr(p, sess));
                 }
             }
-            Expr { kind: ExprKind::Tuple(elems), span }
+            Expr {
+                kind: ExprKind::Tuple(elems),
+                span,
+            }
         }
         Rule::array_expression => {
             let span = pair_span(&pair, f);
@@ -1543,13 +1860,25 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                 if elems.len() == 2 && arr.as_str().contains(';') {
                     let elem = expr(elems[0].clone(), sess);
                     let count = expr(elems[1].clone(), sess);
-                    Expr { kind: ExprKind::ArrayRepeat { elem: Box::new(elem), count: Box::new(count) }, span }
+                    Expr {
+                        kind: ExprKind::ArrayRepeat {
+                            elem: Box::new(elem),
+                            count: Box::new(count),
+                        },
+                        span,
+                    }
                 } else {
                     let list = elems.into_iter().map(|p| expr(p, sess)).collect();
-                    Expr { kind: ExprKind::Array(list), span }
+                    Expr {
+                        kind: ExprKind::Array(list),
+                        span,
+                    }
                 }
             } else {
-                Expr { kind: ExprKind::Array(vec![]), span }
+                Expr {
+                    kind: ExprKind::Array(vec![]),
+                    span,
+                }
             }
         }
         Rule::struct_expression => {
@@ -1563,14 +1892,22 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                     let fs = pair_span(&p, f);
                     let nodes: Vec<Pair<'_, Rule>> = p.into_inner().collect();
                     match nodes.as_slice() {
-                        [id, val] if id.as_rule() == Rule::identifier && val.as_rule() == Rule::expression => {
+                        // v0.2.73：成员名位可以是 member_name（identifier 或关键字）；
+                        // 简写字段仍走普通 identifier 分支 —— 两者都要收。
+                        [id, val]
+                            if (id.as_rule() == Rule::member_name
+                                || id.as_rule() == Rule::identifier)
+                                && val.as_rule() == Rule::expression =>
+                        {
                             fields.push(StructExprField {
                                 name: FieldIndex::Named(ident(id.clone(), f)),
                                 value: Some(expr(val.clone(), sess)),
                                 span: fs,
                             });
                         }
-                        [id] if id.as_rule() == Rule::identifier => {
+                        [id] if id.as_rule() == Rule::member_name
+                            || id.as_rule() == Rule::identifier =>
+                        {
                             fields.push(StructExprField {
                                 name: FieldIndex::Named(ident(id.clone(), f)),
                                 value: None,
@@ -1595,18 +1932,40 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                     }
                 }
             }
-            Expr { kind: ExprKind::Struct { path, fields, spread }, span }
+            Expr {
+                kind: ExprKind::Struct {
+                    path,
+                    fields,
+                    spread,
+                },
+                span,
+            }
         }
         Rule::closure_expression => {
             let span = pair_span(&pair, f);
             let mut inner = pair.into_inner();
-            let is_move = inner.peek().map(|p| p.as_rule() == Rule::move_kw).unwrap_or(false);
+            let mut is_move = inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::move_kw)
+                .unwrap_or(false);
             if is_move {
                 inner.next();
             }
-            let is_async = inner.peek().map(|p| p.as_rule() == Rule::async_kw).unwrap_or(false);
+            let is_async = inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::async_kw)
+                .unwrap_or(false);
             if is_async {
                 inner.next();
+                // `async move || {}`（v0.2.73：Rust 2024 习惯序，此前文法拒收）
+                if inner
+                    .peek()
+                    .map(|p| p.as_rule() == Rule::move_kw)
+                    .unwrap_or(false)
+                {
+                    inner.next();
+                    is_move = true;
+                }
             }
             let mut params = Vec::new();
             let mut ret = None;
@@ -1620,21 +1979,42 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                             let mut ci = q.into_inner();
                             let pat = pattern(ci.next().expect("closure param pattern"), sess);
                             let tyv = ci.next().map(|x| ty(x, sess));
-                            params.push(Param { kind: ParamKind::Pattern(pat), ty: tyv.unwrap_or(Type { kind: TypeKind::Infer, span: qs }), span: qs });
+                            params.push(Param {
+                                kind: ParamKind::Pattern(pat),
+                                ty: tyv.unwrap_or(Type {
+                                    kind: TypeKind::Infer,
+                                    span: qs,
+                                }),
+                                span: qs,
+                            });
                         }
                     }
                     Rule::type_rule => ret = Some(ty(p, sess)),
-                    Rule::block_expression => body = Some(BlockExprOrExpr::Block(block_expr(p, sess))),
+                    Rule::block_expression => {
+                        body = Some(BlockExprOrExpr::Block(block_expr(p, sess)))
+                    }
                     Rule::or_expression => body = Some(BlockExprOrExpr::Expr(expr(p, sess))),
                     _ => {}
                 }
             }
             let body_expr = match body {
-                Some(BlockExprOrExpr::Block(b)) => Expr { kind: ExprKind::Block(b), span },
+                Some(BlockExprOrExpr::Block(b)) => Expr {
+                    kind: ExprKind::Block(b),
+                    span,
+                },
                 Some(BlockExprOrExpr::Expr(e)) => e,
                 None => unreachable!("closure must have body"),
             };
-            Expr { kind: ExprKind::Closure { is_move, is_async, params, ret, body: Box::new(body_expr) }, span }
+            Expr {
+                kind: ExprKind::Closure {
+                    is_move,
+                    is_async,
+                    params,
+                    ret,
+                    body: Box::new(body_expr),
+                },
+                span,
+            }
         }
         Rule::if_expression => {
             let span = pair_span(&pair, f);
@@ -1642,7 +2022,14 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
             let cond = expr(inner.next().expect("if cond"), sess);
             let then = block_expr(inner.next().expect("if then"), sess);
             let else_ = inner.next().map(|p| Box::new(expr(p, sess)));
-            Expr { kind: ExprKind::If { cond: Box::new(cond), then, else_ }, span }
+            Expr {
+                kind: ExprKind::If {
+                    cond: Box::new(cond),
+                    then,
+                    else_,
+                },
+                span,
+            }
         }
         Rule::if_let_expression => {
             let span = pair_span(&pair, f);
@@ -1651,7 +2038,15 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
             let e = expr(inner.next().expect("if-let expr"), sess);
             let then = block_expr(inner.next().expect("if-let then"), sess);
             let else_ = inner.next().map(|p| Box::new(expr(p, sess)));
-            Expr { kind: ExprKind::IfLet { pattern: pat, expr: Box::new(e), then, else_ }, span }
+            Expr {
+                kind: ExprKind::IfLet {
+                    pattern: pat,
+                    expr: Box::new(e),
+                    then,
+                    else_,
+                },
+                span,
+            }
         }
         Rule::match_expression => {
             let span = pair_span(&pair, f);
@@ -1664,7 +2059,11 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                 let attrs = attributes(&mut ai, f);
                 let pat = pattern(ai.next().expect("arm pattern"), sess);
                 // guard_expr 容器（"if" 后的表达式），peek 判断避免误消费
-                let guard = if ai.peek().map(|q| q.as_rule() == Rule::guard_expr).unwrap_or(false) {
+                let guard = if ai
+                    .peek()
+                    .map(|q| q.as_rule() == Rule::guard_expr)
+                    .unwrap_or(false)
+                {
                     let gp = ai.next().expect("guard_expr");
                     Some(expr(sole(gp.into_inner()), sess))
                 } else {
@@ -1672,16 +2071,31 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
                 };
                 let body_pair = ai.next().expect("arm body");
                 let body = expr(body_pair, sess);
-                arms.push(MatchArm { attrs, pattern: pat, guard, body, span: as_ });
+                arms.push(MatchArm {
+                    attrs,
+                    pattern: pat,
+                    guard,
+                    body,
+                    span: as_,
+                });
             }
-            Expr { kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms }, span }
+            Expr {
+                kind: ExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms,
+                },
+                span,
+            }
         }
         Rule::loop_expression => {
             let span = pair_span(&pair, f);
             let mut inner = pair.into_inner();
             let label = label_of(&mut inner, f);
             let body = block_expr(inner.next().expect("loop body"), sess);
-            Expr { kind: ExprKind::Loop { label, body }, span }
+            Expr {
+                kind: ExprKind::Loop { label, body },
+                span,
+            }
         }
         Rule::while_expression => {
             let span = pair_span(&pair, f);
@@ -1689,7 +2103,14 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
             let label = label_of(&mut inner, f);
             let cond = expr(inner.next().expect("while cond"), sess);
             let body = block_expr(inner.next().expect("while body"), sess);
-            Expr { kind: ExprKind::While { label, cond: Box::new(cond), body }, span }
+            Expr {
+                kind: ExprKind::While {
+                    label,
+                    cond: Box::new(cond),
+                    body,
+                },
+                span,
+            }
         }
         Rule::while_let_expression => {
             let span = pair_span(&pair, f);
@@ -1698,7 +2119,15 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
             let pat = pattern(inner.next().expect("while-let pattern"), sess);
             let e = expr(inner.next().expect("while-let expr"), sess);
             let body = block_expr(inner.next().expect("while-let body"), sess);
-            Expr { kind: ExprKind::WhileLet { label, pattern: pat, expr: Box::new(e), body }, span }
+            Expr {
+                kind: ExprKind::WhileLet {
+                    label,
+                    pattern: pat,
+                    expr: Box::new(e),
+                    body,
+                },
+                span,
+            }
         }
         Rule::for_expression => {
             let span = pair_span(&pair, f);
@@ -1707,50 +2136,93 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
             let pat = pattern(inner.next().expect("for pattern"), sess);
             let iter = expr(inner.next().expect("for iter"), sess);
             let body = block_expr(inner.next().expect("for body"), sess);
-            Expr { kind: ExprKind::For { label, pattern: pat, iter: Box::new(iter), body }, span }
+            Expr {
+                kind: ExprKind::For {
+                    label,
+                    pattern: pat,
+                    iter: Box::new(iter),
+                    body,
+                },
+                span,
+            }
         }
         Rule::block_expression => {
             let span = pair_span(&pair, f);
             let b = block_expr(pair, sess);
-            Expr { kind: ExprKind::Block(b), span }
+            Expr {
+                kind: ExprKind::Block(b),
+                span,
+            }
         }
         Rule::async_block_expression => {
             let span = pair_span(&pair, f);
             let mut inner = pair.into_inner();
-            let is_move = inner.peek().map(|p| p.as_rule() == Rule::move_kw).unwrap_or(false);
+            // v0.2.73 修复：先消费 `async_kw` 包裹层 —— 此前没有跳过它，`block_pair`
+            // 取到的是 `async` 关键字 token：块体被整体静默丢弃（body 恒为
+            // `stmts: [] / tail: None`），`async move` 的 is_move 也恒为 false。
+            // 值级对拍新语料（values/control_flow.hsl）首次让 async 块进入对拍面即失配。
+            let kw = inner.next().expect("async keyword");
+            debug_assert_eq!(
+                kw.as_rule(),
+                Rule::async_kw,
+                "async_block_expression 首子节点必须是 async_kw"
+            );
+            let is_move = inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::move_kw)
+                .unwrap_or(false);
             if is_move {
                 inner.next();
             }
             let block_pair = inner.next().expect("async block body");
             let body = block_expr(block_pair, sess);
-            Expr { kind: ExprKind::AsyncBlock { is_move, body }, span }
+            Expr {
+                kind: ExprKind::AsyncBlock { is_move, body },
+                span,
+            }
         }
         Rule::break_expression => {
             let span = pair_span(&pair, f);
             let mut inner = pair.into_inner();
-            let label = inner.peek().filter(|p| p.as_rule() == Rule::label_token).map(|p| {
-                let lp = p.clone();
-                let lt = lp.as_str().trim_start_matches('\'').to_string();
-                Ident::new(lt, pair_span(&lp, f))
-            });
+            let label = inner
+                .peek()
+                .filter(|p| p.as_rule() == Rule::label_token)
+                .map(|p| {
+                    let lp = p.clone();
+                    let lt = lp.as_str().trim_start_matches('\'').to_string();
+                    Ident::new(lt, pair_span(&lp, f))
+                });
             if label.is_some() {
                 inner.next();
             }
             let value = inner.next().map(|p| Box::new(expr(p, sess)));
-            Expr { kind: ExprKind::Break { label, value }, span }
+            Expr {
+                kind: ExprKind::Break { label, value },
+                span,
+            }
         }
         Rule::continue_expression => {
             let span = pair_span(&pair, f);
-            let label = pair.into_inner().next().filter(|p| p.as_rule() == Rule::label_token).map(|p| {
-                let lt = p.as_str().trim_start_matches('\'').to_string();
-                Ident::new(lt, pair_span(&p, f))
-            });
-            Expr { kind: ExprKind::Continue { label }, span }
+            let label = pair
+                .into_inner()
+                .next()
+                .filter(|p| p.as_rule() == Rule::label_token)
+                .map(|p| {
+                    let lt = p.as_str().trim_start_matches('\'').to_string();
+                    Ident::new(lt, pair_span(&p, f))
+                });
+            Expr {
+                kind: ExprKind::Continue { label },
+                span,
+            }
         }
         Rule::return_expression => {
             let span = pair_span(&pair, f);
             let value = pair.into_inner().next().map(|p| Box::new(expr(p, sess)));
-            Expr { kind: ExprKind::Return(value), span }
+            Expr {
+                kind: ExprKind::Return(value),
+                span,
+            }
         }
         Rule::macro_invocation => {
             let span = pair_span(&pair, f);
@@ -1758,18 +2230,25 @@ fn expr(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Expr {
             let path = simple_path(inner.next().expect("macro path"), f);
             let delim_pair = inner.next().expect("macro args");
             let args = macro_args(delim_pair, f);
-            Expr { kind: ExprKind::Macro { path, args }, span }
+            Expr {
+                kind: ExprKind::Macro { path, args },
+                span,
+            }
         }
         Rule::native_block_expression => {
             let span = pair_span(&pair, f);
             let native = native_block(pair, sess);
-            Expr { kind: ExprKind::Native(native), span }
+            Expr {
+                kind: ExprKind::Native(native),
+                span,
+            }
         }
         r => unreachable!("unexpected expression rule: {r:?}"),
     }
 }
 
-/// 闭包 body 的双态容器（block 或表达式）
+/// 闭包 body 的双态容器（block 或表达式）。内联（不装箱）：只在解析期短生命周期存在。
+#[allow(clippy::large_enum_variant)]
 enum BlockExprOrExpr {
     Block(BlockExpr),
     Expr(Expr),
@@ -1780,7 +2259,13 @@ fn label_of(inner: &mut Pairs<'_, Rule>, f: FileId) -> Option<Ident> {
         if p.as_rule() == Rule::loop_label {
             let lp = p.clone();
             inner.next();
-            let name = lp.as_str().split(':').next().unwrap_or("").trim_start_matches('\'').to_string();
+            let name = lp
+                .as_str()
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches('\'')
+                .to_string();
             return Some(Ident::new(name, pair_span(&lp, f)));
         }
     }
@@ -1796,6 +2281,7 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
         Rule::await_op => ExprKind::Await(Box::new(base)),
         Rule::method_call => {
             let mut mi = inner.into_inner();
+            // 方法名是 identifier 或 keyword_word（v0.2.73：成员名位接受关键字）
             let method = ident(mi.next().expect("method name"), f);
             let mut generic_args = Vec::new();
             let mut args = Vec::new();
@@ -1803,7 +2289,9 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
                 match p.as_rule() {
                     Rule::generic_args => {
                         for g in p.into_inner() {
-                            generic_args.push(generic_arg(g, sess));
+                            if let Some(a) = generic_arg(g, sess) {
+                                generic_args.push(a);
+                            }
                         }
                     }
                     Rule::call_args => {
@@ -1814,15 +2302,31 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
                     _ => {}
                 }
             }
-            ExprKind::MethodCall { receiver: Box::new(base), method, generic_args, args }
+            ExprKind::MethodCall {
+                receiver: Box::new(base),
+                method,
+                generic_args,
+                args,
+            }
         }
         Rule::field_access => {
             let fp = sole(inner.into_inner());
             match fp.as_rule() {
-                Rule::identifier => ExprKind::Field { base: Box::new(base), field: FieldIndex::Named(ident(fp, f)) },
+                Rule::identifier => ExprKind::Field {
+                    base: Box::new(base),
+                    field: FieldIndex::Named(ident(fp, f)),
+                },
+                // v0.2.73：成员名位的关键字（`cfg.scale`）按名字处理
+                Rule::keyword_word => ExprKind::Field {
+                    base: Box::new(base),
+                    field: FieldIndex::Named(ident(fp, f)),
+                },
                 Rule::integer_literal => {
                     let idx = fp.as_str().parse::<u32>().unwrap_or(0);
-                    ExprKind::Field { base: Box::new(base), field: FieldIndex::Index(idx, pair_span(&fp, f)) }
+                    ExprKind::Field {
+                        base: Box::new(base),
+                        field: FieldIndex::Index(idx, pair_span(&fp, f)),
+                    }
                 }
                 r => unreachable!("unexpected field: {r:?}"),
             }
@@ -1842,7 +2346,10 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
                     args.push(expr(p, sess));
                 }
             }
-            ExprKind::Call { callee: Box::new(base), args }
+            ExprKind::Call {
+                callee: Box::new(base),
+                args,
+            }
         }
         Rule::index_op => {
             // index_op = { "[" ~ index_or_range ~ "]" }，index_or_range 为 named 包裹层需解包
@@ -1862,11 +2369,17 @@ fn apply_postfix(base: Expr, op: Pair<'_, Rule>, sess: &mut ParseSession) -> Exp
                         }
                     }
                     let inclusive = idx_pair.as_str().contains("..=");
-                    ExprKind::Slice { base: Box::new(base), range: RangeExpr { lo, hi, inclusive } }
+                    ExprKind::Slice {
+                        base: Box::new(base),
+                        range: RangeExpr { lo, hi, inclusive },
+                    }
                 }
                 Rule::expression => {
                     let index = Box::new(expr(idx_pair, sess));
-                    ExprKind::Index { base: Box::new(base), index }
+                    ExprKind::Index {
+                        base: Box::new(base),
+                        index,
+                    }
                 }
                 r => unreachable!("unexpected index: {r:?}"),
             }
@@ -1962,7 +2475,10 @@ fn let_statement(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> LetStmt {
     let span = pair_span(&pair, f);
     let mut inner = pair.into_inner();
     let attrs = attributes(&mut inner, f);
-    let mutable = inner.peek().map(|p| p.as_rule() == Rule::pat_mut).unwrap_or(false);
+    let mutable = inner
+        .peek()
+        .map(|p| p.as_rule() == Rule::pat_mut)
+        .unwrap_or(false);
     if mutable {
         inner.next();
     }
@@ -1980,7 +2496,15 @@ fn let_statement(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> LetStmt {
             _ => {}
         }
     }
-    LetStmt { attrs, mutable, pattern, ty, init, else_block, span }
+    LetStmt {
+        attrs,
+        mutable,
+        pattern,
+        ty,
+        init,
+        else_block,
+        span,
+    }
 }
 
 fn crate_parser_ty(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Type {
@@ -2024,7 +2548,10 @@ fn graph_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> GraphDef {
                     // graph_param = pat_mut? ~ identifier ~ ":" ~ type_rule
                     let qs = pair_span(&q, f);
                     let mut gi = q.into_inner();
-                    let mutable = gi.peek().map(|x| x.as_rule() == Rule::pat_mut).unwrap_or(false);
+                    let mutable = gi
+                        .peek()
+                        .map(|x| x.as_rule() == Rule::pat_mut)
+                        .unwrap_or(false);
                     if mutable {
                         gi.next();
                     }
@@ -2032,7 +2559,11 @@ fn graph_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> GraphDef {
                     let pty = ty(gi.next().expect("graph param type"), sess);
                     params.push(Param {
                         kind: ParamKind::Pattern(Pattern {
-                            kind: PatternKind::Ident { mutable, name: pname.clone(), sub: None },
+                            kind: PatternKind::Ident {
+                                mutable,
+                                name: pname.clone(),
+                                sub: None,
+                            },
                             span: pname.span,
                         }),
                         ty: pty,
@@ -2050,7 +2581,16 @@ fn graph_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> GraphDef {
             _ => {}
         }
     }
-    GraphDef { attrs, name, generics, params, ret, where_clause, body, span }
+    GraphDef {
+        attrs,
+        name,
+        generics,
+        params,
+        ret,
+        where_clause,
+        body,
+        span,
+    }
 }
 
 fn graph_stmt(pair: Pair<'_, Rule>, sess: &mut ParseSession, body: &mut Vec<GraphStmt>) {
@@ -2067,17 +2607,30 @@ fn graph_stmt(pair: Pair<'_, Rule>, sess: &mut ParseSession, body: &mut Vec<Grap
             let ns = pair_span(&pair, f);
             let mut inner = pair.into_inner();
             // node_kw 是 named 上下文关键字规则，会产生 Pair，需先跳过
-            if inner.peek().map(|p| p.as_rule() == Rule::node_kw).unwrap_or(false) {
+            if inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::node_kw)
+                .unwrap_or(false)
+            {
                 inner.next();
             }
-            let mutable = inner.peek().map(|p| p.as_rule() == Rule::pat_mut).unwrap_or(false);
+            let mutable = inner
+                .peek()
+                .map(|p| p.as_rule() == Rule::pat_mut)
+                .unwrap_or(false);
             if mutable {
                 inner.next();
             }
             let name = ident(inner.next().expect("node name"), f);
             let tyv = ty(inner.next().expect("node type"), sess);
             let init = inner.next().map(|p| expr(p, sess));
-            body.push(GraphStmt::Node(NodeDecl { mutable, name, ty: tyv, init, span: ns }));
+            body.push(GraphStmt::Node(NodeDecl {
+                mutable,
+                name,
+                ty: tyv,
+                init,
+                span: ns,
+            }));
         }
         Rule::edge_decl => {
             let es = pair_span(&pair, f);
@@ -2112,13 +2665,22 @@ fn graph_stmt(pair: Pair<'_, Rule>, sess: &mut ParseSession, body: &mut Vec<Grap
                             let mut ei = q.into_inner();
                             let name = ident(ei.next().expect("edge attr name"), f);
                             let value = ei.next().map(|v| literal(v, f));
-                            attrs.push(EdgeAttr { name, value, span: as_ });
+                            attrs.push(EdgeAttr {
+                                name,
+                                value,
+                                span: as_,
+                            });
                         }
                     }
                     _ => {}
                 }
             }
-            body.push(GraphStmt::Edge(EdgeDecl { endpoints, on, attrs, span: es }));
+            body.push(GraphStmt::Edge(EdgeDecl {
+                endpoints,
+                on,
+                attrs,
+                span: es,
+            }));
         }
         Rule::let_statement => body.push(GraphStmt::Let(let_statement(pair, sess))),
         Rule::statement => body.push(GraphStmt::Stmt(statement(pair, sess))),
@@ -2135,12 +2697,22 @@ fn static_resource_def(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> StaticR
     let span = pair_span(&pair, f);
     let mut inner = pair.into_inner();
     let kind_pair = inner.next().expect("resource kind");
-    let kind = if kind_pair.as_str() == "block" { ResourceKind::Block } else { ResourceKind::Static };
+    let kind = if kind_pair.as_str() == "block" {
+        ResourceKind::Block
+    } else {
+        ResourceKind::Static
+    };
     let name = ident(inner.next().expect("resource name"), f);
     let attrs = Vec::new(); // 顶层属性已在 item 层剥离（resource_kind 前无属性分支）
     let body_pair = inner.next().expect("block body");
     let content = block_body_content(body_pair, sess);
-    StaticResourceDef { attrs, kind, name, content, span }
+    StaticResourceDef {
+        attrs,
+        kind,
+        name,
+        content,
+        span,
+    }
 }
 
 /// block 体 → Vec<RawContentPart>
@@ -2151,44 +2723,44 @@ fn block_body_content(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> Vec<RawC
     let src = sess.src;
     let body_span = pair.as_span();
     let base = body_span.start();
-    // 收集（深度遍历）所有 interpolation
-    let mut interps: Vec<(usize, usize, Pair<'_, Rule>)> = Vec::new();
-    collect_interpolations(&pair, &mut interps);
-    interps.sort_by_key(|(s, _, _)| *s);
+    // 文本级扫描 `{{ expr }}`：JSON / XML 这类花括号嵌套的结构里，文法层会把
+    // `{{…}}` 先归入嵌套花括号（block_nested_brace），interpolation 规则匹配不到 ——
+    // 此前 JSON 产物原样留下 `{{MAX_TURNS}}`（json-tool/prettier 双端分歧实测）。
+    // 不依赖文法层的插值识别：按原文找定界符，内层用与宏实参同一套表达式解析器。
+    // 解析失败的 `{{…}}` 原样保留为文本（文档里合法的双花括号不受影响）。
     let mut parts = Vec::new();
-    let mut cursor = base;
-    for (start, end, ipair) in interps {
-        if start > cursor {
-            parts.push(RawContentPart::Text(src[cursor..start].to_string()));
+    let mut cursor = 0usize; // 相对 body 起点的偏移
+    let body = &src[body_span.start()..body_span.end()];
+    let mut search = 0usize;
+    while let Some(open) = body[search..].find("{{") {
+        let open = search + open;
+        let Some(close) = body[open + 2..].find("}}") else {
+            break;
+        };
+        let inner_start = open + 2;
+        let inner_end = inner_start + close;
+        let inner = &body[inner_start..inner_end];
+        if let Some(mut exprs) = parse_macro_arg_exprs(f, inner, base + inner_start) {
+            if exprs.len() == 1 {
+                let expr = exprs.remove(0);
+                if open > cursor {
+                    parts.push(RawContentPart::Text(body[cursor..open].to_string()));
+                }
+                parts.push(RawContentPart::Interpolation {
+                    span: expr.span,
+                    expr,
+                });
+                cursor = inner_end + 2;
+                search = cursor;
+                continue;
+            }
         }
-        let ip_span = pair_span(&ipair, f);
-        let expr_pair = sole(ipair.into_inner());
-        let e = expr(expr_pair, sess);
-        parts.push(RawContentPart::Interpolation { expr: e, span: ip_span });
-        cursor = end;
+        search = inner_start; // 解析不了：跳过这个 `{{`，继续找后面的
     }
-    if cursor < body_span.end() {
-        parts.push(RawContentPart::Text(src[cursor..body_span.end()].to_string()));
+    if cursor < body.len() {
+        parts.push(RawContentPart::Text(body[cursor..].to_string()));
     }
     parts
-}
-
-fn collect_interpolations<'i>(
-    pair: &Pair<'i, Rule>,
-    out: &mut Vec<(usize, usize, Pair<'i, Rule>)>,
-) {
-    for p in pair.clone().into_inner() {
-        match p.as_rule() {
-            Rule::interpolation => {
-                let s = p.as_span();
-                out.push((s.start(), s.end(), p));
-            }
-            // block_body 的直接子是 block_element（named 包裹层），需递归穿透
-            // （v0.2.10 修复：此前未穿透 block_element，{{...}} 全部沦为 Text 原文）
-            Rule::block_nested_brace | Rule::block_element => collect_interpolations(&p, out),
-            _ => {}
-        }
-    }
 }
 
 // ============================================================================
@@ -2225,7 +2797,12 @@ fn project_block(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> ProjectBlock 
                     let kind = rinner.next().expect("rule kind").as_str().to_string();
                     let path = unquote_string(rinner.next().expect("rule path").as_str());
                     let lang = ident(rinner.next().expect("rule lang"), f);
-                    rules.push(ProjectionRule { kind, path, lang, span: rs });
+                    rules.push(ProjectionRule {
+                        kind,
+                        path,
+                        lang,
+                        span: rs,
+                    });
                 }
             }
             _ => {
@@ -2234,11 +2811,20 @@ fn project_block(pair: Pair<'_, Rule>, sess: &mut ParseSession) -> ProjectBlock 
                 let target = path_from_segments(inner.next().expect("projection target"), sess);
                 let path = unquote_string(inner.next().expect("projection path").as_str());
                 let lang = ident(inner.next().expect("projection lang"), f);
-                projections.push(Projection { target, path, lang, span: ps });
+                projections.push(Projection {
+                    target,
+                    path,
+                    lang,
+                    span: ps,
+                });
             }
         }
     }
-    ProjectBlock { projections, rules, span }
+    ProjectBlock {
+        projections,
+        rules,
+        span,
+    }
 }
 
 fn scale_decl(pair: Pair<'_, Rule>, f: FileId) -> ScaleDecl {
@@ -2317,7 +2903,11 @@ fn import_item(pair: Pair<'_, Rule>, f: FileId) -> ImportItem {
         .map(|p| ident(p, f))
         .collect();
     let name = idents.remove(0);
-    let alias = if idents.is_empty() { None } else { Some(idents.remove(0)) };
+    let alias = if idents.is_empty() {
+        None
+    } else {
+        Some(idents.remove(0))
+    };
     ImportItem { name, alias }
 }
 
@@ -2357,7 +2947,10 @@ fn macro_rules_def(pair: Pair<'_, Rule>, f: FileId) -> MacroRulesDefinition {
                 _ => {}
             }
         }
-        rules.push(MacroRule { matcher, transcriber });
+        rules.push(MacroRule {
+            matcher,
+            transcriber,
+        });
     }
     MacroRulesDefinition { name, rules, span }
 }
@@ -2403,15 +2996,16 @@ fn macro_match(pair: Pair<'_, Rule>, f: FileId) -> MacroMatch {
                     _ => {}
                 }
             }
-            MacroMatch::Repetition { pattern, separator, op }
+            MacroMatch::Repetition {
+                pattern,
+                separator,
+                op,
+            }
         }
         Rule::delim_token_tree => MacroMatch::Token(token_tree(inner, f)),
         Rule::macro_token => {
             let s = pair_span(&inner, f);
-            MacroMatch::Token(TokenTree::Token(
-                token(sole(inner.into_inner()), f),
-                s,
-            ))
+            MacroMatch::Token(TokenTree::Token(token(sole(inner.into_inner()), f), s))
         }
         r => unreachable!("unexpected macro match: {r:?}"),
     }
@@ -2447,7 +3041,11 @@ fn macro_transcribe(pair: Pair<'_, Rule>, f: FileId) -> MacroTranscribe {
                     _ => {}
                 }
             }
-            MacroTranscribe::Repetition { pattern, separator, op }
+            MacroTranscribe::Repetition {
+                pattern,
+                separator,
+                op,
+            }
         }
         Rule::delim_token_tree => MacroTranscribe::Token(token_tree(inner, f)),
         _ => MacroTranscribe::Token(token_tree(inner, f)),
@@ -2463,7 +3061,11 @@ fn macro_args(pair: Pair<'_, Rule>, f: FileId) -> MacroArgs {
         _ => Delimiter::Brace,
     };
     let tokens = pair.into_inner().map(|p| token_tree(p, f)).collect();
-    MacroArgs { delim, tokens, span }
+    MacroArgs {
+        delim,
+        tokens,
+        span,
+    }
 }
 
 fn token_tree(pair: Pair<'_, Rule>, f: FileId) -> TokenTree {
@@ -2484,7 +3086,11 @@ fn token_tree(pair: Pair<'_, Rule>, f: FileId) -> TokenTree {
                 _ => Delimiter::Brace,
             };
             let tokens = pair.into_inner().map(|p| token_tree(p, f)).collect();
-            TokenTree::Delimited { delim, tokens, span }
+            TokenTree::Delimited {
+                delim,
+                tokens,
+                span,
+            }
         }
         Rule::token => {
             let s = pair_span(&pair, f);
@@ -2503,6 +3109,8 @@ fn token(pair: Pair<'_, Rule>, f: FileId) -> Token {
             Token::Literal(lit)
         }
         Rule::label_token => Token::Label(pair.as_str().to_string()),
+        // v0.2.73：token 树里的关键字按 ident token 处理（`vec![x as i64]` 的 `as`）
+        Rule::keyword => Token::Ident(pair.as_str().to_string()),
         _ => Token::Punct(pair.as_str().to_string()),
     }
 }

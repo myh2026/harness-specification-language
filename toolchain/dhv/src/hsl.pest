@@ -123,7 +123,7 @@ operator_or_punct = {
     | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
     | "<<" | ">>" | "->" | "=>" | "::" | ".."
     | "+" | "-" | "*" | "/" | "%" | "^" | "!" | "&" | "|"
-    | "<" | ">" | "=" | "." | "," | ";" | ":" | "?" | "@" | "$"
+    | "<" | ">" | "=" | "." | "," | ";" | ":" | "?" | "@" | "$" | "#"
     // 括号字符 ( ) [ ] { } 不在此列：它们是 delim_token_tree 的边界，
     // 永远不作为独立 token（与 rustc token 树模型一致；
     // v1.4.10 修复：token 贪婪吞闭合括号导致 attr_args/matcher 永不闭合）
@@ -132,7 +132,13 @@ operator_or_punct = {
 // ---------------------------------------------------------------------------
 // §2.13 Token / TokenTree（宏与属性的基础）
 // ---------------------------------------------------------------------------
-token = { identifier | raw_identifier | literal | label_token | operator_or_punct }
+// v0.2.73：token 树收关键字。宏实参 / 属性实参 / 嵌套转写器里的 `as` / `dyn` / `fn` /
+// `impl` / `match` … 此前不是合法 token —— `vec![x as i64]`、`vec![Box::new(D{}) as Box<dyn T>]`、
+// 转写器里的 `{ impl $n { fn allowed(..) { .. } } }` 全部 E0001（dhv-ts 一直接受）。
+// literal 排在 identifier 之前：原始字符串以 `r"` / `r#"` 起头，先试 identifier 会把 `r` 单独
+// 吃掉，余下的 `"C:\raw…"` 按普通字符串词法化（`\p` 不是合法转义）→ `format!(r"C:\raw {}")`
+// 报 E0001（dhv-ts 接受）。keyword 仍在最前（true / false 保持关键字身份）。
+token = { keyword | literal | raw_identifier | identifier | label_token | operator_or_punct }
 token_tree = { delim_token_tree | token }
 delim_token_tree = {
       "(" ~ token_tree* ~ ")"
@@ -175,7 +181,12 @@ tuple_type     =  {
 }
 array_type     =  { "[" ~ type_rule ~ ";" ~ const_arg ~ "]" }
 slice_type     =  { "[" ~ type_rule ~ "]" }
-reference_type =  { "&" ~ pat_mut? ~ type_no_bounds }
+// v0.2.73：生命周期标注 `&'static str` / `&'a mut T`（Rust 习惯写法）。HSL 无借用语义
+// （引用即被指类型的值），标注被解析进 AST 后在各后端按需还原 / 丢弃。此前报
+// E0001「期望 pat_mut 或 类型」（与 dhv-ts 同步放行）。`'static` 中的 `static` 是
+// 严格关键字，故这里关键字也收。
+lifetime        =  @{ "'" ~ (identifier | keyword_word) }
+reference_type =  { "&" ~ lifetime? ~ pat_mut? ~ type_no_bounds }
 fn_ptr_type    =  { "fn" ~ fn_params ~ ("->" ~ type_rule)? }
 path_type      =  { type_path }
 
@@ -183,7 +194,9 @@ type_path = { "::"? ~ type_path_segment ~ ("::" ~ type_path_segment)* }
 type_path_segment = { "::"? ~ identifier ~ generic_args? }
 
 generic_args = { "<" ~ (generic_arg ~ ("," ~ generic_arg)*)? ~ ","? ~ ">" }
-generic_arg  = { type_rule | const_arg_literal }
+// v0.2.73：生命周期实参 `Vec<&'a str>` / 泛型参数 `<'a, T: 'a>`（Rust 习惯写法；
+// HSL 无借用语义，标注解析后丢弃）
+generic_arg  = { lifetime | type_rule | const_arg_literal }
 const_arg_literal = { literal }
 const_arg   = { literal | block_expression }
 
@@ -195,7 +208,8 @@ impl_trait_type   = { "impl" ~ type_bound ~ ("+" ~ type_bound)* }
 // ---------------------------------------------------------------------------
 type_bound     =  { type_no_bounds }                       // D1: 无 lifetime bound
 generic_params = { "<" ~ (generic_param ~ ("," ~ generic_param)*)? ~ ","? ~ ">" }
-generic_param  = { type_param | const_param }
+generic_param  = { lifetime_param | type_param | const_param }
+lifetime_param = { lifetime ~ (":" ~ lifetime ~ ("+" ~ lifetime)*)? }
 type_param     = { identifier ~ (":" ~ type_bound ~ ("+" ~ type_bound)*)? ~ ("=" ~ type_rule)? }
 const_param    = { "const" ~ identifier ~ ":" ~ type_rule }
 
@@ -332,10 +346,13 @@ try_op    =  @{ "?" }
 await_op  =  { "." ~ "await" ~ !ident_continue }
 call_op   =  { "(" ~ call_args? ~ ")" }
 index_op  =  { "[" ~ index_or_range ~ "]" }
-field_access = { identifier | integer_literal }
+// v0.2.73：成员名位接受关键字 —— 主机对象 / 配置对象的字段名不受 HSL 关键字表约束
+// （`$host.config.scale`、事件 `{ graph, from, to, on, scale }`）。此前 `cfg.scale`
+// 报 E0001「期望 标识符」，只能把这类读取挪进 native 块（与 dhv-ts 同步放行）。
+field_access = { identifier | keyword_word | integer_literal }
 // v0.2.12：turbofish —— `.collect::<Vec<String>>()` / `.parse::<f64>()` 的 `::` 前缀
 // 此前缺失，导致方法泛型实参在任何含 `::<` 的后缀链上解析失败
-method_call  = { identifier ~ ("::" ~ generic_args)? ~ "(" ~ call_args? ~ ")" }
+method_call  = { (identifier | keyword_word) ~ ("::" ~ generic_args)? ~ "(" ~ call_args? ~ ")" }
 call_args    = { expression ~ ("," ~ expression)* ~ ","? }
 index_or_range = { range_full | expression }
 range_full  = { expression? ~ range_op ~ expression? }
@@ -429,7 +446,7 @@ path_expr_segment = { "::"? ~ identifier ~ generic_args? }
 struct_expression = { path_in_expr ~ "{" ~ struct_expr_fields? ~ "}" }
 struct_expr_fields = { struct_expr_field ~ ("," ~ struct_expr_field)* ~ ","? }
 struct_expr_field = {
-      identifier ~ ":" ~ expression      // k: v
+      member_name ~ ":" ~ expression      // k: v（v0.2.73：成员名位收关键字）
     | identifier                          // 简写
     | ".." ~ expression                   // 功能更新
 }
@@ -450,9 +467,12 @@ array_elements = {
     | expression ~ ("," ~ expression)* ~ ","?
 }
 
+// 闭包前缀（v0.2.73）：`move? async? move?` —— 在 `move? async?` 之上补 Rust 2024 的习惯序
+// `async move || {}`（此前双端都拒收；`move async ||` 旧序继续接受，与 Rust 参考语法
+// `move? (async move?)?` 等价）
 closure_expression = {
-      move_kw? ~ async_kw? ~ "||" ~ closure_params? ~ ("->" ~ type_rule)? ~ block_expression
-    | move_kw? ~ async_kw? ~ "|" ~ closure_params? ~ "|" ~ ("->" ~ type_rule)? ~ (block_expression | or_expression)
+      move_kw? ~ async_kw? ~ move_kw? ~ "||" ~ closure_params? ~ ("->" ~ type_rule)? ~ block_expression
+    | move_kw? ~ async_kw? ~ move_kw? ~ "|" ~ closure_params? ~ "|" ~ ("->" ~ type_rule)? ~ (block_expression | or_expression)
 }
 closure_params = { closure_param ~ ("," ~ closure_param)* ~ ","? }
 closure_param  = { pattern_no_top_alt ~ (":" ~ type_rule)? }
@@ -527,7 +547,11 @@ struct_body = {
     | "(" ~ (tuple_field ~ ("," ~ tuple_field)*)? ~ ")" ~ ";"
     | ";"
 }
-named_field = { outer_attributes ~ identifier ~ ":" ~ type_rule }
+// v0.2.73：字段名位接受关键字（`struct Cfg { scale: String }` / `Cfg { scale: .. }`）——
+// 主机对象 / 配置对象的字段名不受 HSL 关键字表约束；与 dhv-ts expectFieldName 同步。
+// 变量绑定 / 参数 / 函数名仍严格（keyword_word 只在成员名位出现）。
+member_name = { identifier | keyword_word }
+named_field = { outer_attributes ~ member_name ~ ":" ~ type_rule }
 tuple_field = { outer_attributes ~ type_rule }
 
 enum_def = {
@@ -600,8 +624,11 @@ export_item = { outer_attributes? ~ "export" ~ item }
 macro_rules_definition = {
     "macro_rules" ~ "!" ~ identifier ~ "!"? ~ "{" ~ macro_rule_semi+ ~ "}"
 }
+// v0.2.73：matcher 定界符三种都收（Rust 惯用 `[$($x:literal),*] => { .. }`）；
+// 此前只收 `(...)`，方括号形态在宏定义处即 E0001。
 macro_rule_semi = {
-    "(" ~ macro_match* ~ ")" ~ "=>" ~ macro_transcriber ~ ";"
+    ("(" ~ macro_match* ~ ")" | "[" ~ macro_match* ~ "]" | "{" ~ macro_match* ~ "}")
+    ~ "=>" ~ macro_transcriber ~ (";" | ",")?
 }
 macro_match = {
       macro_frag_binding

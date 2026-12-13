@@ -32,7 +32,7 @@ case "$guard_out" in
 esac
 
 echo "== 4/4 提交推送 =="
-cd "$REPO_DIR"
+cd "$REPO_DIR" || exit 1
 if git diff --quiet && git diff --cached --quiet && [ -z "$(git status --porcelain)" ]; then
   echo "工作区干净 —— 无需提交"
   exit 0

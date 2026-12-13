@@ -10,11 +10,19 @@
 import * as A from '../ast';
 import { LangSpec } from './registry';
 import { Lexer } from '../lexer';
-import { parseExprsFromTokens, treeText } from '../parser';
+import { parseExprsFromTokens } from '../parser';
 import { camel } from './decls';
-import type { Token } from '../lexer';
 
 export class TranspileError extends Error {}
+
+/** Go 条件取反的按结构改写：`(x != nil)` / `x != nil` → `(x == nil)`（`==` 同理对翻）.
+ *  `!(x != nil)` 会被 staticcheck QF1001 提示「可应用德摩根定律」（golangci-lint 默认报告，
+ *  pattern-tour 的 while-let 守卫实测）；不属于 nil 比较的返回 null，由调用方保持前置 `!`。 */
+export function goNilNot(cond: string): string | null {
+  const plain = cond.startsWith('(') && cond.endsWith(')') ? cond.slice(1, -1) : cond;
+  const nilTest = /^(.+) (==|!=) nil$/.exec(plain);
+  return nilTest ? `(${nilTest[1]} ${nilTest[2] === '==' ? '!=' : '=='} nil)` : null;
+}
 
 export interface BodyCtx {
   ty(t: A.HType | undefined): string;
@@ -25,6 +33,12 @@ export interface BodyCtx {
   /** 用户自定义方法面：类型名 → { 实例方法 / 关联函数 }。python 把方法并入类体后目标语言原生可调用
    *  → 按接收者类型把 `.m()` 直通，`T::f()` → python `T.f()` */
   userImpls?: Map<string, { instance: Set<string>; statics: Set<string> }>;
+  /** trait 方法面：trait 名 → trait 项；`traitDefaults`：trait 名 / 实现类型名 → 默认方法名 →
+   *  提供默认实现的 trait 名。`T::m()` 静态调用据此分派（与 interp 同语义） */
+  traits?: Map<string, A.Item & { kind: 'trait' }>;
+  traitDefaults?: Map<string, Map<string, string>>;
+  /** 全程序可调用名：调用点按目标语言命名约定改写（java camelCase） */
+  userFns?: Set<string>;
 }
 
 /** 用户方法直通的后端：方法已随类型投出（registry 的 projectsImpl），目标语言里 `recv.m()` 原生可调用。
@@ -32,20 +46,150 @@ export interface BodyCtx {
 const USER_METHOD_PASSTHROUGH = new Set(['python']);
 
 // ---- 关键字避让 ----
-const PY_KW = new Set(['class', 'def', 'lambda', 'None', 'True', 'False', 'import', 'from', 'as', 'in', 'is', 'not', 'and', 'or', 'pass', 'del', 'global', 'nonlocal', 'with', 'try', 'except', 'finally', 'raise', 'assert', 'yield', 'async', 'await', 'print']);
-const JS_KW = new Set(['class', 'function', 'typeof', 'instanceof', 'delete', 'in', 'of', 'new', 'this', 'super', 'extends', 'default', 'switch', 'case', 'do', 'void', 'var', 'with', 'debugger', 'export', 'import']);
-const GO_KW = new Set(['type', 'range', 'func', 'var', 'const', 'map', 'chan', 'interface', 'select', 'struct', 'package', 'go', 'defer', 'fallthrough', 'if', 'else', 'for', 'switch', 'case', 'default', 'break', 'continue', 'return']);
-const RS_KW = new Set(['fn', 'let', 'match', 'box', 'ref', 'move', 'type', 'trait', 'impl', 'where', 'as', 'dyn', 'pub', 'mod', 'use', 'crate', 'self', 'super']);
-const CPP_KW = new Set(['class', 'template', 'namespace', 'new', 'delete', 'operator', 'this', 'try', 'catch', 'throw', 'typedef', 'union', 'enum', 'switch', 'case', 'default', 'public', 'private', 'protected', 'virtual', 'friend', 'inline', 'auto', 'bool', 'true', 'false', 'nullptr', 'constexpr']);
+const PY_KW = new Set([
+  'class',
+  'def',
+  'lambda',
+  'None',
+  'True',
+  'False',
+  'import',
+  'from',
+  'as',
+  'in',
+  'is',
+  'not',
+  'and',
+  'or',
+  'pass',
+  'del',
+  'global',
+  'nonlocal',
+  'with',
+  'try',
+  'except',
+  'finally',
+  'raise',
+  'assert',
+  'yield',
+  'async',
+  'await',
+  'print',
+]);
+const JS_KW = new Set([
+  'class',
+  'function',
+  'typeof',
+  'instanceof',
+  'delete',
+  'in',
+  'of',
+  'new',
+  'this',
+  'super',
+  'extends',
+  'default',
+  'switch',
+  'case',
+  'do',
+  'void',
+  'var',
+  'with',
+  'debugger',
+  'export',
+  'import',
+]);
+const GO_KW = new Set([
+  'type',
+  'range',
+  'func',
+  'var',
+  'const',
+  'map',
+  'chan',
+  'interface',
+  'select',
+  'struct',
+  'package',
+  'go',
+  'defer',
+  'fallthrough',
+  'if',
+  'else',
+  'for',
+  'switch',
+  'case',
+  'default',
+  'break',
+  'continue',
+  'return',
+]);
+const RS_KW = new Set([
+  'fn',
+  'let',
+  'match',
+  'box',
+  'ref',
+  'move',
+  'type',
+  'trait',
+  'impl',
+  'where',
+  'as',
+  'dyn',
+  'pub',
+  'mod',
+  'use',
+  'crate',
+  'self',
+  'super',
+]);
+const CPP_KW = new Set([
+  'class',
+  'template',
+  'namespace',
+  'new',
+  'delete',
+  'operator',
+  'this',
+  'try',
+  'catch',
+  'throw',
+  'typedef',
+  'union',
+  'enum',
+  'switch',
+  'case',
+  'default',
+  'public',
+  'private',
+  'protected',
+  'virtual',
+  'friend',
+  'inline',
+  'auto',
+  'bool',
+  'true',
+  'false',
+  'nullptr',
+  'constexpr',
+]);
 
 function kwSet(langId: string): Set<string> | null {
   switch (langId) {
-    case 'python': return PY_KW;
-    case 'typescript': case 'javascript': return JS_KW;
-    case 'go': return GO_KW;
-    case 'rust': return RS_KW;
-    case 'cpp': return CPP_KW;
-    default: return null;
+    case 'python':
+      return PY_KW;
+    case 'typescript':
+    case 'javascript':
+      return JS_KW;
+    case 'go':
+      return GO_KW;
+    case 'rust':
+      return RS_KW;
+    case 'cpp':
+      return CPP_KW;
+    default:
+      return null;
   }
 }
 function ident(name: string, langId: string): string {
@@ -93,14 +237,23 @@ function substParam(e: A.Expr, param: string, target: string, langId: string): A
           return { kind: 'native', lang: langId, body: target } as A.Expr;
         }
         return x;
-      case 'binary': return { ...x, lhs: walk(x.lhs), rhs: walk(x.rhs) };
-      case 'unary': return { ...x, operand: walk(x.operand) };
-      case 'method': return { ...x, recv: walk(x.recv), args: x.args.map(walk) };
-      case 'field': return { ...x, recv: walk(x.recv) };
-      case 'index': return { ...x, recv: walk(x.recv), index: walk(x.index) };
-      case 'call': return { ...x, args: x.args.map(walk) };
-      case 'lit': case 'native': return x;
-      default: throw new TranspileError(`go 闭包内联替换不支持表达式 ${x.kind}`);
+      case 'binary':
+        return { ...x, lhs: walk(x.lhs), rhs: walk(x.rhs) };
+      case 'unary':
+        return { ...x, operand: walk(x.operand) };
+      case 'method':
+        return { ...x, recv: walk(x.recv), args: x.args.map(walk) };
+      case 'field':
+        return { ...x, recv: walk(x.recv) };
+      case 'index':
+        return { ...x, recv: walk(x.recv), index: walk(x.index) };
+      case 'call':
+        return { ...x, args: x.args.map(walk) };
+      case 'lit':
+      case 'native':
+        return x;
+      default:
+        throw new TranspileError(`go 闭包内联替换不支持表达式 ${x.kind}`);
     }
   };
   return walk(e);
@@ -112,15 +265,20 @@ type TyKind = 'int' | 'float' | 'str' | 'bool' | 'vec' | 'map' | 'option' | 'res
 // 方法映射表
 // ---------------------------------------------------------------------------
 
-interface MethodCtxIn { recv: string; args: string[]; kind: TyKind }
+interface MethodCtxIn {
+  recv: string;
+  args: string[];
+  kind: TyKind;
+}
 type Renderer = (c: MethodCtxIn) => string;
 type MethodEntry = Partial<Record<string, Renderer>>;
 
 const METHOD_TABLE: Record<string, MethodEntry> = {
   len: {
     python: (c) => `len(${c.recv})`,
-    typescript: (c) => `${c.recv}.length`,
-    javascript: (c) => `${c.recv}.length`,
+    // Map/Set 没有 length（tsc 实测 TS2339）：统一走运行期助手按容器种类取长度
+    typescript: (c) => `_dhvLen(${c.recv})`,
+    javascript: (c) => `_dhvLen(${c.recv})`,
     rust: (c) => `${c.recv}.len()`,
     // v1.4.10（真机 go build 实测）：go len() 返回 int，与 HSL i64 映射（int64）
     // 混算报 mismatched types —— 统一包 int64() 归一到 HSL 语义类型
@@ -129,8 +287,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
   },
   is_empty: {
     python: (c) => `(len(${c.recv}) == 0)`,
-    typescript: (c) => `(${c.recv}.length === 0)`,
-    javascript: (c) => `(${c.recv}.length === 0)`,
+    typescript: (c) => `(_dhvLen(${c.recv}) === 0)`,
+    javascript: (c) => `(_dhvLen(${c.recv}) === 0)`,
     rust: (c) => `${c.recv}.is_empty()`,
     go: (c) => `(len(${c.recv}) == 0)`,
     cpp: (c) => `${c.recv}.empty()`,
@@ -157,7 +315,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
     javascript: (c) => `${c.recv}.includes(${c.args.join(', ')})`,
     rust: (c) => `${c.recv}.contains(${c.args.join(', ')})`,
     go: (c) => `slices.Contains(${c.recv}, ${c.args[0] ?? ''})`,
-    cpp: (c) => `(std::find(${c.recv}.begin(), ${c.recv}.end(), ${c.args[0] ?? ''}) != ${c.recv}.end())`,
+    cpp: (c) =>
+      `(std::find(${c.recv}.begin(), ${c.recv}.end(), ${c.args[0] ?? ''}) != ${c.recv}.end())`,
   },
   first: {
     python: (c) => `(${c.recv}[0] if ${c.recv} else None)`,
@@ -613,28 +772,36 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
   // 在内联三元中会被多次求值，助手函数参数保证只求值一次
   strip_prefix: {
     python: (c) => `_dhv_strip_prefix(${c.recv}, ${c.args[0] ?? '""'})`,
-    typescript: (c) => `(${c.recv}.startsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice((${c.args[0] ?? '""'}).length) : null)`,
-    javascript: (c) => `(${c.recv}.startsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice((${c.args[0] ?? '""'}).length) : null)`,
+    typescript: (c) =>
+      `(${c.recv}.startsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice((${c.args[0] ?? '""'}).length) : null)`,
+    javascript: (c) =>
+      `(${c.recv}.startsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice((${c.args[0] ?? '""'}).length) : null)`,
     rust: (c) => `${c.recv}.strip_prefix(${c.args.join(', ')})`,
   },
   strip_suffix: {
     python: (c) => `_dhv_strip_suffix(${c.recv}, ${c.args[0] ?? '""'})`,
-    typescript: (c) => `(${c.recv}.endsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice(0, ${c.recv}.length - (${c.args[0] ?? '""'}).length) : null)`,
-    javascript: (c) => `(${c.recv}.endsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice(0, ${c.recv}.length - (${c.args[0] ?? '""'}).length) : null)`,
+    typescript: (c) =>
+      `(${c.recv}.endsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice(0, ${c.recv}.length - (${c.args[0] ?? '""'}).length) : null)`,
+    javascript: (c) =>
+      `(${c.recv}.endsWith(${c.args[0] ?? '""'}) ? ${c.recv}.slice(0, ${c.recv}.length - (${c.args[0] ?? '""'}).length) : null)`,
     rust: (c) => `${c.recv}.strip_suffix(${c.args.join(', ')})`,
   },
   // find：Option 语义（interp str::find —— 未命中 None）
   find: {
     python: (c) => `_dhv_find(${c.recv}, ${c.args[0] ?? '""'})`,
-    typescript: (c) => `(${c.recv}.indexOf(${c.args[0] ?? '""'}) >= 0 ? ${c.recv}.indexOf(${c.args[0] ?? '""'}) : null)`,
-    javascript: (c) => `(${c.recv}.indexOf(${c.args[0] ?? '""'}) >= 0 ? ${c.recv}.indexOf(${c.args[0] ?? '""'}) : null)`,
+    typescript: (c) =>
+      `(${c.recv}.indexOf(${c.args[0] ?? '""'}) >= 0 ? ${c.recv}.indexOf(${c.args[0] ?? '""'}) : null)`,
+    javascript: (c) =>
+      `(${c.recv}.indexOf(${c.args[0] ?? '""'}) >= 0 ? ${c.recv}.indexOf(${c.args[0] ?? '""'}) : null)`,
     rust: (c) => `${c.recv}.find(${c.args.join(', ')})`,
   },
   // position：Option 语义（interp iter::position —— 未命中 None）
   position: {
     python: (c) => `next((i for i, _x in enumerate(${c.recv}) if (${c.args[0]})(_x)), None)`,
-    typescript: (c) => `(${c.recv}.findIndex(${c.args[0]}) >= 0 ? ${c.recv}.findIndex(${c.args[0]}) : null)`,
-    javascript: (c) => `(${c.recv}.findIndex(${c.args[0]}) >= 0 ? ${c.recv}.findIndex(${c.args[0]}) : null)`,
+    typescript: (c) =>
+      `(${c.recv}.findIndex(${c.args[0]}) >= 0 ? ${c.recv}.findIndex(${c.args[0]}) : null)`,
+    javascript: (c) =>
+      `(${c.recv}.findIndex(${c.args[0]}) >= 0 ? ${c.recv}.findIndex(${c.args[0]}) : null)`,
     rust: (c) => `${c.recv}.iter().position(${c.args[0]})`,
   },
   // Vec::enumerate → [(i, x)] 对列表（interp 返回 [i, v] 数组对；元组下标访问生成端已对齐为 [0]/[1]）
@@ -675,7 +842,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
     typescript: (c) => `(${c.recv}[${c.args[0] ?? 0}] ?? '')`,
     javascript: (c) => `(${c.recv}[${c.args[0] ?? 0}] ?? '')`,
     // v0.2.66：rust 保真（chars().nth OOB → None → 空串，与 interp 越界返 '' 对齐）
-    rust: (c) => `${c.recv}.chars().nth(${c.args[0] ?? 0}).map(|ch| ch.to_string()).unwrap_or_default()`,
+    rust: (c) =>
+      `${c.recv}.chars().nth(${c.args[0] ?? 0}).map(|ch| ch.to_string()).unwrap_or_default()`,
   },
   is_alphabetic: {
     python: (c) => `${c.recv}.isalpha()`,
@@ -758,7 +926,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
     go: (c) => `_dhvIsAsciiWS(${c.recv})`,
   },
   is_ascii_punctuation: {
-    python: (c) => `(len(${c.recv}) == 1 and ${c.recv}.isascii() and not ${c.recv}.isalnum() and not ${c.recv}.isspace() and ${c.recv}.isprintable())`,
+    python: (c) =>
+      `(len(${c.recv}) == 1 and ${c.recv}.isascii() and not ${c.recv}.isalnum() and not ${c.recv}.isspace() and ${c.recv}.isprintable())`,
     typescript: (c) => `/^[!-/:-@\\[-\\x60{-~]$/.test(${c.recv})`,
     javascript: (c) => `/^[!-/:-@\\[-\\x60{-~]$/.test(${c.recv})`,
     rust: (c) => `${c.recv}.is_ascii_punctuation()`,
@@ -766,7 +935,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
     go: (c) => `_dhvIsAsciiPunct(${c.recv})`,
   },
   is_ascii_hexdigit: {
-    python: (c) => `(len(${c.recv}) == 1 and ${c.recv}.isascii() and (${c.recv}.isdigit() or ${c.recv}.lower() in "abcdef"))`,
+    python: (c) =>
+      `(len(${c.recv}) == 1 and ${c.recv}.isascii() and (${c.recv}.isdigit() or ${c.recv}.lower() in "abcdef"))`,
     typescript: (c) => `/^[0-9A-Fa-f]$/.test(${c.recv})`,
     javascript: (c) => `/^[0-9A-Fa-f]$/.test(${c.recv})`,
     rust: (c) => `${c.recv}.is_ascii_hexdigit()`,
@@ -782,7 +952,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
     go: (c) => `_dhvIsAsciiCtrl(${c.recv})`,
   },
   is_ascii_graphic: {
-    python: (c) => `(len(${c.recv}) == 1 and ${c.recv}.isascii() and ${c.recv}.isprintable() and ${c.recv} != " ")`,
+    python: (c) =>
+      `(len(${c.recv}) == 1 and ${c.recv}.isascii() and ${c.recv}.isprintable() and ${c.recv} != " ")`,
     typescript: (c) => `/^[!-~]$/.test(${c.recv})`,
     javascript: (c) => `/^[!-~]$/.test(${c.recv})`,
     rust: (c) => `${c.recv}.is_ascii_graphic()`,
@@ -815,7 +986,8 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
     rust: (c) => `${c.recv}.sort_by_key(${c.args[0]})`,
     // v1.4.9：cpp stable_sort + 泛型 lambda comparator（key 语义：f(a) < f(b)；
     // std::stable_sort 稳定序与 interp Array.prototype.sort / rust sort_by_key 同源）
-    cpp: (c) => `std::stable_sort(${c.recv}.begin(), ${c.recv}.end(), [&](const auto& _a, const auto& _b) { return (${c.args[0] ?? '_x'})(_a) < (${c.args[0] ?? '_x'})(_b); })`,
+    cpp: (c) =>
+      `std::stable_sort(${c.recv}.begin(), ${c.recv}.end(), [&](const auto& _a, const auto& _b) { return (${c.args[0] ?? '_x'})(_a) < (${c.args[0] ?? '_x'})(_b); })`,
   },
   sort_desc: {
     python: (c) => `${c.recv}.sort(reverse=True)`,
@@ -829,8 +1001,6 @@ const METHOD_TABLE: Record<string, MethodEntry> = {
 // 翻译器
 // ---------------------------------------------------------------------------
 
-interface MatchArmOut { pattern: A.Pattern; guard?: A.Expr; body: string[] }
-
 export class Body {
   private env = new Map<string, TyKind>();
   private parentEnv?: Map<string, TyKind>;
@@ -838,7 +1008,10 @@ export class Body {
   private userTypeOf = new Map<string, string>();
   /** 临时变量计数器：用于 if-let / while-let 的 scrutinee 缓存，避免副作用表达式被多次求值 */
   private tmpSeq = 0;
-  constructor(public lang: LangSpec, public ctx: BodyCtx) {}
+  constructor(
+    public lang: LangSpec,
+    public ctx: BodyCtx,
+  ) {}
 
   /** 生成一个唯一的临时变量名（按语言关键字避让 + 加下划线前缀） */
   private freshTmp(prefix = 'scrut'): string {
@@ -850,7 +1023,11 @@ export class Body {
    * 把 scrutinee 表达式缓存到一个临时变量，返回临时变量名 + 必要时已生成的赋值语句。
    * 用于 if-let / while-let（每次迭代只需一次求值），以及 match（避免多次求值）。
    */
-  private hoistScrut(scrutExpr: string, indent: string, out: string[]): { tmp: string; prelude: string[] } {
+  private hoistScrut(
+    scrutExpr: string,
+    indent: string,
+    _out: string[],
+  ): { tmp: string; prelude: string[] } {
     const prelude: string[] = [];
     const L = this.lang.id;
     // 简单标识符 / 字面量 / 不变表达式直接复用，无需 hoist
@@ -916,9 +1093,11 @@ export class Body {
     const L = this.lang.id;
     switch (e.kind) {
       case 'lit': {
-        if (e.lit.t === 'bool') return L === 'python' ? ((e.lit.v as boolean) ? 'True' : 'False') : String(e.lit.v);
+        if (e.lit.t === 'bool')
+          return L === 'python' ? ((e.lit.v as boolean) ? 'True' : 'False') : String(e.lit.v);
         if (e.lit.t === 'str') return this.ctx.strLit(e.lit.v as string);
-        if (e.lit.t === 'char') return L === 'rust' ? `'${e.lit.v}'` : this.ctx.strLit(e.lit.v as string);
+        if (e.lit.t === 'char')
+          return L === 'rust' ? `'${e.lit.v}'` : this.ctx.strLit(e.lit.v as string);
         if (e.lit.t === 'float') {
           // v0.2.55 L-21 修复：整值浮点字面量此前 String(3.0) → '3' —— 生成物把它
           // 当整数（rust i32 推断、1.0/2.0 → 1/2 整除 = 0、python f"{3}"）。
@@ -934,7 +1113,8 @@ export class Body {
           if (L === 'rust') {
             const v = BigInt(e.lit.v);
             if (v > 2147483647n || v < -2147483648n) {
-              if (e.lit.suffix && /^[iu](8|16|32|64|128)$/.test(e.lit.suffix)) return String(e.lit.v);
+              if (e.lit.suffix && /^[iu](8|16|32|64|128)$/.test(e.lit.suffix))
+                return String(e.lit.v);
               if (v >= -9223372036854775808n && v <= 9223372036854775807n) return `${e.lit.v}i64`;
               return `${e.lit.v}i128`;
             }
@@ -944,16 +1124,20 @@ export class Body {
           // 舍入（9223372036854775806 → 9223372036854775808，prec.hsl 实录
           // 输出 9223372036854776000 与 interp 差 3）。BigInt 投射会破坏
           // 混算（bigint+number TypeError），保守：原样投射 + 显式告警。
-          if ((L === 'typescript' || L === 'javascript')) {
+          if (L === 'typescript' || L === 'javascript') {
             const num = Number(e.lit.v);
             if (!Number.isSafeInteger(num)) {
-              this.ctx.warn?.(`L-9c：js/ts 后端整数字面量 ${e.lit.v} 超出 Number 安全整数域（±2^53-1），投射后读入即静默舍入（interp 为 BigInt 任意精度 —— 值漂移；如需精确请拆解为字符串/BigInt 运算或换 python 后端）`);
+              this.ctx.warn?.(
+                `L-9c：js/ts 后端整数字面量 ${e.lit.v} 超出 Number 安全整数域（±2^53-1），投射后读入即静默舍入（interp 为 BigInt 任意精度 —— 值漂移；如需精确请拆解为字符串/BigInt 运算或换 python 后端）`,
+              );
             }
             return String(e.lit.v);
           }
           return String(e.lit.v);
         }
-        return String(e.lit.v);
+        // 非整型字面量（float/str/char/bool）已在上方各分支返回；此行为显式兜底
+        // （TS 在穷尽窄化后视 e.lit 为 never，故先取回字面量值再转字符串）。
+        return String((e.lit as { v: unknown }).v);
       }
       case 'path': {
         if (e.segs.length === 1) {
@@ -993,7 +1177,8 @@ export class Body {
           // unknown 类型静默真除 —— 三端三个值（emit 行为级对拍实录）。修复：
           // 整型（含字面量推导）→ 截断除助手；浮点 → 真除；unknown → 运行期
           // 类型分流助手（诚实兜底，不再赌类型）。rust/go/cpp 原生整除即截断 ✓。
-          const lk = this.exprKind(e.lhs), rk = this.exprKind(e.rhs);
+          const lk = this.exprKind(e.lhs),
+            rk = this.exprKind(e.rhs);
           if (L === 'python') {
             if (lk === 'float' || rk === 'float') return `(${a} / ${b})`;
             if (lk !== 'unknown' && rk !== 'unknown') return `_dhv_idiv(${a}, ${b})`;
@@ -1011,12 +1196,52 @@ export class Body {
           // 截断模（-7%2 = -1）。统一走 _dhv_imod（= a - trunc(a/b)*b）。
           return `_dhv_imod(${a}, ${b})`;
         }
-        if (['+', '-', '*', '%', '<', '>', '<=', '>=', '==', '!=', '&', '|', '^', '<<', '>>'].includes(op)) return `(${a} ${op} ${b})`;
+        if (
+          [
+            '+',
+            '-',
+            '*',
+            '%',
+            '<',
+            '>',
+            '<=',
+            '>=',
+            '==',
+            '!=',
+            '&',
+            '|',
+            '^',
+            '<<',
+            '>>',
+          ].includes(op)
+        ) {
+          // rust clippy cmp_owned：`x == String::from("lit")` 会新建一个 String 只为比较，
+          // 建议直接比字面量（String: PartialEq<&str>）。比较语境里把 String::from("…")
+          // 化简成 "…"（zcode parse_action.rs 的 cargo-clippy 实测）
+          if (L === 'rust' && (op === '==' || op === '!=')) {
+            const simp = (s: string): string =>
+              /^String::from\(("(?:[^"\\]|\\.)*")\)$/.exec(s)?.[1] ?? s;
+            return `(${simp(a)} ${op} ${simp(b)})`;
+          }
+          return `(${a} ${op} ${b})`;
+        }
         throw new TranspileError(`二元运算 ${op}`);
       }
       case 'unary': {
         const v = this.expr(e.operand);
-        if (e.op === '!') return L === 'python' ? `(not ${v})` : `(!${v})`;
+        if (e.op === '!') {
+          if (L !== 'python') return (L === 'go' ? goNilNot(v) : null) ?? `(!${v})`;
+          // `not (a < b)` 里那对括号是多余的（pylint C0325）；Python 的 not 优先级低于
+          // 比较运算，`not a < b` 与 `not (a < b)` 同义 —— 内层已带括号时剥掉一层。
+          const inner = v.startsWith('(') && v.endsWith(')') ? v.slice(1, -1) : v;
+          return `(not ${inner})`;
+        }
+        // 借用 / 解引用只有 rust（与沿用同一写法的 go）有对应的指针语义；其余语言原样输出
+        // `&name` / `*name` 是语法错或类型错（python `a + (&name)` SyntaxError 实测）——
+        // HSL 这边是值语义，借用标记直接丢掉（与 dhv 各后端同口径）
+        if ((e.op === '&' || e.op === '&mut' || e.op === '*') && L !== 'rust' && L !== 'go') {
+          return v;
+        }
         return `(${e.op}${v})`;
       }
       case 'assign': {
@@ -1034,7 +1259,8 @@ export class Body {
           // ruff UP034；元组由 pyStripOuter 保护）
           const args = e.args.map((a) => {
             const t = this.expr(a);
-            return L === 'python' ? pyStripOuter(t) : t;
+            // python：UP034 多余括号；rust：clippy double_parens（Some((n - 1))）
+            return L === 'python' ? pyStripOuter(t) : L === 'rust' ? stripOuterParens(t) : t;
           });
           return this.pathCall(e.callee.segs, args);
         }
@@ -1044,7 +1270,7 @@ export class Body {
         const recv = this.expr(e.recv);
         const args = e.args.map((a) => {
           const t = this.expr(a);
-          return L === 'python' ? pyStripOuter(t) : t;
+          return L === 'python' ? pyStripOuter(t) : L === 'rust' ? stripOuterParens(t) : t;
         });
         // v1.4.9：透传原始实参 AST（go sort_by 闭包体内联替换需要）+ turbofish 泛型实参（parse::<T>）
         return this.method(recv, e.recv, e.name, args, e.args, e.generics);
@@ -1080,7 +1306,8 @@ export class Body {
       }
       case 'tuple': {
         if (e.items.length !== 2) throw new TranspileError('元组字面量');
-        const a = this.expr(e.items[0]!), b = this.expr(e.items[1]!);
+        const a = this.expr(e.items[0]!),
+          b = this.expr(e.items[1]!);
         return L === 'python' ? `(${a}, ${b})` : `[${a}, ${b}]`;
       }
       case 'array': {
@@ -1090,20 +1317,32 @@ export class Body {
         // 此前 [1, 2] 是 lambda 捕获语法（非法数组字面量）
         if (L === 'cpp') return `std::vector{${items.join(', ')}}`;
         // v1.4.8：go []T{} 切片字面量（与 Vec 切片头语义对齐；[N]M 是固定数组非切片）
-        if (L === 'go') return `[]any{${items.join(', ')}}`;
+        // 只对「全字符串字面量」推导 []string：一一律 []any 会让「赋给 []string 字段」
+        // 编译失败（zcode：vec![String…] → []any 赋给 []string，go vet 实测）。
+        // 整数 / 浮点 / 布尔不推导 —— vec! 处拿不到元素宽度（i32 → int、i64 → int64），
+        // 猜 int64 会把 []int64 塞进 []int（run-all 的 go Vec::append 断言实测）
+        if (L === 'go') {
+          const kinds = new Set(e.items.map((x) => this.exprKind(x)));
+          const only = kinds.size === 1 ? [...kinds][0]! : '';
+          return only === 'str' ? `[]string{${items.join(', ')}}` : `[]any{${items.join(', ')}}`;
+        }
         return `[${items.join(', ')}]`;
       }
       case 'arrayrep': {
-        const v = this.expr(e.value), n = this.expr(e.count);
+        const v = this.expr(e.value),
+          n = this.expr(e.count);
         if (L === 'python') return `[${v}] * ${n}`;
         if (L === 'rust') return `vec![${v}; ${n}]`;
-        if (L === 'typescript' || L === 'javascript') return `Array.from({ length: ${n} }, () => ${v})`;
+        if (L === 'typescript' || L === 'javascript')
+          return `Array.from({ length: ${n} }, () => ${v})`;
         throw new TranspileError('arrayrep');
       }
-      case 'struct': return this.structLit(e);
+      case 'struct':
+        return this.structLit(e);
       case 'if': {
-        const c = this.expr(e.cond), a = this.expr(e.then);
-        const b = e.els ? this.expr(e.els) : (L === 'python' ? 'None' : L === 'rust' ? '()' : 'null');
+        const c = this.expr(e.cond),
+          a = this.expr(e.then);
+        const b = e.els ? this.expr(e.els) : L === 'python' ? 'None' : L === 'rust' ? '()' : 'null';
         return L === 'python' ? `(${a} if ${c} else ${b})` : `(${c} ? ${a} : ${b})`;
       }
       case 'closure': {
@@ -1118,7 +1357,8 @@ export class Body {
         if (L === 'cpp') return `[&](${ps.map((p) => `auto ${p}`).join(', ')}) { return ${v}; }`;
         return `(${ps.join(', ')}) => ${v}`;
       }
-      case 'macro': return this.macro(e);
+      case 'macro':
+        return this.macro(e);
       case 'native': {
         if (this.nativeMatch(e.lang)) return e.body;
         throw new TranspileError(`native ${e.lang} ≠ 目标 ${L}`);
@@ -1151,11 +1391,13 @@ export class Body {
           if (e.inclusive) throw new TranspileError('含端切片');
           return `${recv}[${lo}:${hi}]`;
         }
-        if (L === 'typescript' || L === 'javascript') return `${recv}.slice(${lo ? lo + ', ' : ''}${hi})`;
+        if (L === 'typescript' || L === 'javascript')
+          return `${recv}.slice(${lo ? lo + ', ' : ''}${hi})`;
         if (L === 'rust') return `${recv}[${lo}..${hi}${e.inclusive ? '=' : ''}]`;
         throw new TranspileError('切片');
       }
-      case 'unit': return L === 'python' ? 'None' : L === 'rust' ? '()' : 'undefined';
+      case 'unit':
+        return L === 'python' ? 'None' : L === 'rust' ? '()' : 'undefined';
       default:
         throw new TranspileError(`表达式 ${e.kind} 不在子集`);
     }
@@ -1192,6 +1434,12 @@ export class Body {
     throw new TranspileError(`路径值 ${segs.join('::')}`);
   }
 
+  /** 调用点的用户函数名：按目标语言命名约定改写（java 的 checkstyle MethodName 要求 camelCase） */
+  private userCallName(name: string, L: string): string {
+    if (L === 'java' && this.ctx.userFns?.has(name)) return camel(name);
+    return ident(name, L);
+  }
+
   private pathCall(segs: string[], args: string[]): string {
     const L = this.lang.id;
     const head = segs[0]!;
@@ -1217,7 +1465,7 @@ export class Body {
         if (L === 'go') return 'nil';
       }
       if (head === 'Ok' || head === 'Err') throw new TranspileError('Result 构造不在活体子集');
-      return `${ident(head, L)}(${args.join(', ')})`;
+      return `${this.userCallName(head, L)}(${args.join(', ')})`;
     }
     const second = segs[1]!;
     if (head === 'String' && second === 'from') {
@@ -1254,7 +1502,8 @@ export class Body {
     }
     const en = this.ctx.enums.get(head);
     if (en && en.variants.some((v) => v.name === tail)) {
-      if (L === 'python' || L === 'typescript' || L === 'javascript') return `${tail}(${args.join(', ')})`;
+      if (L === 'python' || L === 'typescript' || L === 'javascript')
+        return `${tail}(${args.join(', ')})`;
       if (L === 'rust') return `${head}::${tail}${args.length ? `(${args.join(', ')})` : ''}`;
       if (L === 'go') return `${tail}{${args.join(', ')}}`;
       if (L === 'cpp') return `${tail}{${args.join(', ')}}`;
@@ -1263,6 +1512,19 @@ export class Body {
     // 含用户自定义的 `new`：其签名不必等于字段顺序，不能落回下面的位置构造 `T(args)`。
     if (L === 'python' && this.ctx.userImpls?.get(head)?.statics.has(tail)) {
       return `${head}.${tail}(${args.join(', ')})`;
+    }
+    // trait 静态调用（与 interp 同语义）：有默认实现 → 调 Protocol 类上的默认体（trait 自身，
+    // 或 head 所实现 trait 的默认体）；仅声明 → 不能静态调用（interp 抛运行期错误）。此前两者
+    // 都落进下面的裸自由函数调用 —— python 生成物 NameError（静默垃圾）。
+    const provider = this.ctx.traitDefaults?.get(head)?.get(tail);
+    if (provider !== undefined) {
+      if (L === 'python') return `${provider}.${tail}(${args.join(', ')})`;
+      throw new TranspileError(`${head}::${tail} trait 默认方法静态调用`); // ts/js 的 trait 是纯接口，无默认体可调
+    }
+    if (
+      this.ctx.traits?.get(head)?.items.some((it) => it.name === tail && !!it.fn && !it.fn.body)
+    ) {
+      throw new TranspileError(`${head}::${tail} 是无默认实现的 trait 声明，不能静态调用`);
     }
     if (tail === 'new') {
       if (L === 'python') return `${head}(${args.join(', ')})`;
@@ -1284,26 +1546,42 @@ export class Body {
     if (e.fields.some((f) => f.base)) throw new TranspileError('..base 更新语法');
     if (e.fields.some((f) => !f.value)) throw new TranspileError('字段简写');
     const vals = e.fields.map((f) => this.expr(f.value!));
-    if (L === 'python') return `${name}(${e.fields.map((f, i) => `${ident(f.name, L)}=${vals[i]}`).join(', ')})`;
+    if (L === 'python')
+      return `${name}(${e.fields.map((f, i) => `${ident(f.name, L)}=${vals[i]}`).join(', ')})`;
     // v0.2.55 L-20 修复：js/ts 此前 lowerFirst(name) → `pt(1, 2)`，而投射侧导出
     // camel(name) 工厂 `export function Pt(...)` / `agentConfig(...)` —— 大小写/蛇形
     // 双重错配 = 生成物 ReferenceError。统一镜像投射侧的 camel 约定。
-    if (L === 'typescript' || L === 'javascript') return `${ident(camel(name), L)}(${vals.join(', ')})`;
-    if (L === 'rust') return `${name} { ${e.fields.map((f, i) => `${f.name}: ${vals[i]}`).join(', ')} }`;
-    if (L === 'go') return `&${name}{${e.fields.map((f, i) => `${capitalize(f.name)}: ${vals[i]}`).join(', ')}}`;
+    if (L === 'typescript' || L === 'javascript')
+      return `${ident(camel(name), L)}(${vals.join(', ')})`;
+    if (L === 'rust') {
+      // 枚举变体构造必须带枚举名：`Action::Done { … }` —— 裸 `Done { … }` 在 rustc 里
+      // 是「找不到该结构体/变体」（zcode parse_action.rs 实测）
+      const qual = e.segs.length > 1 ? `${e.segs[0]}::` : '';
+      return `${qual}${name} { ${e.fields.map((f, i) => `${f.name}: ${vals[i]}`).join(', ')} }`;
+    }
+    if (L === 'go')
+      return `&${name}{${e.fields.map((f, i) => `${capitalize(f.name)}: ${vals[i]}`).join(', ')}}`;
     if (L === 'cpp') return `${name}{${vals.join(', ')}}`;
     throw new TranspileError('struct 字面量');
   }
 
-  private method(recv: string, recvExpr: A.Expr, name: string, args: string[], rawArgs?: A.Expr[], generics?: A.HType[]): string {
+  private method(
+    recv: string,
+    recvExpr: A.Expr,
+    name: string,
+    args: string[],
+    rawArgs?: A.Expr[],
+    generics?: A.HType[],
+  ): string {
     const kind = this.exprKind(recvExpr);
     const L = this.lang.id;
     // 用户自定义方法按接收者类型分派，先于一切内建特判：`get` / `len` 等与 Vec/HashMap 内建
     // 同名时，用户 struct 的接收者必须走自己的方法（此前落进内建表 → `_dhv_get(recv, 0)`）。
     // python 已把方法并入类体，`recv.name(args)` 原生可调用。
-    const recvUserType = recvExpr.kind === 'path' && recvExpr.segs.length === 1
-      ? this.userTypeOf.get(recvExpr.segs[0]!)
-      : this.userTypeOfExpr(undefined, recvExpr);
+    const recvUserType =
+      recvExpr.kind === 'path' && recvExpr.segs.length === 1
+        ? this.userTypeOf.get(recvExpr.segs[0]!)
+        : this.userTypeOfExpr(undefined, recvExpr);
     const passthrough = USER_METHOD_PASSTHROUGH.has(L);
     if (passthrough && recvUserType && this.ctx.userImpls?.get(recvUserType)?.instance.has(name)) {
       return `${recv}.${name}(${args.join(', ')})`;
@@ -1316,16 +1594,21 @@ export class Body {
     // 语义化简（单次求值，精确）：None.unwrap_or(d) ≡ d；None.or(alt) ≡ alt；
     // None.is_some/is_ok ≡ false；None.is_none/is_err ≡ true；map/and_then/filter ≡ None
     //（cpp 用 _dhvNoneT 链式包装器支撑后续 .value_or/.has_value 链）。
-    const isNoneRecv = recvExpr.kind === 'path' && (
-      (recvExpr.segs.length === 1 && recvExpr.segs[0] === 'None') ||
-      (recvExpr.segs.length === 2 && recvExpr.segs[0] === 'Option' && recvExpr.segs[1] === 'None')
-    );
+    const isNoneRecv =
+      recvExpr.kind === 'path' &&
+      ((recvExpr.segs.length === 1 && recvExpr.segs[0] === 'None') ||
+        (recvExpr.segs.length === 2 &&
+          recvExpr.segs[0] === 'Option' &&
+          recvExpr.segs[1] === 'None'));
     if (isNoneRecv && (L === 'cpp' || L === 'go')) {
       if (name === 'unwrap_or') return `(${args[0] ?? '0'})`;
       if (name === 'or') return `(${args[0] ?? (L === 'cpp' ? 'std::nullopt' : 'nil')})`;
       if (name === 'is_some' || name === 'is_ok') return 'false';
       if (name === 'is_none' || name === 'is_err') return 'true';
-      if (L === 'cpp' && (name === 'map' || name === 'and_then' || name === 'filter' || name === 'unwrap_or_else')) {
+      if (
+        L === 'cpp' &&
+        (name === 'map' || name === 'and_then' || name === 'filter' || name === 'unwrap_or_else')
+      ) {
         return `_dhvNone.${name}(${args[0] ?? ''})`;
       }
       // unwrap/expect（interp 运行期即中止）与 go 的闭包族（untyped nil 无类型通道）
@@ -1341,10 +1624,16 @@ export class Body {
       const gName = g && g.kind === 'path' ? g.segs.join('::') : '';
       if (L === 'rust') return `${recv}.parse::<${gName || 'f64'}>()`; // rust 原生 turbofish 直投
       const isInt = gName.startsWith('i') || gName.startsWith('u');
-      if (L === 'python') return isInt ? `_dhv_parse_int(${recv}, '${gName || 'i64'}')` : `_dhv_parse_float(${recv})`;
-      if (L === 'typescript' || L === 'javascript') return isInt ? `_dhvParseInt(${recv}, '${gName || 'i64'}')` : `_dhvParseFloat(${recv})`;
-      if (L === 'cpp') return `_dhvParse<${this.ctx.ty(g ?? { kind: 'path', segs: ['f64'] })}>(${recv})`;
-      if (L === 'go') return isInt ? `_dhvParseInt(${recv}, ${gName.startsWith('u')})` : `_dhvParseFloat(${recv})`;
+      if (L === 'python')
+        return isInt ? `_dhv_parse_int(${recv}, '${gName || 'i64'}')` : `_dhv_parse_float(${recv})`;
+      if (L === 'typescript' || L === 'javascript')
+        return isInt ? `_dhvParseInt(${recv}, '${gName || 'i64'}')` : `_dhvParseFloat(${recv})`;
+      if (L === 'cpp')
+        return `_dhvParse<${this.ctx.ty(g ?? { kind: 'path', segs: ['f64'] })}>(${recv})`;
+      if (L === 'go')
+        return isInt
+          ? `_dhvParseInt(${recv}, ${gName.startsWith('u')})`
+          : `_dhvParseFloat(${recv})`;
       throw new TranspileError('parse');
     }
     // ---- v1.4.9：Option::filter（interp 同步新增 builtin；Vec::filter 同名不同义，走通用表不变） ----
@@ -1361,7 +1650,8 @@ export class Body {
     // 但 sort.SliceStable 的 comparator 只需把闭包体中参数引用替换为 v[i]/v[j] 即可内联合成） ----
     if (name === 'sort_by' && L === 'go') {
       const cl = rawArgs?.[0];
-      if (!cl || cl.kind !== 'closure' || cl.params.length !== 1) throw new TranspileError('go sort_by 需单参闭包');
+      if (!cl || cl.kind !== 'closure' || cl.params.length !== 1)
+        throw new TranspileError('go sort_by 需单参闭包');
       const pName = patternName(cl.params[0]!.pat);
       if (!pName || pName === '_') throw new TranspileError('go sort_by 闭包参数需可命名');
       const ka = this.expr(substParam(cl.body, pName, `${recv}[i]`, 'go'));
@@ -1396,7 +1686,8 @@ export class Body {
     if (name === 'map' && kind === 'option') {
       const f = args[0] ?? '(_x) => _x';
       if (L === 'python') return `(${recv} if ${recv} is None else (${f})(${recv}))`;
-      if (L === 'typescript' || L === 'javascript') return `(${recv} != null ? (${f})(${recv}) : null)`;
+      if (L === 'typescript' || L === 'javascript')
+        return `(${recv} != null ? (${f})(${recv}) : null)`;
       if (L === 'rust') return `${recv}.map(${f})`;
       if (L === 'cpp') return `_dhvOptMap(${recv}, ${f})`;
       throw new TranspileError('Option::map');
@@ -1404,7 +1695,8 @@ export class Body {
     // Vec::insert(i, x) 与 HashMap::insert(k, v) 同名不同义：
     // Vec 版本按下标插入（interp splice），Map 版本是键值写入
     if (name === 'insert' && kind === 'vec') {
-      const i = args[0] ?? '0', x = args[1] ?? 'None';
+      const i = args[0] ?? '0',
+        x = args[1] ?? 'None';
       if (L === 'python') return `${recv}.insert(${i}, ${x})`;
       if (L === 'typescript' || L === 'javascript') return `${recv}.splice(${i}, 0, ${x})`;
       if (L === 'rust') return `${recv}.insert(${i}, ${x})`;
@@ -1435,7 +1727,9 @@ export class Body {
         if (kind === 'vec') return `(${recv}[${k}] ?? null)`;
         return `((${recv}) instanceof Map ? (${recv}.get(${k}) ?? null) : (${recv}[${k}] ?? null))`;
       }
-      if (L === 'rust') return `${recv}.get(${k})`;
+      // Rust：Vec/HashMap::get 返回 Option<&T>，而 HSL 的 Option<T> 是值语义 ——
+      // 不 .cloned() 时模式绑定拿到 &T（`return v` 报 expected i32 found &i32）
+      if (L === 'rust') return `${recv}.get(${k}).cloned()`;
       // v1.4.7：cpp/go 类型感知 Option 语义（关闭 v1.4.3 遗留的「下标近似」历史行为）——
       // vec → _dhvVecGet（越界 nullopt/nil）；map → _dhvMapGet（缺键 nullopt/nil）。
       // unknown → 下标近似（静态类型无运行时分发通道，语义由 @dhv:source-map 围栏纪律保障）
@@ -1448,8 +1742,11 @@ export class Body {
       return gt({ recv, args, kind });
     }
     // 接收者类型未知的用户方法：方法名不与任何内建冲突时才直通（同名的保留给内建表）
-    if (passthrough && !METHOD_TABLE[name]
-      && [...(this.ctx.userImpls?.values() ?? [])].some((f) => f.instance.has(name))) {
+    if (
+      passthrough &&
+      !METHOD_TABLE[name] &&
+      [...(this.ctx.userImpls?.values() ?? [])].some((f) => f.instance.has(name))
+    ) {
       return `${recv}.${name}(${args.join(', ')})`;
     }
     const tbl = METHOD_TABLE[name];
@@ -1460,12 +1757,18 @@ export class Body {
   }
 
   /** let x = <if/match/if-let 块表达式> —— 声明 + 分支尾赋值模式（v1.4.7） */
-  private letBlockInit(st: A.Stmt & { kind: 'let' }, safe: string, indent: string, out: string[]): void {
+  private letBlockInit(
+    st: A.Stmt & { kind: 'let' },
+    safe: string,
+    indent: string,
+    out: string[],
+  ): void {
     const L = this.lang.id;
     const init = st.init!;
     // 值语境分支必须齐全（无 else 的 if/if-let 类型为 ()，不能作右值）
     if (init.kind === 'if' && !init.els) throw new TranspileError('let 块初始化 if 需 else 分支');
-    if (init.kind === 'iflet' && !init.els) throw new TranspileError('let 块初始化 if-let 需 else 分支');
+    if (init.kind === 'iflet' && !init.els)
+      throw new TranspileError('let 块初始化 if-let 需 else 分支');
     // 声明形式：python 免声明（分支内首次赋值即声明）；ts/js `let x;`；rust `let x;`
     //（延迟初始化合法）；cpp/go 需显式类型（注解在场照实投射，否则按分支尾 kind 推导基元类型，
     // 推导不出 → 诚实 throw 回退 contract）
@@ -1481,7 +1784,7 @@ export class Body {
       // iflet 的 then 分支常引用模式绑定（kind unknown），但 else 常是字面量可推导）。
       // 推导不出 → 诚实 throw 回退 contract
       const kind = st.ty ? this.tyKind(st.ty) : this.blockExprKind(init);
-      let tyText: string | null = null;
+      let tyText: string | null;
       if (st.ty) {
         tyText = this.ctx.ty(st.ty);
       } else {
@@ -1505,11 +1808,16 @@ export class Body {
   private primTypeOf(kind: TyKind): string | null {
     const L = this.lang.id;
     switch (kind) {
-      case 'int': return L === 'rust' ? 'i64' : L === 'go' ? 'int64' : L === 'cpp' ? 'int64_t' : null;
-      case 'float': return L === 'rust' ? 'f64' : L === 'go' ? 'float64' : L === 'cpp' ? 'double' : null;
-      case 'str': return L === 'rust' ? 'String' : L === 'go' ? 'string' : L === 'cpp' ? 'std::string' : null;
-      case 'bool': return L === 'rust' ? 'bool' : L === 'go' ? 'bool' : L === 'cpp' ? 'bool' : null;
-      default: return null;
+      case 'int':
+        return L === 'rust' ? 'i64' : L === 'go' ? 'int64' : L === 'cpp' ? 'int64_t' : null;
+      case 'float':
+        return L === 'rust' ? 'f64' : L === 'go' ? 'float64' : L === 'cpp' ? 'double' : null;
+      case 'str':
+        return L === 'rust' ? 'String' : L === 'go' ? 'string' : L === 'cpp' ? 'std::string' : null;
+      case 'bool':
+        return L === 'rust' ? 'bool' : L === 'go' ? 'bool' : L === 'cpp' ? 'bool' : null;
+      default:
+        return null;
     }
   }
 
@@ -1544,9 +1852,19 @@ export class Body {
 
   exprKind(e: A.Expr): TyKind {
     switch (e.kind) {
-      case 'lit': return e.lit.t === 'int' ? 'int' : e.lit.t === 'float' ? 'float' : e.lit.t === 'str' ? 'str' : e.lit.t === 'bool' ? 'bool' : 'unknown';
+      case 'lit':
+        return e.lit.t === 'int'
+          ? 'int'
+          : e.lit.t === 'float'
+            ? 'float'
+            : e.lit.t === 'str'
+              ? 'str'
+              : e.lit.t === 'bool'
+                ? 'bool'
+                : 'unknown';
       case 'path': {
-        if (e.segs.length === 1) return this.env.get(e.segs[0]!) ?? this.parentEnv?.get(e.segs[0]!) ?? 'unknown';
+        if (e.segs.length === 1)
+          return this.env.get(e.segs[0]!) ?? this.parentEnv?.get(e.segs[0]!) ?? 'unknown';
         // v1.4.9：两段 builtin 路径值（Option::None / Result::Ok 裸变体等）——
         // 此前返回 unknown，导致 `Option::None.filter(f)` 走 Vec 分支回退 contract
         if (e.segs.length === 2) {
@@ -1557,7 +1875,8 @@ export class Body {
       }
       case 'binary': {
         if (['/', '*', '-', '+'].includes(e.op)) {
-          const lk = this.exprKind(e.lhs), rk = this.exprKind(e.rhs);
+          const lk = this.exprKind(e.lhs),
+            rk = this.exprKind(e.rhs);
           if (lk === 'float' || rk === 'float') return 'float';
           if (lk === 'int' && rk === 'int') return 'int';
           return 'unknown';
@@ -1565,12 +1884,54 @@ export class Body {
         if (['==', '!=', '<', '>', '<=', '>=', '&&', '||'].includes(e.op)) return 'bool';
         return 'unknown';
       }
-      case 'unary': return e.op === '!' ? 'bool' : this.exprKind(e.operand);
-      case 'cast': return this.tyKind(e.ty);
+      case 'unary':
+        return e.op === '!' ? 'bool' : this.exprKind(e.operand);
+      case 'cast':
+        return this.tyKind(e.ty);
       case 'method': {
         if (e.name === 'len' || e.name === 'sum') return 'int';
-        if (['to_string', 'join', 'trim', 'to_lowercase', 'to_uppercase', 'replace', 'as_str', 'char_at'].includes(e.name)) return 'str';
-        if (['is_empty', 'contains', 'starts_with', 'ends_with', 'is_some', 'is_none', 'is_ok', 'is_err', 'is_alphabetic', 'is_numeric', 'is_ascii', 'is_ascii_digit', 'is_ascii_alphabetic', 'is_ascii_alphanumeric', 'is_ascii_uppercase', 'is_ascii_lowercase', 'is_ascii_whitespace', 'is_ascii_punctuation', 'is_ascii_hexdigit', 'is_ascii_control', 'is_ascii_graphic', 'is_sorted', 'any', 'all'].includes(e.name)) return 'bool';
+        if (
+          [
+            'to_string',
+            'join',
+            'trim',
+            'to_lowercase',
+            'to_uppercase',
+            'replace',
+            'as_str',
+            'char_at',
+          ].includes(e.name)
+        )
+          return 'str';
+        if (
+          [
+            'is_empty',
+            'contains',
+            'starts_with',
+            'ends_with',
+            'is_some',
+            'is_none',
+            'is_ok',
+            'is_err',
+            'is_alphabetic',
+            'is_numeric',
+            'is_ascii',
+            'is_ascii_digit',
+            'is_ascii_alphabetic',
+            'is_ascii_alphanumeric',
+            'is_ascii_uppercase',
+            'is_ascii_lowercase',
+            'is_ascii_whitespace',
+            'is_ascii_punctuation',
+            'is_ascii_hexdigit',
+            'is_ascii_control',
+            'is_ascii_graphic',
+            'is_sorted',
+            'any',
+            'all',
+          ].includes(e.name)
+        )
+          return 'bool';
         if (e.name === 'clone' || e.name === 'iter') return this.exprKind(e.recv);
         // Option 保留：get/first/last/pop 返回 Option；map/and_then/or/cloned 保留接收者 Option 性
         if (['get', 'first', 'last', 'pop'].includes(e.name)) {
@@ -1603,7 +1964,8 @@ export class Body {
         if (name === 'vec') return 'vec';
         return 'unknown';
       }
-      case 'await': return this.exprKind(e.expr);
+      case 'await':
+        return this.exprKind(e.expr);
       // v1.4.7：if / match 块表达式的分支值推导（两/全部分支尾同 kind 才返回该 kind，
       // 供 let 块初始化的 cpp/go 无注解声明类型推导与后续方法类型感知分发）
       case 'if': {
@@ -1618,7 +1980,8 @@ export class Body {
         const first = kinds[0]!;
         return kinds.every((k) => k === first) ? first : 'unknown';
       }
-      default: return 'unknown';
+      default:
+        return 'unknown';
     }
   }
 
@@ -1630,9 +1993,19 @@ export class Body {
     const toks: FlatTok[] = [];
     for (const it of inner) toks.push(...flatTokens(it));
     const groups = splitTopLevel(toks);
-    if (name === 'format') return this.formatString(macroFmtString(groups), groups.slice(1).map((g) => this.tokensToExpr(g)));
+    if (name === 'format')
+      return this.formatString(
+        macroFmtString(groups),
+        groups.slice(1).map((g) => this.tokensToExpr(g)),
+      );
     if (name === 'println' || name === 'print' || name === 'eprintln') {
-      const text = groups.length === 0 ? this.ctx.strLit('') : this.formatString(macroFmtString(groups), groups.slice(1).map((g) => this.tokensToExpr(g)));
+      const text =
+        groups.length === 0
+          ? this.ctx.strLit('')
+          : this.formatString(
+              macroFmtString(groups),
+              groups.slice(1).map((g) => this.tokensToExpr(g)),
+            );
       // v0.2.53 修复（rustc 真机实测）：rust 的 println!/print!/eprintln! 宏实参
       // 必须是「格式串 + 位置参数」，不能是 format!(…) 调用 —— 此前生成
       // println!(format!("…", a))，rustc 报 "format argument must be a string literal"
@@ -1660,10 +2033,15 @@ export class Body {
           const L = this.lang.id;
           if (L === 'rust') return `vec![${x}; ${n}]`;
           if (L === 'python') return `[${x}] * (${n})`;
-          if (L === 'typescript' || L === 'javascript') return `Array.from({ length: (${n}) }, () => (${x}))`;
-          if (L === 'go') return `func() []any { v := ${x}; r := make([]any, int(${n})); for i := range r { r[i] = v }; return r }()`;
-          if (L === 'cpp') return `[&]{ auto _v = (${x}); return std::vector<decltype(_v)>(static_cast<size_t>(${n}), _v); }()`;
-          throw new TranspileError(`vec![expr; n]：${L} 后端尚未支持重复形态（H1 修复仅覆盖活体翻译族）`);
+          if (L === 'typescript' || L === 'javascript')
+            return `Array.from({ length: (${n}) }, () => (${x}))`;
+          if (L === 'go')
+            return `func() []any { v := ${x}; r := make([]any, int(${n})); for i := range r { r[i] = v }; return r }()`;
+          if (L === 'cpp')
+            return `[&]{ auto _v = (${x}); return std::vector<decltype(_v)>(static_cast<size_t>(${n}), _v); }()`;
+          throw new TranspileError(
+            `vec![expr; n]：${L} 后端尚未支持重复形态（H1 修复仅覆盖活体翻译族）`,
+          );
         }
       }
       const items = groups.map((g) => this.tokensToExpr(g));
@@ -1671,8 +2049,16 @@ export class Body {
       if (L === 'rust') return `vec![${items.join(', ')}]`;
       // v1.4.8：cpp CTAD std::vector{...}（此前 [1, 2] 是 lambda 捕获非法语法）
       if (L === 'cpp') return `std::vector{${items.join(', ')}}`;
-      // v1.4.8：go []any{...} 切片字面量（与 Vec 切片头语义对齐）
-      if (L === 'go') return `[]any{${items.join(', ')}}`;
+      // v1.4.8：go []T{...} 切片字面量（与 Vec 切片头语义对齐）。只对「全字符串字面量」
+      // 推导 []string —— 一律 []any 会让「赋给 []string 字段」编译失败（zcode：
+      // vec![String…] → []any 赋给 []string，go vet 实测）；整数 / 布尔不推导
+      //（vec! 处拿不到元素宽度，猜 int64 会把 []int64 塞进 []int，run-all 实测）
+      if (L === 'go') {
+        const isStr = (s: string): boolean => /^"(?:[^"\\]|\\.)*"$/.test(s);
+        return items.length > 0 && items.every(isStr)
+          ? `[]string{${items.join(', ')}}`
+          : `[]any{${items.join(', ')}}`;
+      }
       return `[${items.join(', ')}]`;
     }
     if (name === 'panic') {
@@ -1690,7 +2076,8 @@ export class Body {
       const L = this.lang.id;
       const cond = b ? `${a} == ${b}` : a;
       if (L === 'python') return `assert ${cond}`;
-      if (L === 'typescript' || L === 'javascript') return `if (!(${cond})) throw new Error('assertion failed')`;
+      if (L === 'typescript' || L === 'javascript')
+        return `if (!(${cond})) throw new Error('assertion failed')`;
       if (L === 'rust') return b ? `assert_eq!(${a}, ${b})` : `assert!(${a})`;
       if (L === 'go') return `if !(${cond}) { panic('assertion failed') }`;
       return `if (!(${cond})) throw std::runtime_error("assertion failed")`;
@@ -1701,7 +2088,8 @@ export class Body {
   private printCall(text: string, newline: boolean): string {
     const L = this.lang.id;
     if (L === 'python') return `print(${text})`;
-    if (L === 'typescript' || L === 'javascript') return newline ? `console.log(${text})` : `process.stdout.write(String(${text}))`;
+    if (L === 'typescript' || L === 'javascript')
+      return newline ? `console.log(${text})` : `process.stdout.write(String(${text}))`;
     if (L === 'rust') return `println!(${text})`;
     if (L === 'go') return `fmt.Println(${text})`;
     return `std::cout << (${text}) << std::endl;`;
@@ -1732,11 +2120,6 @@ export class Body {
     return this.expr(exprs[0]!);
   }
 
-  /** 宏实参重建源码（保留定界符）：优先用 parser.treeText 原文 */
-  private macroArgSrc(toks: FlatTok[]): string {
-    return toks.map((t) => t.text).join(' ');
-  }
-
   private formatString(fmt: string, args: string[]): string {
     const L = this.lang.id;
     const parts: { lit?: string; arg?: string; prec?: number }[] = [];
@@ -1745,14 +2128,25 @@ export class Body {
     let literal = '';
     while (i < fmt.length) {
       const c = fmt[i]!;
-      if (c === '{' && fmt[i + 1] === '{') { literal += '{'; i += 2; continue; }
-      if (c === '}' && fmt[i + 1] === '}') { literal += '}'; i += 2; continue; }
+      if (c === '{' && fmt[i + 1] === '{') {
+        literal += '{';
+        i += 2;
+        continue;
+      }
+      if (c === '}' && fmt[i + 1] === '}') {
+        literal += '}';
+        i += 2;
+        continue;
+      }
       if (c === '{') {
         const end = fmt.indexOf('}', i);
         if (end < 0) throw new TranspileError('format 缺 }');
         const spec = fmt.slice(i + 1, end);
         i = end + 1;
-        if (literal) { parts.push({ lit: literal }); literal = ''; }
+        if (literal) {
+          parts.push({ lit: literal });
+          literal = '';
+        }
         // 形态解析（与 values.ts hslFormat 同步）：<idx|空>[:<flags>]
         // v0.2.51：实现 .N 精度子集 —— 此前精度说明符被静默丢弃，
         // 生成端输出无精度的插值（错误但不报错），违反宁缺毋滥纪律
@@ -1765,7 +2159,10 @@ export class Body {
         const isDebug = flags === '?';
         const precMatch = /^\.(\d+)$/.exec(flags);
         const prec = !isDebug && precMatch ? parseInt(precMatch[1]!, 10) : undefined;
-        parts.push({ arg: isDebug ? this.debugWrap(args[idx] ?? 'null') : args[idx] ?? 'null', prec });
+        parts.push({
+          arg: isDebug ? this.debugWrap(args[idx] ?? 'null') : (args[idx] ?? 'null'),
+          prec,
+        });
         continue;
       }
       literal += c;
@@ -1774,11 +2171,41 @@ export class Body {
     if (literal) parts.push({ lit: literal });
 
     const escLit = (s: string): string => {
-      if (L === 'python') return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\{/g, '{{').replace(/\}/g, '}}');
-      if (L === 'typescript' || L === 'javascript') return s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$').replace(/\n/g, '\\n');
-      if (L === 'rust') return s.replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\{/g, '{{').replace(/\}/g, '}}');
-      if (L === 'go') return s.replace(/%/g, '%%').replace(/"/g, '\\"').replace(/\n/g, '\\n');
-      return s.replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\{/g, '{{').replace(/\}/g, '}}');
+      if (L === 'python')
+        return s
+          .replace(/\\/g, '\\\\')
+          .replace(/"/g, '\\"')
+          .replace(/\n/g, '\\n')
+          .replace(/\{/g, '{{')
+          .replace(/\}/g, '}}');
+      if (L === 'typescript' || L === 'javascript')
+        return s
+          .replace(/\\/g, '\\\\')
+          .replace(/`/g, '\\`')
+          .replace(/\$/g, '\\$')
+          .replace(/\n/g, '\\n');
+      // rust / go / cpp 都是「双引号串里反斜杠是转义序列起点」的语言：正文里的反斜杠先折成
+      // `\\`（与上面 python / typescript 分支同一口径）—— 否则 `C:\tmp` 里的 `\t` 被目标
+      // 语言解释成制表符，`\U` 这类非法序列直接编译失败
+      if (L === 'rust')
+        return s
+          .replace(/\\/g, '\\\\')
+          .replace(/"/g, '\\"')
+          .replace(/\n/g, '\\n')
+          .replace(/\{/g, '{{')
+          .replace(/\}/g, '}}');
+      if (L === 'go')
+        return s
+          .replace(/\\/g, '\\\\')
+          .replace(/%/g, '%%')
+          .replace(/"/g, '\\"')
+          .replace(/\n/g, '\\n');
+      return s
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, '\\n')
+        .replace(/\{/g, '{{')
+        .replace(/\}/g, '}}');
     };
     const argList = parts.filter((p) => p.arg !== undefined).map((p) => p.arg);
 
@@ -1786,7 +2213,10 @@ export class Body {
       let out = '';
       let hasArg = false;
       for (const p of parts) {
-        if (p.lit !== undefined) { out += escLit(p.lit); continue; }
+        if (p.lit !== undefined) {
+          out += escLit(p.lit);
+          continue;
+        }
         hasArg = true;
         // v0.2.55 L-19：插值统一经 _dhv_str（interp display 规范：bool 小写、
         // 整值浮点 JS 风格 '3'、Vec 逗号连接无括号、Option/枚举 Debug 形态）。
@@ -1802,7 +2232,10 @@ export class Body {
     if (L === 'typescript' || L === 'javascript') {
       let out = '';
       for (const p of parts) {
-        if (p.lit !== undefined) { out += escLit(p.lit); continue; }
+        if (p.lit !== undefined) {
+          out += escLit(p.lit);
+          continue;
+        }
         out += p.prec !== undefined ? `\${(${p.arg}).toFixed(${p.prec})}` : `\${_dhvStr(${p.arg})}`;
       }
       return `\`${out}\``;
@@ -1816,16 +2249,22 @@ export class Body {
       let out = '';
       const posArgs: string[] = [];
       for (const p of parts) {
-        if (p.lit !== undefined) { out += escLit(p.lit); continue; }
+        if (p.lit !== undefined) {
+          out += escLit(p.lit);
+          continue;
+        }
         let a = p.arg!;
         let dbg = false;
-        if (a.endsWith(':?')) { dbg = true; a = a.slice(0, -2); }
+        if (a.endsWith(':?')) {
+          dbg = true;
+          a = a.slice(0, -2);
+        }
         const precSuffix = p.prec !== undefined && !dbg ? `:.${p.prec}` : '';
         const plain = /^[A-Za-z_][A-Za-z0-9_]*$/.test(a) && !RS_KW.has(a);
         if (plain) {
           out += `{${a}${dbg ? ':?' : precSuffix}}`;
         } else {
-          out += dbg ? `{:?}` : (p.prec !== undefined ? `{:.${p.prec}}` : `{}`);
+          out += dbg ? `{:?}` : p.prec !== undefined ? `{:.${p.prec}}` : `{}`;
           posArgs.push(a);
         }
       }
@@ -1834,7 +2273,10 @@ export class Body {
     if (L === 'go') {
       let out = '';
       for (const p of parts) {
-        if (p.lit !== undefined) { out += escLit(p.lit); continue; }
+        if (p.lit !== undefined) {
+          out += escLit(p.lit);
+          continue;
+        }
         out += p.prec !== undefined ? `%.${p.prec}f` : '%v';
       }
       return `fmt.Sprintf("${out}"${argList.length ? ', ' + argList.join(', ') : ''})`;
@@ -1842,7 +2284,10 @@ export class Body {
     // cpp
     let out = '';
     for (const p of parts) {
-      if (p.lit !== undefined) { out += escLit(p.lit); continue; }
+      if (p.lit !== undefined) {
+        out += escLit(p.lit);
+        continue;
+      }
       out += p.prec !== undefined ? `{:.${p.prec}}` : '{}';
     }
     return `std::format("${out}"${argList.length ? ', ' + argList.join(', ') : ''})`;
@@ -1858,7 +2303,10 @@ export class Body {
 
   // ---------- 语句 ----------
   stmt(st: A.Stmt, indent: string, out: string[]): void {
-    if (st.kind !== 'expr') { this.stmtEx(st, indent, out); return; }
+    if (st.kind !== 'expr') {
+      this.stmtEx(st, indent, out);
+      return;
+    }
     const e = st.expr;
     if (e.kind === 'unit') return;
     if (e.kind === 'lit' && e.lit.t === 'str') return; // 文档字符串
@@ -1881,7 +2329,10 @@ export class Body {
       // 🔴 v1.4.7：块表达式初始化器（let x = if/match/if-let ...）—— 此前全部 7 语言回退 contract
       // （interp 支持；生成端 expr() 遇块直接 throw）。现走「声明 + 分支尾赋值」模式：
       // 先声明变量，再发射控制流，每个分支尾赋值（与 ifLetTail/matchTail 值语义同源）
-      if (st.init && (st.init.kind === 'if' || st.init.kind === 'iflet' || st.init.kind === 'match')) {
+      if (
+        st.init &&
+        (st.init.kind === 'if' || st.init.kind === 'iflet' || st.init.kind === 'match')
+      ) {
         this.letBlockInit(st, safe, indent, out);
         return;
       }
@@ -1893,8 +2344,12 @@ export class Body {
     if (st.kind === 'empty') return;
     const e = st.expr;
     switch (e.kind) {
-      case 'if': this.ifChain(e, indent, out); return;
-      case 'iflet': this.ifLet(e, indent, out); return;
+      case 'if':
+        this.ifChain(e, indent, out);
+        return;
+      case 'iflet':
+        this.ifLet(e, indent, out);
+        return;
       case 'while': {
         out.push(this.whileLine(indent, this.expr(e.cond)));
         this.blockInto(e.body, indent + '    ', out);
@@ -1917,9 +2372,15 @@ export class Body {
           out.push(this.loopLine(indent)); // cpp: while (true) { / go: for {
           const inner = indent + '    ';
           let scrut: string = scrutExpr;
-          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(scrutExpr)) {
+          // Go 始终落临时变量（与 Rust 引擎产物同形）：`for { if x == nil { break } … }` 里
+          // 被检查对象是普通变量时，staticcheck QF1006 会提示「可提升到循环条件」
+          if (L === 'go' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(scrutExpr)) {
             scrut = this.freshTmp('wl');
-            out.push(L === 'cpp' ? `${inner}auto ${scrut} = ${scrutExpr};` : `${inner}${scrut} := ${scrutExpr}`);
+            out.push(
+              L === 'cpp'
+                ? `${inner}auto ${scrut} = ${scrutExpr};`
+                : `${inner}${scrut} := ${scrutExpr}`,
+            );
           }
           const info = this.armInfo(pat, scrut);
           if (!info) throw new TranspileError('while-let 复杂模式');
@@ -1932,8 +2393,10 @@ export class Body {
             out.push(`${inner}    break;`);
             out.push(`${inner}}`);
             if (info.variant) {
-              if (info.binds.length > 0) out.push(`${inner}auto& _v = std::get<${info.variant}>(${scrut});`);
-              for (const bd of info.binds) out.push(`${inner}auto ${bd.replace('=', ' = ').replace(`${scrut}.`, '_v.')};`);
+              if (info.binds.length > 0)
+                out.push(`${inner}auto& _v = std::get<${info.variant}>(${scrut});`);
+              for (const bd of info.binds)
+                out.push(`${inner}auto ${bd.replace('=', ' = ').replace(`${scrut}.`, '_v.')};`);
             } else {
               this.emitBinds(info.binds, inner, out, 'auto');
             }
@@ -1947,13 +2410,15 @@ export class Body {
               out.push(`${inner}    break`);
               out.push(`${inner}}`);
               if (info.binds.length > 0) {
-                for (const bd of info.binds) out.push(`${inner}${bd.replace('=', ' := ').replace(`${scrut}.`, `${fresh}.`)}`);
+                for (const bd of info.binds)
+                  out.push(`${inner}${bd.replace('=', ' := ').replace(`${scrut}.`, `${fresh}.`)}`);
               }
             } else {
               let cond: string;
               if (info.cond === null) cond = 'true';
               else cond = info.cond;
-              out.push(`${inner}if !(${cond}) {`);
+              // Go：`!(x != nil)` → `(x == nil)`（staticcheck QF1001）
+              out.push(`${inner}if ${(L === 'go' ? goNilNot(cond) : null) ?? `(!(${cond}))`} {`);
               out.push(`${inner}    break`);
               out.push(`${inner}}`);
               this.emitBinds(info.binds, inner, out, '');
@@ -1982,7 +2447,12 @@ export class Body {
           if (info.variant) cond = `isinstance(${scrut}, ${info.variant})`;
           else if (info.cond === null) cond = 'True';
           else cond = info.cond;
-          out.push(`${indent}    if not (${cond}):`);
+          // 取反按结构改写，避免 `not (x is not None)`（pylint C0325）与 `not x is None`（flake8
+          // E714）两种告警：`is not None` → `is None`；其余（isinstance(...)）直接前置 not。
+          const plain = cond.startsWith('(') && cond.endsWith(')') ? cond.slice(1, -1) : cond;
+          const noneTest = /^(.+) is not None$/.exec(plain);
+          if (noneTest) out.push(`${indent}    if ${noneTest[1]!} is None:`);
+          else out.push(`${indent}    if not ${plain}:`);
           out.push(`${indent}        break`);
           this.emitBinds(info.binds, indent + '    ', out, '');
           this.blockInto(e.body, indent + '    ', out);
@@ -1999,7 +2469,10 @@ export class Body {
           if (info.variant) cond = `${scrut}?.kind === '${info.variant}'`;
           else if (info.cond === null) cond = 'true';
           else cond = info.cond;
-          out.push(`${indent}  if (!(${cond})) break;`);
+          // Go 的 while-let 守卫：`!(x != nil)` → `(x == nil)`（staticcheck QF1001）
+          out.push(
+            `${indent}  if ${(L === 'go' ? goNilNot(cond) : null) ?? `(!(${cond}))`} break;`,
+          );
           this.emitBinds(info.binds, indent + '  ', out, 'const');
           this.blockInto(e.body, indent + '  ', out);
           out.push(`${indent}}`);
@@ -2036,7 +2509,9 @@ export class Body {
       }
       case 'break': {
         if (e.value) throw new TranspileError('break 带值');
-        out.push(L === 'python' ? `${indent}break` : L === 'go' ? `${indent}break` : `${indent}break;`);
+        out.push(
+          L === 'python' ? `${indent}break` : L === 'go' ? `${indent}break` : `${indent}break;`,
+        );
         return;
       }
       case 'continue': {
@@ -2044,7 +2519,10 @@ export class Body {
         return;
       }
       case 'return': {
-        if (!e.value || e.value.kind === 'unit') { out.push(this.returnLine(indent, null)); return; }
+        if (!e.value || e.value.kind === 'unit') {
+          out.push(this.returnLine(indent, null));
+          return;
+        }
         out.push(this.returnLine(indent, this.expr(e.value)));
         return;
       }
@@ -2056,20 +2534,34 @@ export class Body {
   }
 
   /** 块内语句 + 值语义尾（match/if 尾表达式 → return） */
-  private blockIntoValue(body: A.Expr, indent: string, out: string[], asValue: boolean | string): void {
+  private blockIntoValue(
+    body: A.Expr,
+    indent: string,
+    out: string[],
+    asValue: boolean | string,
+  ): void {
     if (body.kind !== 'block') {
       out.push(this.valueTailLine(indent, this.expr(body), asValue));
       return;
     }
     const stmts = body.stmts;
-    if (stmts.length === 0) { out.push(this.passLine(indent)); return; }
+    if (stmts.length === 0) {
+      out.push(this.passLine(indent));
+      return;
+    }
     const last = stmts[stmts.length - 1]!;
     for (const st of stmts.slice(0, -1)) this.stmtEx(st, indent, out);
     if (last.kind === 'expr' && !last.hasSemi) {
       const ek = last.expr.kind;
       // 分支结构尾（if / if-let / match）：值模式递归产出 return/赋值，语句模式整体作语句
-      if (ek === 'if') { this.ifChain(last.expr, indent, out, asValue); return; }
-      if (ek === 'iflet') { this.ifLet(last.expr, indent, out, asValue); return; }
+      if (ek === 'if') {
+        this.ifChain(last.expr, indent, out, asValue);
+        return;
+      }
+      if (ek === 'iflet') {
+        this.ifLet(last.expr, indent, out, asValue);
+        return;
+      }
       if (ek === 'match') {
         const m = last.expr as A.Expr & { kind: 'match' };
         this.matchDispatch(this.expr(m.expr), m.arms, indent, out, asValue);
@@ -2087,8 +2579,21 @@ export class Body {
     this.blockIntoValue(body, indent, out, false);
   }
 
-  ifChain(e: A.Expr & { kind: 'if' }, indent: string, out: string[], asValue: boolean | string = false): void {
+  ifChain(
+    e: A.Expr & { kind: 'if' },
+    indent: string,
+    out: string[],
+    asValue: boolean | string = false,
+  ): void {
     const L = this.lang.id;
+    // 语句位置的「两分支各自给同一变量赋值」折叠为三元（ruff SIM108 / clippy 同款提醒）：
+    // HSL `if n > 1 { fuel = n - 1; } else { fuel = None; }` 直译成 if/else 两块
+    // 会被 ruff SIM108 判为「该用三元」。仅在语句位置、且两侧都是单条同目标简单赋值时折叠。
+    const tern = asValue === false ? this.ternaryAssign(e) : null;
+    if (tern) {
+      out.push(this.assignLine(indent, tern.target, tern.value));
+      return;
+    }
     out.push(this.ifLine(indent, this.expr(e.cond)));
     this.blockIntoValue(e.then, indent + '    ', out, asValue);
     if (e.els) {
@@ -2098,9 +2603,10 @@ export class Body {
         if (e.els.kind === 'if') this.ifChain(e.els, indent, sub, asValue);
         else this.ifLet(e.els, indent, sub, asValue);
         if (sub.length > 0 && sub[0]!.startsWith(`${indent}if `)) {
-          sub[0] = L === 'python'
-            ? `${indent}elif` + sub[0]!.slice(indent.length + 2)
-            : `${indent}} else ` + sub[0]!.slice(indent.length);
+          sub[0] =
+            L === 'python'
+              ? `${indent}elif` + sub[0]!.slice(indent.length + 2)
+              : `${indent}} else ` + sub[0]!.slice(indent.length);
         }
         out.push(...sub);
         return;
@@ -2111,7 +2617,68 @@ export class Body {
     out.push(this.closeLine(indent));
   }
 
-  private ifLet(e: A.Expr & { kind: 'iflet' }, indent: string, out: string[], asValue: boolean | string = false): void {
+  /**
+   * `if c { x = a } else { x = b }` → `x = a if c else b`（仅语句位置）。
+   *
+   * 要求：两分支都恰有一条语句、都是 `=` 赋值、目标都是同一个简单标识符
+   * （带属性/下标的赋值有副作用差异，不折叠）；then 分支不得含 let/控制流。
+   * 三元在各语言的写法一致（python/go/ts/rust/cpp/c# …），由 cond 与两侧值拼装。
+   */
+  private ternaryAssign(e: A.Expr & { kind: 'if' }): { target: string; value: string } | null {
+    const els = e.els;
+    if (!els || els.kind === 'if' || els.kind === 'iflet') return null;
+    const single = (blk: A.Expr): A.Expr | null => {
+      if (blk.kind !== 'block' || blk.stmts.length !== 1) return null;
+      const st = blk.stmts[0]!;
+      if (st.kind !== 'expr') return null;
+      const ex = st.expr;
+      return ex.kind === 'assign' && ex.op === '=' ? ex : null;
+    };
+    const a = single(e.then);
+    const b = single(els);
+    if (!a || !b) return null;
+    if (a.target.kind !== 'path' || b.target.kind !== 'path') return null;
+    const tn = a.target.segs.join('::');
+    if (tn !== b.target.segs.join('::')) return null;
+    const cond = this.expr(e.cond);
+    const av = this.expr(a.value);
+    const bv = this.expr(b.value);
+    // rust：if 条件与分支值不能带冗余括号（clippy unused_parens / double_parens）
+    const rs = (t: string): string => (this.lang.id === 'rust' ? stripOuterParens(t) : t);
+    // 各语言的三元形态；没有三元且形态不同的语言（go / bash / vb …）不折叠，保持 if/else
+    const L = this.lang.id;
+    let value: string;
+    if (L === 'python') value = `${av} if ${cond} else ${bv}`;
+    else if (L === 'rust') value = `if ${rs(cond)} { ${rs(av)} } else { ${rs(bv)} }`;
+    else if (
+      [
+        'typescript',
+        'javascript',
+        'java',
+        'csharp',
+        'cpp',
+        'kotlin',
+        'swift',
+        'dart',
+        'scala',
+        'php',
+        'groovy',
+        'd',
+        'crystal',
+        'julia',
+      ].includes(L)
+    ) {
+      value = `${cond} ? ${av} : ${bv}`;
+    } else return null;
+    return { target: this.expr(a.target), value };
+  }
+
+  private ifLet(
+    e: A.Expr & { kind: 'iflet' },
+    indent: string,
+    out: string[],
+    asValue: boolean | string = false,
+  ): void {
     const L = this.lang.id;
     // 值/赋值语义要求两分支齐全（Rust 语义：无 else 的 if let 表达式类型为 ()）
     if (asValue !== false && !e.els) throw new TranspileError('if-let 值语义需 else 分支');
@@ -2155,8 +2722,10 @@ export class Body {
         out.push(`${indent}if (${cond}) {`);
         if (info.variant) {
           // 变体解包：get + 字段绑定（与 matchDispatch cpp 路径同构）
-          if (info.binds.length > 0) out.push(`${inner}auto& _v = std::get<${info.variant}>(${scrut});`);
-          for (const bd of info.binds) out.push(`${inner}auto ${bd.replace('=', ' = ').replace(`${scrut}.`, '_v.')};`);
+          if (info.binds.length > 0)
+            out.push(`${inner}auto& _v = std::get<${info.variant}>(${scrut});`);
+          for (const bd of info.binds)
+            out.push(`${inner}auto ${bd.replace('=', ' = ').replace(`${scrut}.`, '_v.')};`);
         } else {
           this.emitBinds(info.binds, inner, out, 'auto');
         }
@@ -2185,7 +2754,8 @@ export class Body {
         const recv = info.binds.length > 0 ? fresh : '_';
         out.push(`${indent}if ${recv}, ${okv} := ${scrut}.(${info.variant}); ${okv} {`);
         if (info.binds.length > 0) {
-          for (const bd of info.binds) out.push(`${inner}${bd.replace('=', ' := ').replace(`${scrut}.`, `${fresh}.`)}`);
+          for (const bd of info.binds)
+            out.push(`${inner}${bd.replace('=', ' := ').replace(`${scrut}.`, `${fresh}.`)}`);
         }
       } else {
         let cond: string;
@@ -2250,9 +2820,10 @@ export class Body {
         if (e.els.kind === 'iflet') this.ifLet(e.els, indent, sub, asValue);
         else this.ifChain(e.els, indent, sub, asValue);
         if (sub.length > 0 && sub[0]!.startsWith(`${indent}if `)) {
-          sub[0] = L === 'python'
-            ? `${indent}elif` + sub[0]!.slice(indent.length + 2)
-            : `${indent}} else ` + sub[0]!.slice(indent.length);
+          sub[0] =
+            L === 'python'
+              ? `${indent}elif` + sub[0]!.slice(indent.length + 2)
+              : `${indent}} else ` + sub[0]!.slice(indent.length);
         }
         out.push(...sub);
         return;
@@ -2280,17 +2851,25 @@ export class Body {
   }
 
   /** 供 transpileBody 使用的公共面 */
-  exprPublic(e: A.Expr): string { return this.expr(e); }
-  returnLinePublic(indent: string, v: string | null): string { return this.returnLine(indent, v); }
+  exprPublic(e: A.Expr): string {
+    return this.expr(e);
+  }
+  returnLinePublic(indent: string, v: string | null): string {
+    return this.returnLine(indent, v);
+  }
 
-  private armInfo(pattern: A.Pattern, scrut: string): { cond: string | null; variant?: string; binds: string[] } | null {
+  private armInfo(
+    pattern: A.Pattern,
+    scrut: string,
+  ): { cond: string | null; variant?: string; binds: string[] } | null {
     const L = this.lang.id;
     if (pattern.kind === 'wildcard') return { cond: null, binds: [] };
     if (pattern.kind === 'literal') {
       const lit = pattern.value;
       let text: string;
       if (typeof lit === 'string') text = this.ctx.strLit(lit);
-      else if (typeof lit === 'boolean') text = L === 'python' ? (lit ? 'True' : 'False') : String(lit);
+      else if (typeof lit === 'boolean')
+        text = L === 'python' ? (lit ? 'True' : 'False') : String(lit);
       else text = String(lit);
       return { cond: `${scrut} == ${text}`, binds: [] };
     }
@@ -2308,7 +2887,8 @@ export class Body {
         for (const f of pattern.fields) {
           const fn = patternName(f.pat);
           // go 变体结构体字段名导出大写（decls capitalize 同源）
-          if (fn && fn !== '_') binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`);
+          if (fn && fn !== '_')
+            binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`);
         }
         return { cond: `@variant:${variant}`, variant, binds };
       }
@@ -2323,13 +2903,15 @@ export class Body {
         if (pattern.sub?.kind === 'struct') {
           for (const f of pattern.sub.fields) {
             const fn = patternName(f.pat);
-            if (fn && fn !== '_') binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`);
+            if (fn && fn !== '_')
+              binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`);
           }
         }
         if (pattern.sub?.kind === 'tuple') {
           pattern.sub.items.forEach((p, i) => {
             const fn = patternName(p);
-            if (fn && fn !== '_') binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? `F${i}` : `f${i}`}`);
+            if (fn && fn !== '_')
+              binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? `F${i}` : `f${i}`}`);
           });
         }
         return { cond: `@variant:${variant}`, variant, binds };
@@ -2337,8 +2919,16 @@ export class Body {
       if (head === 'Option' && variant === 'Some' && pattern.sub?.kind === 'tuple') {
         const fn = patternName(pattern.sub.items[0]!);
         // cpp：std::optional → has_value() + *deref；go：*T 指针 → != nil + *deref
-        if (L === 'cpp') return { cond: `${scrut}.has_value()`, binds: fn && fn !== '_' ? [`${ident(fn, L)}=*${scrut}`] : [] };
-        if (L === 'go') return { cond: `${scrut} != nil`, binds: fn && fn !== '_' ? [`${ident(fn, L)}=*${scrut}`] : [] };
+        if (L === 'cpp')
+          return {
+            cond: `${scrut}.has_value()`,
+            binds: fn && fn !== '_' ? [`${ident(fn, L)}=*${scrut}`] : [],
+          };
+        if (L === 'go')
+          return {
+            cond: `${scrut} != nil`,
+            binds: fn && fn !== '_' ? [`${ident(fn, L)}=*${scrut}`] : [],
+          };
         return {
           cond: L === 'python' ? `${scrut} is not None` : `${scrut} != null`,
           binds: fn && fn !== '_' ? [`${ident(fn, L)}=${scrut}`] : [],
@@ -2351,10 +2941,12 @@ export class Body {
       }
       // Result::Ok(x) / Result::Err(e) —— 运行期 Ok/Err 是带 f0 字段的变体类
       // （tuple 变体 → f0 命名域）；匹配模式与用户自定义 tuple 变体同构。
-      // cpp/go 例外：类型映射无变体通道（cpp Result→%T 裸值 / go→(T, error) 多返回值），
-      // 诚实回退 contract（宁缺毋滥纪律）
+      // cpp/go/ts/js 例外：类型映射没有变体通道（cpp / ts / js 的 Result→%T 裸值，
+      // go 走 (T, error) 多返回值）—— 运行期不存在可判别的变体对象，生成 `r.kind`
+      // 会同时骗过类型（tsc 实测：Property 'kind' does not exist on type 'number'）
+      // 与运行期，诚实回退 contract（宁缺毋滥纪律，与 cpp/go 同口径）
       if (head === 'Result' && (variant === 'Ok' || variant === 'Err')) {
-        if (L === 'cpp' || L === 'go') return null;
+        if (L === 'cpp' || L === 'go' || L === 'typescript' || L === 'javascript') return null;
         if (pattern.sub?.kind === 'tuple') {
           const binds: string[] = [];
           pattern.sub.items.forEach((p, i) => {
@@ -2371,7 +2963,13 @@ export class Body {
     return null;
   }
 
-  private matchDispatch(scrut: string, arms: A.MatchArm[], indent: string, out: string[], asValue: boolean | string): void {
+  private matchDispatch(
+    scrut: string,
+    arms: A.MatchArm[],
+    indent: string,
+    out: string[],
+    asValue: boolean | string,
+  ): void {
     const L = this.lang.id;
     // 🔴 副作用 scrutinee hoist：if/elif 路径（python/cpp）每臂 cond 与 binds 都引用 scrut，
     //   未 hoist 时 `match v.pop() { Some(x) => ..., None => ... }` 会多次求值 pop（破坏语义）。
@@ -2380,19 +2978,23 @@ export class Body {
     if (L === 'python' || L === 'cpp') {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(scrut)) {
         const tmp = this.freshTmp('m');
-        out.push(L === 'python' ? `${indent}${tmp} = ${scrut}` : `${indent}auto ${tmp} = ${scrut};`);
+        out.push(
+          L === 'python' ? `${indent}${tmp} = ${scrut}` : `${indent}auto ${tmp} = ${scrut};`,
+        );
         scrut = tmp;
       }
     }
     // 简写归一化：arm 内的 Some(x) / Ok(x) 等单段简写同步归一
-    const infos = arms.map((arm) => ({ arm, info: this.armInfo(normalizePattern(arm.pattern), scrut) }));
+    const infos = arms.map((arm) => ({
+      arm,
+      info: this.armInfo(normalizePattern(arm.pattern), scrut),
+    }));
     if (infos.some((x) => !x.info)) throw new TranspileError('match 模式不在子集');
     const isEnum = infos.some((x) => x.info!.variant !== undefined);
-    const isOpt = !isEnum && infos.some((x) => x.info!.cond?.includes('null') || x.info!.cond?.includes('None'));
 
     if (L === 'rust') {
       out.push(`${indent}match ${scrut} {`);
-      for (const { arm, info } of infos) {
+      for (const { arm } of infos) {
         const patText = this.rustPattern(normalizePattern(arm.pattern));
         const guard = arm.guard ? ` if ${this.expr(arm.guard)}` : '';
         if (asValue !== false && arm.body.kind !== 'block') {
@@ -2440,7 +3042,8 @@ export class Body {
         const v = info!.variant;
         if (v) {
           out.push(`${indent}case ${v}:`);
-          for (const bd of info!.binds) out.push(`${indent}\t${bd.replace('=', ' := ').replace(`${scrut}.`, '_v.')}`);
+          for (const bd of info!.binds)
+            out.push(`${indent}\t${bd.replace('=', ' := ').replace(`${scrut}.`, '_v.')}`);
           this.blockIntoValue(arm.body, indent + '\t', out, asValue);
         } else {
           out.push(`${indent}default:`);
@@ -2457,7 +3060,11 @@ export class Body {
     // SIM114（python）：连续「等值条件 + 无 guard + 无绑定 + 非块体同体」臂
     // 合并为一条 elif x == a or x == b —— ruff 全绿且语义等价（保守子集：
     // 只合并标识符等值臂；isinstance/None/变体通道一概不碰）。
-    let chain: Array<{ arm: A.MatchArm; info: (typeof infos)[number]['info']; cond: string | null }>;
+    let chain: Array<{
+      arm: A.MatchArm;
+      info: (typeof infos)[number]['info'];
+      cond: string | null;
+    }>;
     if (L === 'python') {
       chain = [];
       for (const { arm, info } of infos) {
@@ -2465,8 +3072,12 @@ export class Body {
         const cond = info!.cond;
         const eqCond = cond !== null && /^[A-Za-z_][A-Za-z0-9_]* == /.test(cond);
         const bare = eqCond && !arm.guard && info!.binds.length === 0 && arm.body.kind !== 'block';
-        const lastBare = last !== undefined && last.cond !== null && !last.arm.guard
-          && last.info!.binds.length === 0 && last.arm.body.kind !== 'block';
+        const lastBare =
+          last !== undefined &&
+          last.cond !== null &&
+          !last.arm.guard &&
+          last.info!.binds.length === 0 &&
+          last.arm.body.kind !== 'block';
         if (bare && lastBare && this.expr(last.arm.body) === this.expr(arm.body)) {
           last.cond = `${last.cond} or ${cond}`;
           continue;
@@ -2480,7 +3091,9 @@ export class Body {
     for (const { arm, info, cond: mergedCond } of chain) {
       let cond = mergedCond;
       const guard = arm.guard
-        ? (L === 'python' ? ` and (${this.expr(arm.guard)})` : ` && (${this.expr(arm.guard)})`)
+        ? L === 'python'
+          ? ` and (${this.expr(arm.guard)})`
+          : ` && (${this.expr(arm.guard)})`
         : '';
       if (cond?.startsWith('@variant:')) {
         const variant = info!.variant!;
@@ -2503,13 +3116,14 @@ export class Body {
         first = false;
         continue;
       }
-      const kw = first ? 'if' : (L === 'python' ? 'elif' : '} else if');
+      const kw = first ? 'if' : L === 'python' ? 'elif' : '} else if';
       if (L === 'python') out.push(`${indent}${kw} ${cond}${guard}:`);
       else out.push(`${indent}${kw} (${cond}${guard}) {`);
       const bindIndent = indent + '    ';
       if (L === 'cpp' && info!.variant) {
-        out.push(`${bindIndent}auto& _v = std::get<${info!.variant}>(${scrut});`);
-        for (const bd of info!.binds) out.push(`${bindIndent}auto ${bd.replace('=', ' = ').replace(`${scrut}.`, '_v.')};`);
+        out.push(`${bindIndent}[[maybe_unused]] auto& _v = std::get<${info!.variant}>(${scrut});`);
+        for (const bd of info!.binds)
+          out.push(`${bindIndent}auto ${bd.replace('=', ' = ').replace(`${scrut}.`, '_v.')};`);
       } else {
         this.emitBinds(info!.binds, bindIndent, out, L === 'python' ? '' : 'const');
       }
@@ -2523,23 +3137,39 @@ export class Body {
         out.push(`${indent}    raise TypeError('dhv: match 不可达分支（S-6 穷尽性）')`);
       } else {
         out.push(`${indent}} else {`);
-        out.push(L === 'go'
-          ? `${indent}\tpanic('dhv: match 不可达分支（S-6）')`
-          : L === 'cpp'
-            ? `${indent}    throw std::runtime_error("dhv: match 不可达分支（S-6）");`
-            : `${indent}    throw new Error('dhv: match 不可达分支（S-6）');`);
+        out.push(
+          L === 'go'
+            ? `${indent}\tpanic('dhv: match 不可达分支（S-6）')`
+            : L === 'cpp'
+              ? `${indent}    throw std::runtime_error("dhv: match 不可达分支（S-6）");`
+              : `${indent}    throw new Error('dhv: match 不可达分支（S-6）');`,
+        );
       }
     }
     if (L !== 'python') out.push(this.closeLine(indent));
   }
 
-  private armBlock(arm: A.MatchArm, info: { binds: string[] }, indent: string, out: string[], asValue: boolean | string, scrut: string): void {
-    void info; void scrut;
+  private armBlock(
+    arm: A.MatchArm,
+    info: { binds: string[] },
+    indent: string,
+    out: string[],
+    asValue: boolean | string,
+    scrut: string,
+  ): void {
+    void info;
+    void scrut;
     const bodyIndent = indent + (this.lang.id === 'python' ? '    ' : '    ');
     const bk = arm.body.kind;
     // 分支结构作为臂体（if / if-let / match）：值模式产出 return/赋值，语句模式整体作语句
-    if (bk === 'if') { this.ifChain(arm.body, bodyIndent, out, asValue); return; }
-    if (bk === 'iflet') { this.ifLet(arm.body, bodyIndent, out, asValue); return; }
+    if (bk === 'if') {
+      this.ifChain(arm.body, bodyIndent, out, asValue);
+      return;
+    }
+    if (bk === 'iflet') {
+      this.ifLet(arm.body, bodyIndent, out, asValue);
+      return;
+    }
     if (bk === 'match') {
       this.matchDispatch(this.expr(arm.body.expr), arm.body.arms, bodyIndent, out, asValue);
       return;
@@ -2563,14 +3193,16 @@ export class Body {
   }
 
   private rustPattern(p: A.Pattern): string {
-    const nm = (pp: A.Pattern): string => (patternName(pp) ?? '_');
+    const nm = (pp: A.Pattern): string => patternName(pp) ?? '_';
     switch (p.kind) {
-      case 'wildcard': return '_';
+      case 'wildcard':
+        return '_';
       case 'literal': {
         if (typeof p.value === 'string') return this.ctx.strLit(p.value);
         return String(p.value);
       }
-      case 'binding': return nm(p);
+      case 'binding':
+        return nm(p);
       case 'struct': {
         // Enum::Variant { fields }（多段）→ 原样；单段 struct 模式 → 绑定字段
         if (p.segs.length >= 2) {
@@ -2583,11 +3215,22 @@ export class Body {
         const variant = p.segs[p.segs.length - 1]!;
         const en = this.ctx.enums.get(head);
         if (en && head !== 'Option') {
-          if (p.sub?.kind === 'struct') return `${head}::${variant} { ${p.sub.fields.map((f) => `${f.name}: ${nm(f.pat)}`).join(', ')} }`;
-          if (p.sub?.kind === 'tuple') return `${head}::${variant}(${p.sub.items.map((x) => nm(x)).join(', ')})`;
+          if (p.sub?.kind === 'struct')
+            return `${head}::${variant} { ${p.sub.fields.map((f) => `${f.name}: ${nm(f.pat)}`).join(', ')} }`;
+          if (p.sub?.kind === 'tuple')
+            return `${head}::${variant}(${p.sub.items.map((x) => nm(x)).join(', ')})`;
           return `${head}::${variant}`;
         }
-        if (head === 'Option' && variant === 'Some' && p.sub?.kind === 'tuple') return `Some(${nm(p.sub.items[0]!)})`;
+        if (head === 'Option' && variant === 'Some' && p.sub?.kind === 'tuple')
+          return `Some(${nm(p.sub.items[0]!)})`;
+        // Result::Ok(v) / Result::Err(e)：Result 不在 ctx.enums（预置类型），此前落到
+        // 末尾 `return variant` —— 裸 `Ok` 会被 rustc 判为「let 绑定遮蔽 tuple 变体」
+        // （E0530）且丢掉载荷绑定（pattern-tour first_ok 实测）。单元写法用 `Ok(..)`。
+        if (head === 'Result' && (variant === 'Ok' || variant === 'Err')) {
+          if (p.sub?.kind === 'tuple')
+            return `${variant}(${p.sub.items.map((x) => nm(x)).join(', ')})`;
+          return `${variant}(..)`;
+        }
         return variant;
       }
       default:
@@ -2598,18 +3241,31 @@ export class Body {
   // ---------- 行打印 ----------
   private exprStmtLine(i: string, e: string): string {
     const L = this.lang.id;
-    if (L === 'python' || L === 'go') return `${i}${e}`;
-    return `${i}${e};`;
+    let stmt = e;
+    // rust 的 clippy unused_parens：`x = (x + 1);` 的右侧括号是表达式打印器的安全括号，
+    // 赋值语句位置不需要（值语义的 assignLine 同样剥离）
+    if (L === 'rust') {
+      const m = /^([A-Za-z_][\w.[\]]*) = (.*)$/.exec(stmt);
+      if (m) stmt = `${m[1]} = ${stripOuterParens(m[2]!)}`;
+      // clippy assign_op_pattern：`x = x + 1` → `x += 1`（HSL 源的直译形态）
+      const op = /^([A-Za-z_][\w.[\]]*) = \1 ([+\-*]) (.+)$/.exec(stmt);
+      if (op) stmt = `${op[1]} ${op[2]}= ${op[3]}`;
+    }
+    if (L === 'python' || L === 'go') return `${i}${stmt}`;
+    return `${i}${stmt};`;
   }
   private varDeclLine(i: string, n: string, mut: boolean, init: string, ty?: A.HType): string {
     const L = this.lang.id;
     if (L === 'python') return `${i}${n} = ${init}`;
-    if (L === 'typescript' || L === 'javascript') return `${i}${mut ? 'let' : 'const'} ${n} = ${init};`;
+    if (L === 'typescript' || L === 'javascript')
+      return `${i}${mut ? 'let' : 'const'} ${n} = ${init};`;
     // rust/cpp：有类型注解时显式声明（i64 语义 —— rust 字面量默认推断 i32，cpp auto 推断 int，
     // 均会在大值场景截断；注解在场则照实投射）
     if (L === 'rust') {
       const t = ty ? this.ctx.ty(ty) : '';
-      return t ? `${i}let ${mut ? 'mut ' : ''}${n}: ${t} = ${init};` : `${i}let ${mut ? 'mut ' : ''}${n} = ${init};`;
+      return t
+        ? `${i}let ${mut ? 'mut ' : ''}${n}: ${t} = ${init};`
+        : `${i}let ${mut ? 'mut ' : ''}${n} = ${init};`;
     }
     if (L === 'go') {
       const t = ty ? this.ctx.ty(ty) : '';
@@ -2632,7 +3288,11 @@ export class Body {
   private ifLine(i: string, c: string): string {
     const L = this.lang.id;
     if (L === 'python') return `${i}if ${c}:`;
-    if (L === 'rust' || L === 'go') return `${i}if ${c} {`;
+    if (L === 'rust' || L === 'go') {
+      // Rust 的 if 条件不需要括号（clippy unused_parens 实测）；表达式打印器习惯性包了一层
+      const cc = L === 'rust' && c.startsWith('(') && c.endsWith(')') ? c.slice(1, -1) : c;
+      return `${i}if ${cc} {`;
+    }
     return `${i}if (${c}) {`;
   }
   private elseLine(i: string): string {
@@ -2656,7 +3316,13 @@ export class Body {
     if (L === 'go') return `${i}for {`;
     return `${i}while (true) {`;
   }
-  private forRangeLines(i: string, n: string, lo: string | undefined, hi: string | undefined, inc: boolean): string {
+  private forRangeLines(
+    i: string,
+    n: string,
+    lo: string | undefined,
+    hi: string | undefined,
+    inc: boolean,
+  ): string {
     const L = this.lang.id;
     // v0.2.28: 支持半开 range（..n / n..）
     const loStr = lo ?? '0';
@@ -2668,7 +3334,8 @@ export class Body {
     }
     if (L === 'rust') return `${i}for ${n} in ${lo ?? ''}..${inc ? '=' : ''}${hi} {`;
     if (L === 'go') return `${i}for ${n} := ${loStr}; ${n} < ${hi}${inc ? ' + 1' : ''}; ${n}++ {`;
-    if (L === 'typescript' || L === 'javascript') return `${i}for (let ${n} = ${loStr}; ${n} < ${hi}${inc ? ' + 1' : ''}; ${n}++) {`;
+    if (L === 'typescript' || L === 'javascript')
+      return `${i}for (let ${n} = ${loStr}; ${n} < ${hi}${inc ? ' + 1' : ''}; ${n}++) {`;
     return `${i}for (auto ${n} = ${loStr}; ${n} < ${hi}${inc ? ' + 1' : ''}; ${n}++) {`;
   }
   private forInLines(i: string, n: string, it: string): string {
@@ -2685,9 +3352,12 @@ export class Body {
     // 的副作用 —— `return (a * b)` 触发 ruff UP034「多余括号」；语句位
     // 剥一层不改变优先级语义，元组字面量由 pyStripOuter 保护）。
     if (L === 'python') {
-      const bare = pyStripOuter(v);
+      const bare = v ? pyStripOuter(v) : '';
       return bare ? `${i}return ${bare}` : `${i}return`;
     }
+    // rust：clippy unused_parens —— 表达式打印器给一元/二元统一加括号，
+    // `return (-1);` 在语句位是多余的（与 assignLine 同口径剥一层）
+    if (L === 'rust') return v ? `${i}return ${stripOuterParens(v)};` : `${i}return;`;
     if (L === 'python' || L === 'go') return v ? `${i}return ${v}` : `${i}return`;
     return v ? `${i}return ${v};` : `${i}return;`;
   }
@@ -2699,8 +3369,11 @@ export class Body {
   }
   private assignLine(i: string, n: string, v: string): string {
     const L = this.lang.id;
-    if (L === 'python' || L === 'go') return `${i}${n} = ${v}`;
-    return `${i}${n} = ${v};`;
+    // 表达式打印器给二元运算统一加括号（安全优先）；赋值语句右侧不需要 —— rust 的
+    // clippy unused_parens 实测（`x = (x + 1);`）。
+    const rhs = L === 'rust' ? stripOuterParens(v) : v;
+    if (L === 'python' || L === 'go') return `${i}${n} = ${rhs}`;
+    return `${i}${n} = ${rhs};`;
   }
   private passLine(i: string): string {
     const L = this.lang.id;
@@ -2709,6 +3382,20 @@ export class Body {
     if (L === 'rust') return `${i}/* pass */`;
     return `${i}(void)0;`;
   }
+}
+
+/** 剥掉整体包住表达式的一对括号（`(a + b)` → `a + b`；括号不平衡/不是整体包裹时原样返回） */
+function stripOuterParens(s: string): string {
+  if (!s.startsWith('(') || !s.endsWith(')')) return s;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '(') depth++;
+    else if (s[i] === ')') {
+      depth--;
+      if (depth === 0) return i === s.length - 1 ? s.slice(1, -1) : s;
+    }
+  }
+  return s;
 }
 
 // ---------------------------------------------------------------------------
@@ -2729,7 +3416,16 @@ export function transpileBody(
   }
   const out: string[] = [];
   const body = fn.body;
-  if (body.length === 0) { out.push(lang.id === 'python' ? `${indent}pass` : lang.id === 'go' ? `${indent}_ = 0` : `${indent}(void)0;`); return out; }
+  if (body.length === 0) {
+    out.push(
+      lang.id === 'python'
+        ? `${indent}pass`
+        : lang.id === 'go'
+          ? `${indent}_ = 0`
+          : `${indent}(void)0;`,
+    );
+    return out;
+  }
   for (let i = 0; i < body.length; i++) {
     const st = body[i]!;
     const isTail = i === body.length - 1;
@@ -2769,7 +3465,10 @@ export function transpileBody(
 // 宏 token 工具（保留定界符，与 interp.treeToTokens 同构）
 // ---------------------------------------------------------------------------
 
-interface FlatTok { kind: string; text: string }
+interface FlatTok {
+  kind: string;
+  text: string;
+}
 
 function flatTokens(tree: A.TokenTree): FlatTok[] {
   const out: FlatTok[] = [];
@@ -2791,7 +3490,10 @@ function splitTopLevel(toks: FlatTok[]): FlatTok[][] {
   for (const t of toks) {
     if (t.text === '(' || t.text === '[' || t.text === '{') depth++;
     if (t.text === ')' || t.text === ']' || t.text === '}') depth--;
-    if (t.text === ',' && depth === 0) { groups.push([]); continue; }
+    if (t.text === ',' && depth === 0) {
+      groups.push([]);
+      continue;
+    }
     groups[groups.length - 1]!.push(t);
   }
   return groups.filter((g) => g.length > 0);
@@ -2799,7 +3501,10 @@ function splitTopLevel(toks: FlatTok[]): FlatTok[][] {
 
 function macroFmtString(groups: FlatTok[][]): string {
   const tok = groups[0]?.[0];
-  if (!tok || (tok.kind !== 'string' && tok.kind !== 'str')) throw new TranspileError('宏首参须字符串字面量');
+  // rawstr 的 text 同样是不带引号的裸内容（原始字符串不处理转义）—— 此前不认它，
+  // `format!(r"C:\raw {}", x)` 整个函数退回 contract 桩（dhv 已接受同一写法）
+  if (!tok || (tok.kind !== 'string' && tok.kind !== 'str' && tok.kind !== 'rawstr'))
+    throw new TranspileError('宏首参须字符串字面量');
   return tok.text;
 }
 
@@ -2810,54 +3515,61 @@ function macroFmtString(groups: FlatTok[][]): string {
 export function languagePrelude(langId: string, goSkipHelpers = false): string[] {
   switch (langId) {
     case 'python':
+      // v0.2.73：全部助手带类型注解 + 顶层 import（D100/D103/ANN/C0415 实测清零）。
+      // Any / Callable 由 finalizePython 的用量扫描自动并入 `from typing import …`。
       return [
         '# @dhv:generated — 运行期助手（不可手改，下次编译覆盖）',
-        'def _dhv_unwrap(x):',
+        'import json',
+        'import math',
+        'import re',
+        '',
+        '',
+        'def _dhv_unwrap(x: Any) -> Any:',
         '    if x is None:',
         "        raise RuntimeError('dhv: unwrap on None')",
         '    return x',
-        'def _dhv_expect(x, msg):',
+        'def _dhv_expect(x: Any, msg: str) -> Any:',
         '    if x is None:',
         '        raise RuntimeError(f"dhv: {msg}")',
         '    return x',
-        'def _dhv_get(c, k):',
+        'def _dhv_get(c: Any, k: Any) -> Any:',
         '    try:',
         '        return c[k]',
         '    except (IndexError, KeyError):',
         '        return None',
-        'def _dhv_unwrap_or(x, d):',
+        'def _dhv_unwrap_or(x: Any, d: Any) -> Any:',
         '    return x if x is not None else d',
-        'def _dhv_unwrap_or_else(x, f):',
+        'def _dhv_unwrap_or_else(x: Any, f: Callable[[], Any]) -> Any:',
         '    return x if x is not None else f()',
-        'def _dhv_and_then(x, f):',
+        'def _dhv_and_then(x: Any, f: Callable[[Any], Any]) -> Any:',
         '    return f(x) if x is not None else None',
-        'def _dhv_or(x, alt):',
+        'def _dhv_or(x: Any, alt: Any) -> Any:',
         '    return x if x is not None else alt',
-        'def _dhv_pop(v):',
+        'def _dhv_pop(v: Any) -> Any:',
         '    return v.pop() if v else None',
-        'def _dhv_clone(x):',
+        'def _dhv_clone(x: Any) -> Any:',
+        // 直接 return cast(...)：先赋给局部再 return 会被 ruff RET504 判为多余赋值
         '    if isinstance(x, list):',
-        '        return list(x)',
+        "        return cast('list[Any]', x)  # type: ignore[redundant-cast]",
         '    if isinstance(x, dict):',
-        '        return dict(x)',
+        "        return cast('dict[Any, Any]', x)  # type: ignore[redundant-cast]",
         '    return x',
-        'def _dhv_is_sorted(v):',
+        'def _dhv_is_sorted(v: Any) -> bool:',
         '    return all(v[i] <= v[i + 1] for i in range(len(v) - 1))',
-        'def _dhv_strip_prefix(s, p):',
+        'def _dhv_strip_prefix(s: Any, p: Any) -> Any:',
         '    return s[len(p):] if s.startswith(p) else None',
-        'def _dhv_strip_suffix(s, p):',
+        'def _dhv_strip_suffix(s: Any, p: Any) -> Any:',
         '    return s[:len(s) - len(p)] if s.endswith(p) else None',
-        'def _dhv_find(s, sub):',
+        'def _dhv_find(s: Any, sub: Any) -> Any:',
         '    i = s.find(sub)',
         '    return i if i >= 0 else None',
         // v1.4.9：Option::filter（单次求值，副作用接收者安全）
-        'def _dhv_filter(x, f):',
+        'def _dhv_filter(x: Any, f: Callable[[Any], bool]) -> Any:',
         '    return x if x is not None and f(x) else None',
         // v1.4.9：String::parse::<T>()（interp 语义：trim 后严格 [+-]?\d+；u 型拒负）
-        'def _dhv_parse_int(s, ty):',
-        '    import re as _dhv_re',
-        "    t = str(s).strip()",
-        "    if _dhv_re.fullmatch(r'[+-]?\\d+', t) is None:",
+        'def _dhv_parse_int(s: Any, ty: Any) -> Any:',
+        '    t = str(s).strip()',
+        "    if re.fullmatch(r'[+-]?\\d+', t) is None:",
         '        return None',
         '    v = int(t)',
         "    if ty[:1] == 'u' and v < 0:",
@@ -2865,27 +3577,29 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '    return v',
         // v0.2.55 L-17：HSL/Rust 截断除法/取模（Python // 与 % 为 floor 语义 ——
         // -7//2=-4、-7%2=1，而 interp 为 -3/-1；行为级对拍实录）
-        'def _dhv_idiv(a, b):',
+        'def _dhv_idiv(a: Any, b: Any) -> Any:',
         '    q = a // b',
         '    if q < 0 and q * b != a:',
         '        q += 1',
         '    return q',
-        'def _dhv_imod(a, b):',
+        'def _dhv_imod(a: Any, b: Any) -> Any:',
         '    return a - _dhv_idiv(a, b) * b',
-        'def _dhv_div(a, b):',
+        'def _dhv_div(a: Any, b: Any) -> Any:',
         '    # 类型未知时运行期分流：双整型（bool 不算）→ 截断整除；否则真除',
         '    if isinstance(a, int) and isinstance(b, int) and not isinstance(a, bool) and not isinstance(b, bool):',
         '        return _dhv_idiv(a, b)',
         '    return a / b',
         // v0.2.55 L-19：interp display 规范的 python 实现（JS Number::toString 风格）
-        'def _dhv_float_str(x):',
-        "    import math as _dhv_m",
-        "    if _dhv_m.isnan(x):",
-        "        return 'NaN'",
+        // NaN 判定不借助 math：助手不引用 math，`import math` 才能保持按需（v0.2.64 按需导入
+        // 不变式）；也不用 `x != x`（ruff PLR0124 / pylint R0124 自身比较）—— ±inf 先行
+        // 返回后，剩余的非有限值只可能是 NaN（NaN - x = NaN ≠ 0）。
+        'def _dhv_float_str(x: float) -> str:',
         "    if x == float('inf'):",
         "        return 'Infinity'",
         "    if x == float('-inf'):",
         "        return '-Infinity'",
+        '    if x - x != 0:',
+        "        return 'NaN'",
         '    a = -x if x < 0 else x',
         '    if x == int(x):',
         '        if a < 1e16:',
@@ -2900,8 +3614,8 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         "    if 'e' in r:",
         "        r = r.replace('e-0', 'e-').replace('e+0', 'e+')",
         '    return r',
-        'def _dhv_str(x):',
-        '    # interp display 规范：bool 小写；整值浮点 JS 风格（3.0 → \'3\'）；',
+        'def _dhv_str(x: Any) -> str:',
+        "    # interp display 规范：bool 小写；整值浮点 JS 风格（3.0 → '3'）；",
         '    # Vec 逗号连接无括号；None → Option::None 显示；dict → HashMap { k: v }',
         '    if x is True:',
         "        return 'true'",
@@ -2912,14 +3626,15 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '    if isinstance(x, float):',
         '        return _dhv_float_str(x)',
         '    if isinstance(x, list):',
-        "        return ', '.join(_dhv_str(v) for v in x)",
+        "        vec_items = cast('list[Any]', x)  # type: ignore[redundant-cast]",
+        "        return ', '.join(_dhv_str(v) for v in vec_items)",
         '    if isinstance(x, dict):',
-        "        return 'HashMap { ' + ', '.join((_dhv_debug(k) + ': ' + _dhv_debug(v)) for k, v in x.items()) + ' }'",
+        "        map_items = cast('dict[Any, Any]', x)  # type: ignore[redundant-cast]",
+        "        return 'HashMap { ' + ', '.join((_dhv_debug(k) + ': ' + _dhv_debug(v)) for k, v in map_items.items()) + ' }'",
         '    return str(x)',
-        'def _dhv_debug(x):',
-        '    import json as _dhv_json',
+        'def _dhv_debug(x: Any) -> str:',
         '    if isinstance(x, str):',
-        '        return _dhv_json.dumps(x)',
+        '        return json.dumps(x)',
         '    return _dhv_str(x)',
         '',
       ];
@@ -2948,6 +3663,10 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         'export function _dhvPop<T>(v: T[]): T | null {',
         '  return v.length > 0 ? (v.pop() as T) : null;',
         '}',
+        'export function _dhvLen(x: unknown): number {',
+        '  if (x instanceof Map || x instanceof Set) return x.size;',
+        '  return (x as { length: number }).length;',
+        '}',
         'export function _dhvClone<T>(x: T): T {',
         '  return Array.isArray(x) ? ([...x] as T) : (x instanceof Map ? (new Map(x) as T) : x);',
         '}',
@@ -2957,14 +3676,14 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '}',
         // v1.4.9：String::parse::<T>()（JS Number 语义与 interp 同源 —— interp 即 JS 实现）
         'export function _dhvParseInt(s: string, ty: string): number | null {',
-        "  const t = s.trim();",
-        "  if (!/^[+-]?\\d+$/.test(t)) return null;",
+        '  const t = s.trim();',
+        '  if (!/^[+-]?\\d+$/.test(t)) return null;',
         '  const v = Number(t);',
         "  if (ty.startsWith('u') && v < 0) return null;",
         '  return v;',
         '}',
         'export function _dhvParseFloat(s: string): number | null {',
-        "  const t = s.trim();",
+        '  const t = s.trim();',
         "  if (t === '') return null;",
         '  const f = Number(t);',
         '  return Number.isNaN(f) ? null : f;',
@@ -2982,14 +3701,14 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         // 枚举 kind-标签对象 → Rust-Debug 形态；Map → HashMap { k: v }）
         'export function _dhvStr(x: unknown): string {',
         "  if (x === null || x === undefined) return 'None';",
-        '  if (Array.isArray(x)) return x.map((v) => _dhvStr(v)).join(\', \');',
+        "  if (Array.isArray(x)) return x.map((v) => _dhvStr(v)).join(', ');",
         "  if (x instanceof Map) return `HashMap { ${[...x.entries()].map(([k, v]) => `${_dhvDebug(k)}: ${_dhvDebug(v)}`).join(', ')} }`;",
-        '  if (typeof x === \'object\' && x !== null && typeof (x as { kind?: unknown }).kind === \'string\') {',
+        "  if (typeof x === 'object' && x !== null && typeof (x as { kind?: unknown }).kind === 'string') {",
         '    const o = x as { kind: string } & Record<string, unknown>;',
         "    const ks = Object.keys(o).filter((k) => k !== 'kind');",
         '    if (ks.length === 0) return o.kind;',
-        "    if (ks.every((k) => /^f\\d+$/.test(k))) {",
-        "      const vs = ks.slice().sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).map((k) => _dhvStr(o[k]));",
+        '    if (ks.every((k) => /^f\\d+$/.test(k))) {',
+        '      const vs = ks.slice().sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).map((k) => _dhvStr(o[k]));',
         "      return `${o.kind}(${vs.join(', ')})`;",
         '    }',
         "    return `${o.kind} { ${ks.map((k) => `${k}: ${_dhvStr(o[k])}`).join(', ')} }`;",
@@ -2997,7 +3716,7 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '  return String(x);',
         '}',
         'export function _dhvDebug(x: unknown): string {',
-        '  return typeof x === \'string\' ? JSON.stringify(x) : _dhvStr(x);',
+        "  return typeof x === 'string' ? JSON.stringify(x) : _dhvStr(x);",
         '}',
         '',
       ];
@@ -3026,6 +3745,10 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         'function _dhvPop(v) {',
         '  return v.length > 0 ? v.pop() : null;',
         '}',
+        'function _dhvLen(x) {',
+        '  if (x instanceof Map || x instanceof Set) return x.size;',
+        '  return x.length;',
+        '}',
         'function _dhvClone(x) {',
         '  return Array.isArray(x) ? [...x] : x;',
         '}',
@@ -3034,14 +3757,14 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '  return x != null && f(x) ? x : null;',
         '}',
         'function _dhvParseInt(s, ty) {',
-        "  const t = s.trim();",
-        "  if (!/^[+-]?\\d+$/.test(t)) return null;",
+        '  const t = s.trim();',
+        '  if (!/^[+-]?\\d+$/.test(t)) return null;',
         '  const v = Number(t);',
         "  if (ty.startsWith('u') && v < 0) return null;",
         '  return v;',
         '}',
         'function _dhvParseFloat(s) {',
-        "  const t = s.trim();",
+        '  const t = s.trim();',
         "  if (t === '') return null;",
         '  const f = Number(t);',
         '  return Number.isNaN(f) ? null : f;',
@@ -3063,8 +3786,8 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         "  if (typeof x === 'object' && x !== null && typeof x.kind === 'string') {",
         "    const ks = Object.keys(x).filter((k) => k !== 'kind');",
         '    if (ks.length === 0) return x.kind;',
-        "    if (ks.every((k) => /^f\\d+$/.test(k))) {",
-        "      const vs = ks.slice().sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).map((k) => _dhvStr(x[k]));",
+        '    if (ks.every((k) => /^f\\d+$/.test(k))) {',
+        '      const vs = ks.slice().sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).map((k) => _dhvStr(x[k]));',
         "      return `${x.kind}(${vs.join(', ')})`;",
         '    }',
         "    return `${x.kind} { ${ks.map((k) => `${k}: ${_dhvStr(x[k])}`).join(', ')} }`;",
@@ -3182,7 +3905,7 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '\tt := strings.TrimSpace(s)',
         '\tif t == "" { return nil }',
         '\tbody := t',
-        "\tif body[0] == \'+\' || body[0] == \'-\' { body = body[1:] }",
+        "\tif body[0] == '+' || body[0] == '-' { body = body[1:] }",
         '\tif body == "" { return nil }',
         '\tfor i := 0; i < len(body); i++ {',
         "\t\tif body[i] < '0' || body[i] > '9' { return nil }",
@@ -3222,7 +3945,7 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         "\treturn len(s) == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))",
         '}',
         'func _dhvIsAsciiAlnum(s string) bool {',
-        '\treturn len(s) == 1 && ((s[0] >= \'a\' && s[0] <= \'z\') || (s[0] >= \'A\' && s[0] <= \'Z\') || (s[0] >= \'0\' && s[0] <= \'9\'))',
+        "\treturn len(s) == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= '0' && s[0] <= '9'))",
         '}',
         'func _dhvIsAsciiUpper(s string) bool {',
         "\treturn len(s) == 1 && s[0] >= 'A' && s[0] <= 'Z'",
@@ -3231,13 +3954,13 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         "\treturn len(s) == 1 && s[0] >= 'a' && s[0] <= 'z'",
         '}',
         'func _dhvIsAsciiWS(s string) bool {',
-        '\treturn len(s) == 1 && (s[0] == \' \' || s[0] == \'\\t\' || s[0] == \'\\n\' || s[0] == \'\\f\' || s[0] == \'\\r\')',
+        "\treturn len(s) == 1 && (s[0] == ' ' || s[0] == '\\t' || s[0] == '\\n' || s[0] == '\\f' || s[0] == '\\r')",
         '}',
         'func _dhvIsAsciiPunct(s string) bool {',
         '\treturn len(s) == 1 && s[0] > 0x20 && s[0] < 0x7F && !_dhvIsAsciiAlnum(s)',
         '}',
         'func _dhvIsAsciiHex(s string) bool {',
-        '\treturn len(s) == 1 && ((s[0] >= \'0\' && s[0] <= \'9\') || (s[0] >= \'a\' && s[0] <= \'f\') || (s[0] >= \'A\' && s[0] <= \'F\'))',
+        "\treturn len(s) == 1 && ((s[0] >= '0' && s[0] <= '9') || (s[0] >= 'a' && s[0] <= 'f') || (s[0] >= 'A' && s[0] <= 'F'))",
         '}',
         'func _dhvIsAsciiCtrl(s string) bool {',
         '\treturn len(s) == 1 && (s[0] < 0x20 || s[0] == 0x7F)',
@@ -3428,7 +4151,9 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '// UTF-8 码点计数（std::string::size 是字节数）',
         'inline size_t _dhvCharCount(const std::string& s) {',
         '    size_t n = 0;',
-        '    for (unsigned char c : s) if ((c & 0xC0) != 0x80) n++;',
+        // 位掩码用无符号运算：unsigned char 会先整型提升为 int（有符号），
+        // clang-tidy bugprone-signed-bitwise 实测（有符号位运算在符号位上有实现定义行为）
+        '    for (unsigned char c : s) if ((static_cast<unsigned>(c) & 0xC0U) != 0x80U) n++;',
         '    return n;',
         '}',
         'inline std::string _dhvRepeat(const std::string& s, int64_t n) {',
@@ -3461,7 +4186,7 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '    try {',
         '        if constexpr (std::is_integral_v<T>) {',
         '            size_t pos = 0;',
-        '            long long v = std::stoll(t, &pos);',
+        '            int64_t v = std::stoll(t, &pos);',
         '            if (pos != t.size()) return std::nullopt;',
         '            if (!std::is_signed_v<T> && v < 0) return std::nullopt;',
         '            return static_cast<T>(v);',
@@ -3493,28 +4218,28 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '    return !s.empty() && static_cast<unsigned char>(s[0]) < 0x80;',
         '}',
         'inline bool _dhvIsAsciiDigit(const std::string& s) {',
-        '    return s.size() == 1 && s[0] >= \'0\' && s[0] <= \'9\';',
+        "    return s.size() == 1 && s[0] >= '0' && s[0] <= '9';",
         '}',
         'inline bool _dhvIsAsciiAlpha(const std::string& s) {',
-        '    return s.size() == 1 && ((s[0] >= \'a\' && s[0] <= \'z\') || (s[0] >= \'A\' && s[0] <= \'Z\'));',
+        "    return s.size() == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'));",
         '}',
         'inline bool _dhvIsAsciiAlnum(const std::string& s) {',
-        '    return s.size() == 1 && ((s[0] >= \'a\' && s[0] <= \'z\') || (s[0] >= \'A\' && s[0] <= \'Z\') || (s[0] >= \'0\' && s[0] <= \'9\'));',
+        "    return s.size() == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= '0' && s[0] <= '9'));",
         '}',
         'inline bool _dhvIsAsciiUpper(const std::string& s) {',
-        '    return s.size() == 1 && s[0] >= \'A\' && s[0] <= \'Z\';',
+        "    return s.size() == 1 && s[0] >= 'A' && s[0] <= 'Z';",
         '}',
         'inline bool _dhvIsAsciiLower(const std::string& s) {',
-        '    return s.size() == 1 && s[0] >= \'a\' && s[0] <= \'z\';',
+        "    return s.size() == 1 && s[0] >= 'a' && s[0] <= 'z';",
         '}',
         'inline bool _dhvIsAsciiWS(const std::string& s) {',
-        '    return s.size() == 1 && (s[0] == \' \' || s[0] == \'\\t\' || s[0] == \'\\n\' || s[0] == \'\\f\' || s[0] == \'\\r\');',
+        "    return s.size() == 1 && (s[0] == ' ' || s[0] == '\\t' || s[0] == '\\n' || s[0] == '\\f' || s[0] == '\\r');",
         '}',
         'inline bool _dhvIsAsciiPunct(const std::string& s) {',
         '    return s.size() == 1 && s[0] > 0x20 && s[0] < 0x7F && !_dhvIsAsciiAlnum(s);',
         '}',
         'inline bool _dhvIsAsciiHex(const std::string& s) {',
-        '    return s.size() == 1 && ((s[0] >= \'0\' && s[0] <= \'9\') || (s[0] >= \'a\' && s[0] <= \'f\') || (s[0] >= \'A\' && s[0] <= \'F\'));',
+        "    return s.size() == 1 && ((s[0] >= '0' && s[0] <= '9') || (s[0] >= 'a' && s[0] <= 'f') || (s[0] >= 'A' && s[0] <= 'F'));",
         '}',
         'inline bool _dhvIsAsciiCtrl(const std::string& s) {',
         '    return s.size() == 1 && (static_cast<unsigned char>(s[0]) < 0x20 || s[0] == 0x7F);',
@@ -3542,13 +4267,25 @@ function stdMathFreeCall(name: string, args: string[], L: string): string | null
   const one = args[0] ?? '';
   if (L === 'python') {
     const PY: Record<string, string> = {
-      sin: `math.sin(${a})`, cos: `math.cos(${a})`, tan: `math.tan(${a})`,
-      asin: `math.asin(${a})`, acos: `math.acos(${a})`, atan: `math.atan(${a})`,
-      atan2: `math.atan2(${a})`, exp: `math.exp(${a})`, ln: `math.log(${a})`,
-      log2: `math.log2(${a})`, log10: `math.log10(${a})`, pow: `math.pow(${a})`,
-      sqrt: `math.sqrt(${a})`, hypot: `math.hypot(${a})`,
-      is_nan: `math.isnan(${a})`, is_infinite: `math.isinf(${a})`,
-      gcd: `math.gcd(${a})`, lcm: `math.lcm(${a})`, isqrt: `math.isqrt(${a})`,
+      sin: `math.sin(${a})`,
+      cos: `math.cos(${a})`,
+      tan: `math.tan(${a})`,
+      asin: `math.asin(${a})`,
+      acos: `math.acos(${a})`,
+      atan: `math.atan(${a})`,
+      atan2: `math.atan2(${a})`,
+      exp: `math.exp(${a})`,
+      ln: `math.log(${a})`,
+      log2: `math.log2(${a})`,
+      log10: `math.log10(${a})`,
+      pow: `math.pow(${a})`,
+      sqrt: `math.sqrt(${a})`,
+      hypot: `math.hypot(${a})`,
+      is_nan: `math.isnan(${a})`,
+      is_infinite: `math.isinf(${a})`,
+      gcd: `math.gcd(${a})`,
+      lcm: `math.lcm(${a})`,
+      isqrt: `math.isqrt(${a})`,
       signum: `(0.0 if ${one} == 0 else (1.0 if ${one} > 0 else -1.0))`,
     };
     if (name === 'inf') return 'math.inf';
@@ -3558,13 +4295,23 @@ function stdMathFreeCall(name: string, args: string[], L: string): string | null
   }
   if (L === 'typescript' || L === 'javascript') {
     const TS: Record<string, string> = {
-      sin: `Math.sin(${a})`, cos: `Math.cos(${a})`, tan: `Math.tan(${a})`,
-      asin: `Math.asin(${a})`, acos: `Math.acos(${a})`, atan: `Math.atan(${a})`,
-      atan2: `Math.atan2(${a})`, exp: `Math.exp(${a})`, ln: `Math.log(${a})`,
-      log2: `Math.log2(${a})`, log10: `Math.log10(${a})`, pow: `Math.pow(${a})`,
-      sqrt: `Math.sqrt(${a})`, hypot: `Math.hypot(${a})`,
+      sin: `Math.sin(${a})`,
+      cos: `Math.cos(${a})`,
+      tan: `Math.tan(${a})`,
+      asin: `Math.asin(${a})`,
+      acos: `Math.acos(${a})`,
+      atan: `Math.atan(${a})`,
+      atan2: `Math.atan2(${a})`,
+      exp: `Math.exp(${a})`,
+      ln: `Math.log(${a})`,
+      log2: `Math.log2(${a})`,
+      log10: `Math.log10(${a})`,
+      pow: `Math.pow(${a})`,
+      sqrt: `Math.sqrt(${a})`,
+      hypot: `Math.hypot(${a})`,
       signum: `Math.sign(${a})`,
-      is_nan: `Number.isNaN(${a})`, is_infinite: `(!Number.isFinite(${a}))`,
+      is_nan: `Number.isNaN(${a})`,
+      is_infinite: `(!Number.isFinite(${a}))`,
     };
     if (name === 'inf') return 'Infinity';
     const hit = TS[name];

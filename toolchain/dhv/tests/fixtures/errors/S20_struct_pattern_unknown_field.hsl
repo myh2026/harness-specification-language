@@ -1,0 +1,11 @@
+// S-20（模式位）：结构体模式的未知字段（v0.2.73 双端对齐）。模式里省略字段是
+// 合法的部分匹配，但引用不存在的字段是类型错误。双端诊断码集合恰为 {S-20}。
+struct Point { x: i64, y: i64 }
+
+fn main() -> Result<(), String> {
+    let p = Point { x: 1, y: 2 };
+    match p {
+        Point { x, z } => println!("{}", x),
+    }
+    Ok(())
+}

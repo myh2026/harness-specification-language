@@ -1,0 +1,19 @@
+{
+  "//": "v0.2.73：工具链自身 TS（测试 / 校验脚本 / 打包脚本）的严格类型检查。解释器源码（dhv-ts/src）由 dhv-ts/tsconfig.json 单独检查；toolchain/examples 下的是示例用户工程，不属于工具链代码。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ESNext", "DOM"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "types": ["bun-types"],
+    "noUnusedLocals": true,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["tests/**/*.ts", "scripts/**/*.ts", "dhv-ts/src/**/*.d.ts"],
+  "exclude": ["examples", "node_modules", "dhv-ts/node_modules"]
+}
