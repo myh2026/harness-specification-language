@@ -196,7 +196,7 @@ export async function evalNativeBlock(
       throw new HRuntimeError(
         `native typescript 块语法非法：${(err as Error).message}\n` +
           `  源码摘录：${excerptNativeBody(body)}\n` +
-          `  高频成因：① HSL 单元值写法 Ok(()) / Err(()) / Some(()) —— 空分组 "()" 不是合法 JS 表达式（改用 null / $host.make("Result::Ok", [null])，check 期由 N-6 拦截）；② 括号配对与语句分隔`,
+          `  高频成因：① HSL 单元值写法 Ok(()) / Err(()) / Some(()) —— 空分组 "()" 不是合法 JS 表达式（改用 null / $host.make("Result::Ok", [null])，check 期由 N-6 拦截）；② 括号配对与语句分隔；③ 块体按纯 JavaScript 解析（不经 TS 转译）—— 类型注解、interface、泛型实参等 TS 专属语法写进块体就会在这里报错`,
       );
     }
     try {

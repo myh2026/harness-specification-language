@@ -10,7 +10,6 @@
 [![BNF](https://img.shields.io/badge/BNF-v1.5.0-blue.svg)](toolchain/hsl-spec/BNF.md)
 [![Backend](https://img.shields.io/badge/backends-38-orange.svg)](toolchain/hsl-spec/BNF.md)
 [![CI](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml)
-[![Quarter Tests](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml)
 [![Scheduled Tests](https://github.com/myh2026/harness-specification-language/actions/workflows/scheduled-tests.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/scheduled-tests.yml)
 
 [中文](README.md) · **English**
@@ -198,20 +197,30 @@ git config hsl.tools     D:/path/to/jar-phar-root       # HSL_HQ_TOOLS (jar / ph
   tools are reported honestly as `missing` and pinned by the ratchet baseline
   [tests/hq-baseline.json](tests/hq-baseline.json) — any new failure is red;
 - Emit formatting and matrix checks share the same configuration files (e.g.
-  [toolchain/rubocop.generated.yml](toolchain/rubocop.generated.yml)), so "emit already
+  [toolchain/rubocop.generated.yml](toolchain/rubocop.generated.yml),
+  [toolchain/ocamlformat.generated](toolchain/ocamlformat.generated)), so "emit already
   formatted" and "check fails" cannot coexist;
-- Tools that cannot be installed locally run in the **container lane**
-  ([language-containers.yml](.github/workflows/language-containers.yml), manual / weekly):
-  each language runs inside its official image and the matrix forwards check commands via
-  `--container` (repo mounted at the same path, tool discovery inside the container). This
-  lane needs Docker + GitHub Actions and cannot be exercised locally without Docker.
+- Every check the baseline marks as not installable locally has a lane that covers it
+  ([language-containers.yml](.github/workflows/language-containers.yml): on PRs touching the
+  generators or the matrix, manually, and weekly; verdicts use `--strict`):
+
+  | Lane | Languages | How |
+  |:---|:---|:---|
+  | Official image container | crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift | Repo mounted at the same path; the matrix forwards check commands via `--container` (tool discovery inside the container) and puts a PATH shim layer in front so the language's emit-time formatter calls go into the same container |
+  | Installed on the runner | d | Official dmd archive (ships dfmt), SHA256-verified |
+  | macOS runner | objectivec | `compile` needs the Foundation SDK |
+
+  Image and tool versions follow the local machine where possible (ruby 3.4.13 /
+  elixir 1.20.5 / erlang 27.3.4.21 / perl 5.40.5 / rubocop 1.93.0 / dmd 2.114.0); every
+  downloaded binary is checked against the release asset's SHA256. This lane needs Docker +
+  GitHub Actions and cannot be exercised locally without Docker.
 
 ### Commit / push gates
 
 ```bash
 git config core.hooksPath .githooks   # enable the repository hooks
-bash scripts/quality-gate.sh          # fast: formatting / lint / unit tests / conformance
-bash scripts/quality-gate.sh --full   # full: + dhv release build + 38-language dual-lane matrix
+bash scripts/quality-gate.sh          # fast (default): formatting / lint / unit tests / conformance
+bash scripts/quality-gate.sh full     # full: + dhv release build + 38-language dual-lane matrix
 ```
 
 Fast runs on `pre-commit`, full on `pre-push` (≈1 hour). Regression rule: **every bug fix
@@ -225,7 +234,8 @@ triggerable (Actions → workflow → Run workflow):
 - **[Quarter Tests](.github/workflows/quarter-tests.yml) (cron `*/15`)**: builds the real
   toolchain (cargo build --release + dhv binary smoke test) → 4 projects (nova static check /
   dsh scripted end-to-end / sentry three-way regression / backends-demo projection + 38-backend
-  verification). **Note**: GitHub throttles scheduled workflows — on repositories without
+  verification) + the zcode stress corpus (check and a 38-backend projection assertion).
+  **Note**: GitHub throttles scheduled workflows — on repositories without
   pushes they may be delayed or skipped (observed as low as daily), so minute-level detection
   only holds for active repositories;
 - **[Scheduled Tests](.github/workflows/scheduled-tests.yml) (daily 20:30 UTC)**: full dhv-ts
@@ -235,15 +245,17 @@ triggerable (Actions → workflow → Run workflow):
 
 Prebuilt binaries are published on
 [GitHub Releases](https://github.com/myh2026/harness-specification-language/releases)
-(Linux x86_64, macOS arm64/x86_64, Windows x86_64). One-liner installers with sha256
+(Linux x86_64 gnu and aarch64 musl, macOS arm64/x86_64, Windows x86_64), together with the
+IDE extension `hsl-ide-<version>.vsix` and `sha256sums.txt`. One-liner installers with sha256
 verification live in [scripts/install.sh](scripts/install.sh) and
 [scripts/install.ps1](scripts/install.ps1); `HSL_VERSION` / `BIN_DIR` override defaults.
 
 The [auto-release workflow](.github/workflows/auto-release.yml) is unattended: a version
 bump on `main` → all CI jobs green → compare `Cargo.toml` version with existing tags →
-create and push an annotated tag → the release workflow builds four platforms, writes
+create and push an annotated tag → the release workflow builds five targets, writes
 `sha256sums`, and runs post-release CI. If the tag already exists the step is an idempotent
-no-op green.
+no-op green. The latest release is always at
+[releases/latest](https://github.com/myh2026/harness-specification-language/releases/latest).
 
 ## 🛡️ Current versions
 

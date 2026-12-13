@@ -12,22 +12,34 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
+from shlex import quote
 from typing import cast
 
-from .table import CHECKS, REPO, Check
+from .table import CHECKS, REPO, Check, parse_formatters
 
 PASS, FAIL, MISSING = "pass", "fail", "missing"
 # 子进程超时之后，主线程额外等待「交还输出管道」的宽限秒数（见 Runner.run）
 RUN_GRACE_SECONDS = 30
+# 双引擎共用的格式化器表（dhv-ts 经 import.meta.dir 读、dhv 经 include_str! 读同一文件）
+FORMATTERS_TSV = REPO / "toolchain" / "dhv-ts" / "src" / "backends" / "formatters.tsv"
+# 容器转发垫片：仓库以同一路径挂进容器，所以文件路径与工作目录在容器内外一致。
+# {flags}：stdin 模式的格式化器（rubocop / perltidy …）靠 -i 把标准输入送进去；inplace
+# 模式的工具不读标准输入，显式接 /dev/null —— 否则调用方若继承了终端，垫片会一直等输入
+SHIM_TEMPLATE = (
+    "#!/bin/sh\n"
+    "# hq 容器垫片：{tool} 的调用原样送进容器 {name}（工作目录透传）\n"
+    'exec {docker} exec {flags}-w "$PWD" {name} {tool} "$@"{stdin}\n'
+)
 LANES: dict[str, tuple[str, ...]] = {
     # 引擎车道 → emit 命令模板（{entry} 入口 .hsl，{out} 产物目录，{dhv} dhv 可执行文件）
     "ts": (
@@ -48,13 +60,33 @@ DETAIL_LIMIT = 1500
 Spawn = Callable[..., subprocess.CompletedProcess[str]]
 Which = Callable[[str], str | None]
 
+# Windows：子进程放进独立进程组 —— 工具链里的 JVM / 守护进程会按控制台进程组广播事件
+# （npm-groovy-lint 的 CodeNarc 服务实测），同组时会把调用它的 Python 一起带走（无输出、
+# 退出码 0）。POSIX 没有这套控制台广播，不加任何参数（另起会话反而让 Ctrl-C 够不着子进程）。
+_CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", None)
+
+
+def process_group_kwargs(*, is_windows: bool) -> dict[str, object]:
+    """子进程的进程组隔离参数（用在 ``Runner.run`` 的默认 spawn 上）.
+
+    Args:
+        is_windows: 目标平台是否 Windows。
+
+    Returns:
+        Windows 返回带 ``creationflags`` 的关键字参数；其余平台返回空字典。
+    """
+    if is_windows:
+        return {"creationflags": _CREATE_NEW_PROCESS_GROUP}
+    return {}
+
 
 @dataclass(frozen=True)
 class Container:
     """检查命令的执行场所：一个已在运行的容器（``docker exec``）.
 
     仓库以同一路径挂进容器，检查表里的命令行（含绝对路径）原样可用；工具定位也在
-    容器内做。CI 的容器矩阵用它在各语言官方镜像里跑同一张检查表。
+    容器内做。CI 的容器矩阵用它在各语言官方镜像里跑同一张检查表。emit 时引擎按
+    formatters.tsv 调用的格式化器经 PATH 垫片进同一个容器（见 ``write_shims``）。
     """
 
     name: str
@@ -212,6 +244,72 @@ def fill(cell: str, mapping: Mapping[str, str]) -> str:
     return cell
 
 
+def formatter_specs(langs: Iterable[str], text: str | None = None) -> list[tuple[str, str]]:
+    """formatters.tsv 里这些语言的格式化器：``(程序名, 模式)`` 列表.
+
+    程序名单元格里 ``a|b`` 是备选，逐个计入；带占位符的（jar / phar 的路径）不是
+    「PATH 上的程序」，不计。
+
+    Args:
+        langs: 语言 id 集合。
+        text: 表的文本（默认读仓库里的 formatters.tsv）。
+
+    Returns:
+        ``(程序名, inplace | stdin)`` 列表（去重，按表中出现顺序）。
+
+    Raises:
+        ValueError: 表无法解析（见 ``table.parse_formatters``）。
+    """
+    if text is None:
+        text = FORMATTERS_TSV.read_text(encoding="utf-8")
+    wanted = set(langs)
+    specs: list[tuple[str, str]] = []
+    for lang, row in parse_formatters(text).items():
+        if lang not in wanted or row.mode == "none":
+            continue
+        for name in row.argv[0].split("|"):
+            if "{" not in name and (name, row.mode) not in specs:
+                specs.append((name, row.mode))
+    return specs
+
+
+def write_shims(directory: Path, box: Container, specs: Sequence[tuple[str, str]]) -> list[Path]:
+    """为这些 ``(程序名, 模式)`` 写容器转发垫片（可执行的 sh 脚本）；目录先清空.
+
+    emit 时两个引擎在 PATH 上找 formatters.tsv 里的格式化器，而容器语言的工具只装在
+    容器里 —— 垫片放在 PATH 最前面，把调用原样 ``docker exec`` 进去。不转发的后果是
+    产物停在「未格式化」，容器里的 ``--check`` 类检查（mix format / fourmolu /
+    ocamlformat / swift-format …）必然失败。只适用于 POSIX 宿主。
+
+    Args:
+        directory: 垫片目录（会先清空：上一轮其它语言的垫片不能留在 PATH 上）。
+        box: 目标容器。
+        specs: ``formatter_specs`` 的输出，只留容器里确实装了的（否则 emit 照旧记缺席）。
+
+    Returns:
+        写出的垫片路径。
+    """
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+    written: list[Path] = []
+    for tool, mode in specs:
+        shim = directory / tool
+        shim.write_text(
+            SHIM_TEMPLATE.format(
+                tool=quote(tool),
+                name=quote(box.name),
+                docker=quote(box.program),
+                flags="-i " if mode == "stdin" else "",
+                stdin="" if mode == "stdin" else " < /dev/null",
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        shim.chmod(0o755)
+        written.append(shim)
+    return written
+
+
 class Runner:
     """执行器：持有环境与可注入的子进程 / 工具定位实现.
 
@@ -298,12 +396,10 @@ class Runner:
         def worker() -> None:
             try:
                 extra: dict[str, object] = {}
-                # Windows：子进程放进独立进程组 —— 工具链里的 JVM / 守护进程会按控制台
-                # 进程组广播事件（npm-groovy-lint 的 CodeNarc 服务实测），同组时会把
-                # 调用它的 Python 一起带走（无输出、退出码 0）。默认 spawn 才加；
-                # 测试注入的假 spawn 保持原签名。
-                if self.spawn is subprocess.run and hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
-                    extra["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                # 进程组隔离（见 process_group_kwargs）只对默认 spawn 加：
+                # 测试注入的假 spawn 保持原签名
+                if self.spawn is subprocess.run:
+                    extra.update(process_group_kwargs(is_windows=os.name == "nt"))
                 box["done"] = self.spawn(
                     list(argv),
                     cwd=str(cwd),
@@ -537,12 +633,6 @@ class Runner:
                 "[-ErrorHandling::RequireCarping]\n"
                 "[-ValuesAndExpressions::RequireInterpolationOfMetachars]\n",
                 encoding="utf-8",
-            )
-        elif kind == "ocamlformat":
-            # ocamlformat 从产物目录向上找 .ocamlformat；官方默认风格 + 行宽 100。
-            # 配置放在产物目录里（而不是工具根目录），容器车道里同样可用
-            (group.dir / ".ocamlformat").write_text(
-                "profile = default\nmargin = 100\n", encoding="utf-8"
             )
         elif kind == "groovylint":
             # contract 桩函数的参数按签名保留、函数体是未实现标记：UnusedMethodParameter

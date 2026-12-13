@@ -4,7 +4,9 @@
 
 import json
 import os
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -19,7 +21,7 @@ from hq.cli import (
     dump_baseline,
     load_baseline,
 )
-from hq.engine import MISSING, Runner, tool_env
+from hq.engine import MISSING, Runner, process_group_kwargs, tool_env
 from hq.table import CHECKS, LANGS
 
 PY_TOOLS = {c.argv[0] for c in CHECKS["python"]} | {sys.executable}
@@ -112,6 +114,9 @@ def test_build_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_build_runner_windows_serializes_formatters(monkeypatch: pytest.MonkeyPatch) -> None:
     """Windows 上矩阵默认串行格式化（并发拉起 JVM / 守护进程会连带终止调用进程）。"""
     args = build_parser().parse_args([])
+    monkeypatch.delenv("DHV_FORMAT_JOBS", raising=False)
+    # 平台开关由测试钉死：Windows 本机与 Linux CI 走同一组断言，不依赖跑测试的机器
+    monkeypatch.setattr("hq.cli.IS_WINDOWS", True)
     on_windows = build_runner(args)
     assert on_windows.env["DHV_FORMAT_JOBS"] == "1"
     # 调用方显式设置时尊重既有值
@@ -123,12 +128,36 @@ def test_build_runner_windows_serializes_formatters(monkeypatch: pytest.MonkeyPa
     assert "DHV_FORMAT_JOBS" not in build_runner(args).env
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        (
+            {"is_windows": True},
+            {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", None)},
+        ),
+        ({"is_windows": False}, {}),
+    ],
+)
+def test_process_group_kwargs(kwargs: dict[str, bool], expected: dict[str, object]) -> None:
+    """进程组隔离参数只对 Windows 给出 creationflags；POSIX 不加任何参数。"""
+    assert process_group_kwargs(**kwargs) == expected
+
+
 def test_runner_real_subprocess_uses_new_process_group(tmp_path: Path) -> None:
-    """默认 spawn 走真实 subprocess：独立进程组的参数被接受，命令正常返回。"""
+    """默认 spawn 走真实 subprocess：进程组参数被平台接受，命令正常返回.
+
+    Windows 没有查询自身进程组的接口，断言到「参数被接受 + 输出与退出码原样返回」；
+    POSIX 上则确认子进程不是新进程组的组长（仍留在调用方的进程组里，Ctrl-C 够得着）。
+    """
     from hq.engine import Runner
 
-    code, out = Runner(timeout=30).run(["cmd", "/c", "echo ok"], tmp_path)
-    assert code == 0 and "ok" in out
+    if os.name == "nt":
+        code, out = Runner(timeout=30).run(["cmd", "/c", "echo ok"], tmp_path)
+        assert code == 0 and "ok" in out
+        return
+    probe = "import os; raise SystemExit(0 if os.getpgrp() != os.getpid() else 3)"
+    code, out = Runner(timeout=30).run([sys.executable, "-c", probe], tmp_path)
+    assert code == 0, out
 
 
 def test_all_pass(tmp_path: Path) -> None:
@@ -242,6 +271,31 @@ def test_main_exit_codes(tmp_path: Path) -> None:
         )
         == 0
     )
+
+
+def test_container_runner_puts_forwarding_shims_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--container：容器里有的格式化器才有转发垫片（排 PATH 最前）；不给 --lang 是用法错误."""
+
+    def build(locate: Callable[[str], str | None]) -> Runner:
+        args = build_parser().parse_args(
+            ["--container", "hq", "--lang", "ruby", "--work", str(tmp_path / "work")]
+        )
+        return build_runner(args, locate=locate)
+
+    runner = build(lambda name: f"/usr/local/bin/{name}")
+    shims = tmp_path / "work" / "shims"
+    assert runner.env["PATH"].split(os.pathsep)[0] == str(shims)
+    assert runner.container is not None and runner.container.name == "hq"
+    # 只有所选语言的格式化器被转发：runner 上本来就有的（prettier …）不能被劫持进容器
+    assert [p.name for p in shims.iterdir()] == ["rubocop"]
+    # 容器里没装的格式化器不转发：emit 照旧记「缺席」（或用宿主上本来有的）
+    absent = build(lambda _name: None)
+    assert list(shims.iterdir()) == []
+    assert absent.env["PATH"].split(os.pathsep)[0] == str(shims)
+    assert cli.main(["--container", "hq"]) == 2
+    assert "--lang" in capsys.readouterr().err
 
 
 def test_every_backend_has_checks() -> None:

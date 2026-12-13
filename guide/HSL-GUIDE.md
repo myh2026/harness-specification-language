@@ -2144,7 +2144,7 @@ dhv-ts 运行期支持两种 native 块的**真实执行**：
 
 | | native typescript | native python |
 |:---|:---|:---|
-| 执行方式 | 进程内 `new Function`（async 包裹） | `python3` 子进程 |
+| 执行方式 | 进程内 `new Function`（async 包裹）。块体按**纯 JavaScript** 解析，不经 TS 转译 —— 类型注解、`interface`、泛型实参等 TS 专属语法写进块体，run 期会报「块语法非法」（check 只做词法检查，拦不住这类写法） | `python3` 子进程 |
 | 数据编组 | 进程内直接共享值 | JSON 编组进出（HSL 值 → JSON → python → JSON → HSL 值） |
 | 返回值 | 显式 `return`；无 return 时末表达式自动包裹 `return (...)` | 显式 `return`；无 return 时末行自动变换 `__hsl_result__ = (末行)` |
 | 超时 | — | 30 秒 |

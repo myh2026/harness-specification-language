@@ -506,8 +506,12 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c("ghc", "compile", "ghc -fno-code -Wall -Werror {files}"),
         ),
         "ocaml": (
-            # 配置由脚手架写进产物目录（此前引用工具根目录里的文件，容器车道里没有）
-            _c("ocamlformat", "format", "ocamlformat --check {files}", scaffold="ocamlformat"),
+            # 口径与 emit 时的自动格式化同一份配置（formatters.tsv 的 ocaml 行）
+            _c(
+                "ocamlformat",
+                "format",
+                "ocamlformat --config {repo}/toolchain/ocamlformat.generated --check {files}",
+            ),
             _c("ocamlc", "compile", "ocamlc -c -I {dir} {files}"),
         ),
         "fsharp": (

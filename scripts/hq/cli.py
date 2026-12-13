@@ -18,7 +18,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import report
-from .engine import FAIL, MISSING, PASS, Container, Group, Runner, tool_env
+from .engine import (
+    FAIL,
+    MISSING,
+    PASS,
+    Container,
+    Group,
+    Runner,
+    Which,
+    formatter_specs,
+    tool_env,
+    write_shims,
+)
 from .table import CHECKS, KINDS, LANGS, REPO
 
 if TYPE_CHECKING:
@@ -127,6 +138,11 @@ def dhv_path() -> Path:
     return exe.with_suffix(".exe") if os.name == "nt" else exe  # pragma: no branch
 
 
+def work_root(args: argparse.Namespace) -> Path:
+    """矩阵的工作目录（产物、脚手架、容器垫片都落在这里；默认在仓库内的 .hsl-runs 下）."""
+    return args.work or REPO / ".hsl-runs" / "hq-matrix"
+
+
 def build_parser() -> argparse.ArgumentParser:
     """构造参数解析器.
 
@@ -146,7 +162,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--container",
         metavar="NAME",
         help="检查命令经 docker exec 送进已在运行的容器 NAME 执行（仓库须以同一路径挂载进"
-        "容器；工具定位也在容器内）。容器执行程序默认 docker，可用环境变量 HSL_HQ_DOCKER 改",
+        "容器；工具定位也在容器内）。所选语言的格式化器调用（emit 时）经 PATH 垫片进同一个"
+        "容器，所以必须同时给出 --lang。容器执行程序默认 docker，可用环境变量 HSL_HQ_DOCKER 改",
     )
     ap.add_argument("--work", type=Path, help="工作目录（默认 <repo>/.hsl-runs/hq-matrix）")
     ap.add_argument(
@@ -232,11 +249,13 @@ def dump_baseline(summary: Mapping[str, Mapping[str, str]]) -> str:
     return json.dumps(dict(sorted(current.items())), ensure_ascii=False, indent=1) + "\n"
 
 
-def build_runner(args: argparse.Namespace) -> Runner:
+def build_runner(args: argparse.Namespace, *, locate: Which | None = None) -> Runner:
     """按命令行参数构造默认执行器（PATH、缓存目录、``HSL_HQ_TOOLS``）.
 
     Args:
         args: 解析后的参数。
+        locate: 容器模式下判断「程序在容器里装了没有」的函数（默认真去容器里查；
+            测试注入）。
 
     Returns:
         就绪的执行器。
@@ -271,13 +290,21 @@ def build_runner(args: argparse.Namespace) -> Runner:
         env["PSModulePath"] = os.pathsep.join(
             [str(psmods), env["PSModulePath"]] if "PSModulePath" in env else [str(psmods)]
         )
+    container = None
+    if args.container:
+        container = Container(args.container, os.environ.get("HSL_HQ_DOCKER") or "docker")
+        # emit 时两个引擎按 formatters.tsv 调官方格式化器 —— 所选语言的工具只装在容器里：
+        # PATH 最前面放一层转发垫片，让这些调用也进容器（否则产物停在未格式化，容器里的
+        # --check 类检查必然失败）。容器里没有的格式化器不转发（emit 照旧记「缺席」）；
+        # 容器模式必须用 --lang 指明容器提供的语言（见 main）
+        find = locate if locate is not None else Runner(env=env, container=container).which
+        specs = [spec for spec in formatter_specs(set(args.lang or ())) if find(spec[0])]
+        shims = work_root(args) / "shims"
+        write_shims(shims, container, specs)
+        env["PATH"] = os.pathsep.join([str(shims), env["PATH"]])
     return Runner(
         env=env,
-        container=(
-            Container(args.container, os.environ.get("HSL_HQ_DOCKER") or "docker")
-            if args.container
-            else None
-        ),
+        container=container,
         checks=frozenset(args.check) if args.check else None,
     )
 
@@ -327,7 +354,7 @@ def run(args: argparse.Namespace, runner: Runner, lines: list[str] | None = None
         ValueError: ``--corpus`` 格式不对。
     """
     emit: Callable[[str], object] = print if lines is None else lines.append
-    work = args.work or REPO / ".hsl-runs" / "hq-matrix"
+    work = work_root(args)
     scratch = work / "scratch"
     groups, errors = collect_groups(args, runner, work=work, langs=set(args.lang or LANGS))
     results = [r for group in groups for r in runner.check_group(group, scratch)]
@@ -390,6 +417,11 @@ def main(
         进程退出码（0 / 1 / 2）。
     """
     args = build_parser().parse_args(argv)
+    if args.container and not args.lang:
+        # 垫片按语言生成：不指明语言就只能给全部语言生成，那会把 runner 上本来有的
+        # 格式化器（prettier / ruff …）也劫持进一个并没有它们的容器
+        print("错误：--container 需要同时给出 --lang（该容器提供的语言）", file=sys.stderr)
+        return 2
     default = build_runner(args)
     try:
         return run(args, runner_factory(default) if runner_factory else default)

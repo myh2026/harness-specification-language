@@ -1415,7 +1415,7 @@ project {
 2. **捕获变量按名映射（N1）**：native 体内引用的外层 HSL 变量按名字注入块作用域。**self 的字段必须写 `self.field`**（self 本身是捕获变量，字段不是）。
 3. **返回值**：块内显式 `return`；或末表达式（解释器对无 return 的 typescript 体自动包裹 `return (...)`；python 体自动变换末行为 `__hsl_result__ = (...)`）。
 4. **类型纪律（N2）**：进/出 native 的值应为平凡类型（bool/数值/String/Vec/Option/HashMap）；`$host.json.fields` 把 JSON 对象顶层字段字符串化为 `HashMap<String, String>`，保持 HSL 侧零动态对象穿透。
-5. **后端可用性**：解释器运行期支持 `native typescript`（进程内）与 `native python`（python3 子进程，JSON 编组）；其余语言由 dhv 静态投射（P5 FFI 胶水）。
+5. **后端可用性**：解释器运行期支持 `native typescript`（进程内）与 `native python`（python3 子进程，JSON 编组）；其余语言由 dhv 静态投射（P5 FFI 胶水）。`native typescript` 的块体按**纯 JavaScript** 解析（`new Function` 构造，不经 TS 转译）：类型注解、`interface`、泛型实参等 TS 专属语法只在投射产物里成立，写进块体会让 run 报语法错误（check 只做 N-6 的词法检查）。
 
 ---
 

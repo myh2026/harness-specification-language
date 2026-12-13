@@ -5,6 +5,8 @@
 # 用法：
 #   bash scripts/quality-gate.sh fast    # 提交前（约 1–3 分钟；默认）
 #   bash scripts/quality-gate.sh full    # 推送前（本机约 1 小时；含全部测试套件）
+#   参数只认 fast / full（可带前导 --）；拼错或写成别的（如 --all）直接报错退出 ——
+#   门禁对未知参数静默降级成快档，等于「以为跑了全量、实际没有」
 #
 # 全部检查都是「现成的官方工具」，本脚本只按顺序调用、不做等价实现：
 #   uv lock --check · reuse lint · ruff check/format · mypy --strict · pytest(100% 分支覆盖)
@@ -28,6 +30,11 @@
 set -euo pipefail
 
 MODE="${1:-fast}"
+MODE="${MODE#--}"
+if [ "$#" -gt 1 ] || { [ "$MODE" != "fast" ] && [ "$MODE" != "full" ]; }; then
+  printf '用法：bash scripts/quality-gate.sh [fast|full]（收到：%s）\n' "$*" >&2
+  exit 2
+fi
 # 根路径取 POSIX 形式（/d/...），不用 git rev-parse 在 Windows 上给出的 D:/... 形式：
 # Git Bash 只会把 POSIX 路径正确转换后交给原生子进程（bun / uv / cargo）。D:/ 形式
 # 拼进 PATH 后在盘符冒号处被切断，仓库的 .venv/Scripts 实际没挂上 —— run-all 里的

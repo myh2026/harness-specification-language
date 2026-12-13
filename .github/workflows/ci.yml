@@ -390,6 +390,40 @@ jobs:
         run: bash scripts/quality-gate.sh fast
         timeout-minutes: 20
 
+  # ── Job 9b: 仓库 Python 工具链三平台矩阵（scripts/hq 等）──────────────────
+  # 矩阵 CLI 里有平台分支（Windows 的进程组 / PATH 截断 / .cmd 垫片；POSIX 的 sh /
+  # 可执行位）。此前 pytest 只在 ubuntu 的 quality job 里跑，「测试隐含假设 Windows」
+  # 这类问题（PR #49 首跑：两个用例在 Linux 必挂、覆盖率掉到 99.41%）只能靠人肉发现。
+  # 这里只展开纯 Python 的四项（分钟级）；完整的 fast 门禁仍在 quality job。
+  python-matrix:
+    name: Python toolchain tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: true
+
+      - name: Sync uv environment (frozen)
+        run: uv sync --frozen
+
+      # 与 scripts/quality-gate.sh fast 的 Python 段同源（ruff / mypy / pytest 100% 分支覆盖）
+      - name: ruff check · ruff format --check · mypy --strict · pytest
+        run: |
+          uv run --frozen ruff check .
+          uv run --frozen ruff format --check .
+          uv run --frozen mypy
+          uv run --frozen pytest -q
+
   # ── Job 10: 供应链审计（依赖漏洞 + 许可证 + 密钥）─────────────────────
   # 全部走锁文件（Cargo.lock / uv.lock / bun.lock）：审计「锁定的那一版」，
   # 不解析、不升级。本地同一入口：bash scripts/supply-chain.sh。

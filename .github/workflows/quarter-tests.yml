@@ -139,15 +139,25 @@ jobs:
           rm -rf /tmp/bd
           bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/bd
           bun tests/verify_backends.ts /tmp/bd
-      - name: zcode — 编码型 harness 规格（双引擎 check + 多语言投射）
+      # 复杂语料压测：契约层 + 图编排 + 32 编程语言 / 6 静态格式的完整投射
+      # （断言以 manifest 为准：手写产物路径容易与 project{} 的投射清单漂移）
+      - name: zcode — 编码型 harness 规格（check + 38 后端投射）
         working-directory: toolchain
         run: |
           rm -rf /tmp/zcode-out
           bun dhv-ts/src/main.ts check examples/zcode/zcode.hsl
           bun dhv-ts/src/main.ts emit examples/zcode/zcode.hsl --out /tmp/zcode-out
-          test -f /tmp/zcode-out/gen/ruby/prompt.rb
-          test -f /tmp/zcode-out/gen/erlang/action.erl
-          test -f /tmp/zcode-out/gen/typescript/zcode.ts
+          python3 - <<'PYEOF'
+          import json
+          import pathlib
+          out = pathlib.Path('/tmp/zcode-out')
+          files = json.load(open(out / 'manifest.json'))['files']
+          missing = [f['path'] for f in files if not (out / f['path']).is_file()]
+          assert not missing, missing
+          langs = {f['lang'] for f in files}
+          assert len(langs) == 38, sorted(langs)
+          print(f'  ok: zcode 投射 {len(files)} 个文件 / {len(langs)} 个后端，全部落盘')
+          PYEOF
 
   # ── 3. 失败自动开 Issue（测试→跟踪→完善闭环）────────────────────────
   report:

@@ -6,11 +6,19 @@
 # 检查表里的原样命令经 docker exec 送进容器（--container）。检查口径只有一份：
 # scripts/hq/table.py；判定用 --strict —— 所选检查必须全部通过。
 #
-# 收录范围 = 本机棘轮基线（tests/hq-baseline.json）里装不上的那些检查；Objective-C
-# 的编译需要 Foundation SDK，放在 macOS runner 上跑。
+# emit 仍在 runner 上做（两个引擎车道）。所选语言的格式化器（formatters.tsv）只装在
+# 容器里，矩阵在容器模式下生成一层 PATH 垫片，把 emit 时的格式化调用也原样送进容器
+# —— 否则产物停在「未格式化」，容器里的 --check 类检查必然失败。
 #
-# 触发：手动（workflow_dispatch）与每周一次。不挂 pull_request —— 容器矩阵是
-# 「补齐验收」，与本地棘轮基线互补，不阻塞日常 PR。
+# 收录范围 = 本机棘轮基线（tests/hq-baseline.json）里装不上的检查，逐项都有车道：
+#   容器：crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift
+#   宿主直装：d（dmd 官方发行包自带 dfmt，不需要容器）
+#   macOS runner：Objective-C（compile 需要 Foundation SDK）
+# 能对齐本机的版本都对齐（ruby 3.4.13 / elixir 1.20.5 / erlang 27.3.4.21 / perl 5.40.5 /
+# rubocop 1.93.0 / dmd 2.114.0）；下载的二进制逐个核对 GitHub 发布资产的 SHA256。
+#
+# 触发：动到生成物或矩阵本身的 PR（路径过滤，见下）、手动、每周一次。不挂全量
+# pull_request —— 与生成物无关的日常 PR 不跑容器矩阵。
 #
 # 供应链口径与 ci.yml 相同：action 钉到完整 commit SHA、最小权限、checkout 不留凭据。
 # ============================================================================
@@ -20,6 +28,18 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 3 * * 1" # 每周一 03:00 UTC
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/language-containers.yml"
+      - "scripts/hq/**"
+      - "toolchain/dhv/src/**"
+      - "toolchain/dhv-ts/src/**"
+      - "toolchain/dhv/examples/**"
+      - "toolchain/dhv-ts/examples/**"
+      - "toolchain/examples/**"
+      - "toolchain/ocamlformat.generated"
+      - "toolchain/rubocop.generated.yml"
 
 permissions: {}
 
@@ -41,56 +61,70 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # title / image / lang / checks（检查表里的 id）/ prep（镜像内缺的工具怎么装）
+          # title / image / lang / checks（检查表里的 id）
+          # prep：镜像内缺的工具怎么装（以镜像默认用户执行）
+          # prep_root：其中需要写系统目录的收尾（以 root 执行；只有默认用户不是 root 的镜像需要）
           - title: crystal
-            image: crystallang/crystal:latest
+            image: crystallang/crystal:1.22.3
             lang: crystal
             checks: crystal-format crystal-build
             prep: ''
           - title: elixir
-            image: elixir:1.17
+            image: elixir:1.20.5-otp-27
             lang: elixir
             checks: code-string-to-quoted mix-format elixirc
             prep: ''
           - title: erlang
-            image: erlang:27
+            image: erlang:27.3.4.21
             lang: erlang
             checks: erlc
             prep: ''
           - title: haskell
-            image: haskell:9.8
+            image: haskell:9.10.3
             lang: haskell
             checks: fourmolu ghc
             prep: >-
-              apt-get update -qq && apt-get install -y -qq curl unzip >/dev/null
+              apt-get update -qq && apt-get install -y -qq curl unzip ca-certificates >/dev/null
               && curl -fsSL -o /tmp/fourmolu.zip
               https://github.com/fourmolu/fourmolu/releases/download/v0.21.1.0/fourmolu-0.21.1.0-linux-x86_64.zip
+              && echo "8760ac5ab3f266b1f4087fffb76df5ce266c5f8486ee7c573b8efb18700501dd  /tmp/fourmolu.zip"
+              | sha256sum -c -
               && unzip -j -q /tmp/fourmolu.zip '*/fourmolu' -d /usr/local/bin
           - title: lua
             image: nickblah/lua:5.4
             lang: lua
             checks: luacheck
-            prep: apt-get update -qq && apt-get install -y -qq lua-check >/dev/null
+            prep: >-
+              apt-get update -qq && apt-get install -y -qq lua-check curl unzip >/dev/null
+              && curl -fsSL -o /tmp/stylua.zip
+              https://github.com/JohnnyMorganz/StyLua/releases/download/v2.6.0/stylua-linux-x86_64.zip
+              && echo "a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895  /tmp/stylua.zip"
+              | sha256sum -c -
+              && unzip -j -q /tmp/stylua.zip stylua -d /usr/local/bin
+          # ocaml/opam 镜像的默认用户是 opam：opam install 必须以 opam 身份做（switch 在它的
+          # 家目录下），把可执行文件链到 /usr/local/bin（容器的默认 PATH 里才有）再以 root 做
           - title: ocaml
             image: ocaml/opam:debian-12-ocaml-5.2
             lang: ocaml
             checks: ocamlc ocamlformat
-            prep: >-
-              opam install -y -q ocamlformat
-              && eval "$(opam env)"
-              && for b in ocamlc ocamlformat; do ln -sf "$(command -v "$b")" "/usr/local/bin/$b"; done
+            prep: opam install -y -q ocamlformat && opam var bin > /tmp/opam-bin
+            prep_root: >-
+              for b in ocamlc ocamlformat; do ln -sf "$(cat /tmp/opam-bin)/$b"
+              "/usr/local/bin/$b"; done
           - title: perl
-            image: perl:5.40
+            image: perl:5.40.5
             lang: perl
             checks: perlcritic
-            prep: cpanm --notest --quiet Perl::Critic
+            prep: >-
+              apt-get update -qq && apt-get install -y -qq libperl-critic-perl perltidy >/dev/null
           - title: ruby
-            image: ruby:3.3
+            image: ruby:3.4.13
             lang: ruby
             checks: rubocop
-            prep: gem install --no-document rubocop
+            prep: gem install --no-document rubocop -v 1.93.0
+          # 6.x 工具链自带 swift-format（5.x 的镜像不带）
           - title: swift
-            image: swift:5.10-jammy
+            image: swift:6.1-jammy
             lang: swift
             checks: swift-format swiftc
             prep: ''
@@ -100,7 +134,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688b # v6.8.0
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
 
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -122,7 +156,7 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('toolchain/dhv/Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
 
-      # emit 在 runner 上做（两个引擎车道）；只有检查命令进容器
+      # emit 在 runner 上做（两个引擎车道）；只有所选语言的格式化与检查命令进容器
       - name: 依赖（Python / Bun）与 dhv release 构建
         run: |
           set -euo pipefail
@@ -139,9 +173,11 @@ jobs:
       - name: 安装镜像外的工具
         env:
           PREP: ${{ matrix.prep }}
+          PREP_ROOT: ${{ matrix.prep_root }}
         run: |
           set -euo pipefail
           if [ -n "$PREP" ]; then docker exec hq sh -c "$PREP"; fi
+          if [ -n "$PREP_ROOT" ]; then docker exec -u root hq sh -c "$PREP_ROOT"; fi
 
       - name: 矩阵（--strict：所选检查必须全部通过）
         env:
@@ -153,6 +189,78 @@ jobs:
           for c in $CHECKS; do args+=(--check "$c"); done
           cd scripts
           uv run --frozen python -m hq --lane ts --lane rust "${args[@]}" --container hq --strict
+
+      # 容器里的工具以 root 改写产物、建缓存目录：归还属主，否则 checkout 的收尾
+      # （以 runner 用户清理工作区）会因权限失败，把已经通过的 job 判成失败
+      - name: 归还文件属主并移除容器
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -n "$(docker ps -q -f name='^hq$')" ]; then
+            docker exec -u root hq chown -R "$(id -u):$(id -g)" "$PWD"
+          fi
+          docker rm -f hq >/dev/null 2>&1 || true
+
+  # D：官方 dmd 发行包自带 dfmt —— 不需要容器，校验后装在 runner 上原生跑
+  host-d:
+    name: 宿主直装 · d（dmd + dfmt）
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DMD_VERSION: '2.114.0'
+      # dmd.<版本>.linux.tar.xz 的 SHA256（GitHub 发布资产的 digest 字段）
+      DMD_SHA256: 9bf481ccf099e56d2acbde45fdcab8bcad86d7e134ad1fd1faa8e00b807e13e9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            toolchain/dhv/target
+          key: rust-${{ runner.os }}-${{ hashFiles('toolchain/dhv/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+
+      - name: 依赖（Python / Bun）与 dhv release 构建
+        run: |
+          set -euo pipefail
+          uv sync --frozen
+          bun install --frozen-lockfile --cwd toolchain
+          (cd toolchain/dhv && cargo build --release --locked)
+
+      - name: Install dmd + dfmt（官方发行包，校验 SHA256）
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/dmd.tar.xz" \
+            "https://github.com/dlang/dmd/releases/download/v${DMD_VERSION}/dmd.${DMD_VERSION}.linux.tar.xz"
+          echo "${DMD_SHA256}  $RUNNER_TEMP/dmd.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/dmd.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/dmd2/linux/bin64" >> "$GITHUB_PATH"
+
+      - name: 矩阵（--strict：所选检查必须全部通过）
+        working-directory: scripts
+        run: |
+          set -euo pipefail
+          uv run --frozen python -m hq --lane ts --lane rust --lang d --check dfmt --check dmd --strict
 
   # Objective-C 的 compile 需要 Foundation SDK：Linux 镜像里没有，放 macOS runner 原生跑
   objectivec:
@@ -167,7 +275,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688b # v6.8.0
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
 
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

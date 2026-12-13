@@ -94,6 +94,41 @@ sentry 项目 579 行 `LANG-NOTES` 的实测清单（真实写 harness 踩出来
   新增 `parse/` 语料 2 个（生命周期/关键字成员/括号块；宏重复/项位宏）。46 个探针
   双端码集合零分歧。conformance 163 项全过。
 
+### 同批第三部分：38 语言生成物质量矩阵 + 契约层 + 复杂语料压测 + CI / 文档收口
+
+目标是把「HSL 生成物必须直接通过目标语言生态官方门禁」变成可重复执行的矩阵。
+
+- **生成物质量矩阵（`scripts/hq`，`uv run python -m hq`）**：4 份语料 × `ts` / `rust`
+  双引擎车道 × 38 后端，产物交给各语言**官方**格式化器与 lint / 编译 / 类型检查器。
+  检查表只有一份（`table.py`）；工具缺席如实记 `missing`，由棘轮基线
+  `tests/hq-baseline.json` 记录，基线外的新失败一律红灯。emit 的自动格式化与矩阵检查
+  共用同一份配置（`rubocop.generated.yml` / `ocamlformat.generated` / `scalafmt.conf` …）。
+- **容器车道**（`language-containers.yml`）：本机装不上的检查逐项有车道 —— 官方镜像
+  容器（crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift，矩阵经
+  `--container` 把检查命令送进容器，并生成 PATH 垫片把 emit 时该语言的格式化调用送进
+  同一个容器）、runner 直装（d：官方 dmd 发行包自带 dfmt）、macOS runner（Objective-C）。
+  判定 `--strict`；镜像与工具版本对齐本机，下载的二进制逐个核对发布资产的 SHA256。
+- **生成器修复**：矩阵与复杂语料共揪出 15 类跨语言缺陷（Python `Protocol` 导入撞名、
+  Rust 枚举变体丢限定名、Go `vec!` 元素类型推导、CRLF 源码污染镜像围栏、
+  Rust `String::from` 比较、GolangCI QF1003 口径 …）。
+- **dhv(Rust)**：契约层（contract tier）落地 18 种语言（脚本 / 类型化 / ML / shell 四组），
+  声明与 `decls.ts` 对齐；Ruby 从旧专用后端迁入契约层（旧后端会静默丢弃 `let` / 宏 /
+  限定名）；跨文件接线基础设施；格式化调度对齐 dhv-ts（有界并发 / `.cmd` 垫片 / 超时），
+  并修掉 emit 挂起的根因（格式化器的守护进程继承了输出管道）。
+- **复杂语料**：`toolchain/examples/zcode/`（按开源编码 Agent `zai-org/ZCode` 的形态复现
+  核心 harness：和类型枚举、`impl Trait for Type`、带 guard 的图编排、38 后端完整投射）；
+  TS 引擎车道 38 后端全部通过官方工具检查。dhv(Rust) 的旧逻辑后端（python / typescript /
+  rust / go）在这类复杂规格上仍有缺口，清单见 `toolchain/examples/zcode/README.md`。
+- **CI / 门禁**：`scripts/quality-gate.sh`（`fast` / `full` 单一入口，参数拼错直接报错）
+  与 `pre-commit` / `pre-push` 钩子；CI 新增 Python 工具链三平台矩阵、CodeQL、Super-Linter、
+  供应链审计单一入口；quarter-tests 改用独立标签（不再被每日任务误关）、同一 Issue
+  原地更新、仅在失败矩阵变化时评论，并补 zcode 步骤（断言以 manifest 为准）。
+- **文档**：中文 `README.md` 重写 + 新增英文版 `README.en.md`；BNF 与指南明示
+  `native typescript` 块体按纯 JavaScript 解析（不经 TS 转译），运行期报错附成因提示；
+  全仓行尾统一 LF（`.gitattributes`）。
+- **测试**：矩阵引擎 pytest 70 例、分支覆盖 100%；`cargo test` 67 项；`run-all` 257/257；
+  本机全量门禁 332 条检查（308 通过，其余为基线内的工具缺席与已知失败）。
+
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 
 - **根因**：win32 下 loadProgram 的模块键为 `path.resolve` 反斜杠形态（`D:\a\…`），

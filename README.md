@@ -10,7 +10,6 @@
 [![BNF](https://img.shields.io/badge/BNF-v1.5.0-blue.svg)](toolchain/hsl-spec/BNF.md)
 [![Backend](https://img.shields.io/badge/backends-38-orange.svg)](toolchain/hsl-spec/BNF.md)
 [![CI](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml)
-[![Quarter Tests](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/quarter-tests.yml)
 [![Scheduled Tests](https://github.com/myh2026/harness-specification-language/actions/workflows/scheduled-tests.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/scheduled-tests.yml)
 
 **中文** · [English](README.en.md)
@@ -306,18 +305,27 @@ git config hsl.tools     D:/path/to/jar-phar-root       # HSL_HQ_TOOLS（jar / p
 
 - 检查表只有一份（[scripts/hq/table.py](scripts/hq/table.py)）；工具缺席如实记为 `missing`，
   由棘轮基线 [tests/hq-baseline.json](tests/hq-baseline.json) 记录，新失败一律红灯；
-- 生成物的格式化口径与检查口径共用同一份配置（如 [toolchain/rubocop.generated.yml](toolchain/rubocop.generated.yml)），
-  避免「emit 已格式化」与「检查不过」并存；
-- 本机装不上的工具走**容器车道**（[language-containers.yml](.github/workflows/language-containers.yml)，
-  手动 / 每周一）：每种语言在各自官方镜像里运行，矩阵经 `--container` 把检查命令送进容器
-  （仓库以同一路径挂载，工具定位也在容器内）。该车道需要 Docker 与 GitHub Actions，本地无 Docker 时无法实跑。
+- 生成物的格式化口径与检查口径共用同一份配置（如 [toolchain/rubocop.generated.yml](toolchain/rubocop.generated.yml)、
+  [toolchain/ocamlformat.generated](toolchain/ocamlformat.generated)），避免「emit 已格式化」与「检查不过」并存；
+- 基线里本机装不上的每一项检查都有车道覆盖（[language-containers.yml](.github/workflows/language-containers.yml)，
+  动到生成器 / 矩阵的 PR、手动、每周一各跑一次，判定用 `--strict`）：
+
+  | 车道 | 语言 | 做法 |
+  |:---|:---|:---|
+  | 官方镜像容器 | crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift | 仓库以同一路径挂载；矩阵经 `--container` 把检查命令送进容器（工具定位也在容器内），并生成一层 PATH 垫片把 emit 时该语言的格式化调用送进同一个容器 |
+  | runner 直装 | d | 官方 dmd 发行包（自带 dfmt），校验 SHA256 后装到 runner |
+  | macOS runner | objectivec | `compile` 需要 Foundation SDK |
+
+  镜像与工具版本尽量对齐本机（ruby 3.4.13 / elixir 1.20.5 / erlang 27.3.4.21 / perl 5.40.5 /
+  rubocop 1.93.0 / dmd 2.114.0），下载的二进制逐个核对发布资产的 SHA256。该车道需要 Docker 与
+  GitHub Actions，本地无 Docker 时无法实跑。
 
 ### 提交前 / 推送前门禁
 
 ```bash
 git config core.hooksPath .githooks   # 启用仓库自带钩子
-bash scripts/quality-gate.sh          # 快档：格式化 / lint / 单测 / 一致性回归
-bash scripts/quality-gate.sh --full   # 全档：另含 dhv release 构建 + 38 语言双车道矩阵
+bash scripts/quality-gate.sh          # 快档（= fast）：格式化 / lint / 单测 / 一致性回归
+bash scripts/quality-gate.sh full     # 全档：另含 dhv release 构建 + 38 语言双车道矩阵
 ```
 
 快档挂在 `pre-commit`，全档挂在 `pre-push`（约 1 小时）；`HSL_PRECOMMIT_FULL=1 git commit`
@@ -330,7 +338,7 @@ bash scripts/quality-gate.sh --full   # 全档：另含 dhv release 构建 + 38 
 
 - **[Quarter Tests](.github/workflows/quarter-tests.yml)（cron `*/15`）**：实装工具链
   （cargo build --release + dhv 二进制冒烟）→ 4 个项目（nova 静态检查 / dsh 剧本端到端 /
-  sentry 三关回归 / backends-demo 投射 + 38 后端全测）。
+  sentry 三关回归 / backends-demo 投射 + 38 后端全测）+ zcode 复杂语料（check 与 38 后端投射断言）。
   **注意**：GitHub 对定时任务有节流 —— 仓库长期无推送时会延迟甚至跳过（实测可低至每日一次），
   分钟级发现只对活跃仓库成立；
 - **[Scheduled Tests](.github/workflows/scheduled-tests.yml)（每日 UTC 20:30 / 北京 04:30）**：
@@ -346,9 +354,12 @@ bash scripts/quality-gate.sh --full   # 全档：另含 dhv release 构建 + 38 
 | 平台 | 架构 | 产物（`{VER}` 为版本号） |
 |:---|:---|:---|
 | Linux | x86_64 (gnu) | `dhv-v{VER}-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux | aarch64 (musl，静态链接) | `dhv-v{VER}-aarch64-unknown-linux-musl.tar.gz` |
 | macOS | arm64 (Apple Silicon) | `dhv-v{VER}-aarch64-apple-darwin.tar.gz` |
 | macOS | x86_64 (Intel) | `dhv-v{VER}-x86_64-apple-darwin.tar.gz` |
 | Windows | x86_64 (MSVC) | `dhv-v{VER}-windows-x86_64.zip` |
+
+同一个 Release 还挂出 IDE 扩展 `hsl-ide-{版本}.vsix` 与全量校验和 `sha256sums.txt`。
 
 **一键安装**（自动识别平台、下载对应产物、sha256 校验、安装并自检）：
 
@@ -367,15 +378,15 @@ irm https://raw.githubusercontent.com/myh2026/harness-specification-language/mai
 **CD 自动发布链**（[auto-release.yml](.github/workflows/auto-release.yml)，无人值守）：
 
 ```text
-main 合并（版本号变更）→ CI 四 job 全绿（含 version-sync 守卫）
+main 合并（版本号变更）→ CI 全绿（含 version-sync 守卫）
   → Auto Release 比对 Cargo.toml 版本 vs 已有 tag
   → v{VER} 不存在 → 自动打 annotated tag 并 push
-  → Release 工作流：四平台构建 + sha256sums + Post-release CI
+  → Release 工作流：五个目标构建 + sha256sums + Post-release CI
 ```
 
 - tag 已存在时幂等跳过（no-op 绿灯），可手动 `workflow_dispatch` 补发；
 - 发布物料一律机械生成：release notes 取自 CHANGELOG（状态机提取）、校验和工作流产出——发布本身没有任何手写步骤；
-- 当前已发布：[v0.2.70](https://github.com/myh2026/harness-specification-language/releases/tag/v0.2.70)（v0.2.72 进行中），最新版入口 [releases/latest](https://github.com/myh2026/harness-specification-language/releases/latest)。
+- 最新版入口：[releases/latest](https://github.com/myh2026/harness-specification-language/releases/latest)。
 
 ## 🛡️ 当前版本
 

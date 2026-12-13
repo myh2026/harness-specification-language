@@ -1,0 +1,8 @@
+(* SPDX-FileCopyrightText: 2026 HSL/DHV contributors *)
+(* SPDX-License-Identifier: MIT *)
+(* ocaml 生成物的 ocamlformat 口径。emit 的自动格式化（formatters.tsv 的 ocaml 行）与矩阵的
+   ocamlformat 检查都以 --config 指向这里，两边必须同一口径，否则「emit 已格式化」与
+   「检查不过」会并存。官方默认风格 + 行宽 100。
+   文件名不叫 .ocamlformat：避免它被当成整个 toolchain 目录树的隐式配置。 *)
+profile = default
+margin = 100

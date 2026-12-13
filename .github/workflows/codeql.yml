@@ -40,9 +40,10 @@ jobs:
             build-mode: none
           - language: python
             build-mode: none
-          # Rust 需要真实构建给 CodeQL 追踪：manual = 自己写构建命令（可复现、可 --locked）
+          # Rust 只有无构建模式：CodeQL 2.27 对 rust 仅接受 build-mode none
+          # （配 manual 会在 init 步骤报 "Rust does not support the manual build mode"）
           - language: rust
-            build-mode: manual
+            build-mode: none
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -54,11 +55,6 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           queries: security-extended,security-and-quality
-
-      - if: matrix.language == 'rust'
-        name: Build dhv (Rust)
-        working-directory: toolchain/dhv
-        run: cargo build --release --locked
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

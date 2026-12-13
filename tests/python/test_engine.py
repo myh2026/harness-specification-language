@@ -3,6 +3,7 @@
 """engine：环境构造、manifest 分组、脚手架、命令行展开、检查执行（全部走假执行器）."""
 
 import json
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -398,14 +399,80 @@ def test_container_mode_locates_and_runs_inside_the_box(tmp_path: Path, fake: Fa
     assert Path([c[1] for c in fake.calls if "-w" in c[0]][-1]) == table.REPO
 
 
-def test_scaffolds_perlcritic_and_ocamlformat(tmp_path: Path) -> None:
+def test_scaffolds_perlcritic(tmp_path: Path) -> None:
     runner = Runner()
     runner.scaffold("perlcritic", group(tmp_path, "perl", ("a.pl",)))
     perl = (tmp_path / "out" / "perl" / ".perlcriticrc").read_text(encoding="utf-8")
     assert "severity = 1" in perl and "[-CodeLayout::RequireTidyCode]" in perl
-    runner.scaffold("ocamlformat", group(tmp_path, "ocaml", ("a.ml",)))
-    ocaml = (tmp_path / "out" / "ocaml" / ".ocamlformat").read_text(encoding="utf-8")
-    assert ocaml == "profile = default\nmargin = 100\n"
+
+
+def test_shared_config_files_back_both_emit_and_check() -> None:
+    """emit 的自动格式化与矩阵检查必须指向同一份配置（否则「已格式化」与「检查不过」并存）."""
+    formatters = parse_formatters(engine.FORMATTERS_TSV.read_text("utf-8"))
+    for lang, check_id, path in (
+        ("ruby", "rubocop", "toolchain/rubocop.generated.yml"),
+        ("ocaml", "ocamlformat", "toolchain/ocamlformat.generated"),
+    ):
+        assert (table.REPO / path).is_file(), path
+        check = next(c for c in table.CHECKS[lang] if c.id == check_id)
+        shared = f"{{repo}}/{path}"
+        # 检查命令不靠脚手架：配置就在仓库里，容器车道同样拿得到
+        assert check.scaffold is None
+        assert check.argv[0] == formatters[lang].argv[0]
+        assert shared in check.argv
+        assert formatters[lang].argv[0] == check.argv[0] and shared in formatters[lang].argv
+
+
+def test_formatter_specs_read_the_shared_table() -> None:
+    """容器垫片的程序名来自 formatters.tsv：备选拆开、jar / phar 路径不计、none 行不计."""
+    text = (
+        "# 注释行\n"
+        "\n"
+        "ruby\tstdin\trubocop\trubocop\t--autocorrect\t{file}\tpost=ruff\tcheck\n"
+        "lua\tinplace\tStyLua\tstylua\t{file}\n"
+        "go\tinplace\tgofmt|goimports\tgofmt|goimports\t-w\t{file}\n"
+        "java\tinplace\tgoogle-java-format\t{tools}/google-java-format\t{file}\n"
+        "vb\tnone\t—\t-\n"
+    )
+    assert engine.formatter_specs({"ruby"}, text) == [("rubocop", "stdin")]
+    assert engine.formatter_specs({"lua", "go"}, text) == [
+        ("stylua", "inplace"),
+        ("gofmt", "inplace"),
+        ("goimports", "inplace"),
+    ]
+    assert engine.formatter_specs({"java", "vb", "cpp"}, text) == []
+    # 真实的表：容器车道用到的语言都要有可转发的程序名
+    real = engine.formatter_specs(set(table.LANGS))
+    for spec in (
+        ("rubocop", "stdin"),
+        ("mix", "inplace"),
+        ("fourmolu", "inplace"),
+        ("ocamlformat", "inplace"),
+        ("swift-format", "inplace"),
+        ("crystal", "inplace"),
+    ):
+        assert spec in real
+
+
+def test_write_shims_forward_calls_into_the_container(tmp_path: Path) -> None:
+    shims = tmp_path / "shims"
+    (shims).mkdir()
+    (shims / "stale").write_text("#!/bin/sh\n", encoding="utf-8")  # 上一轮别的语言留下的
+    written = engine.write_shims(
+        shims, engine.Container("hq", "podman"), [("rubocop", "stdin"), ("fourmolu", "inplace")]
+    )
+    assert [p.name for p in written] == ["rubocop", "fourmolu"]
+    stdin_mode = (shims / "rubocop").read_text(encoding="utf-8")
+    inplace = (shims / "fourmolu").read_text(encoding="utf-8")
+    assert stdin_mode.startswith("#!/bin/sh\n")
+    # stdin 模式的格式化器靠 -i；工作目录与文件路径在容器内外是同一份（同路径挂载）
+    assert 'exec podman exec -i -w "$PWD" hq rubocop "$@"\n' in stdin_mode
+    # inplace 模式的工具不读标准输入：调用方若继承了终端，垫片不能跟着等输入
+    assert 'exec podman exec -w "$PWD" hq fourmolu "$@" < /dev/null\n' in inplace
+    assert "\r" not in stdin_mode and "\r" not in inplace
+    assert not (shims / "stale").exists()
+    if os.name != "nt":
+        assert os.access(shims / "fourmolu", os.X_OK)
 
 
 def test_python_checks_match_user_template() -> None:

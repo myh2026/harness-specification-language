@@ -55,7 +55,9 @@ groovy	inplace	npm-groovy-lint	npm-groovy-lint	--fix	--no-insight	{file}
 elixir	inplace	mix format	mix	format	{file}
 erlang	inplace	erlfmt	erlfmt	-w	{file}
 haskell	inplace	fourmolu	fourmolu	-i	{file}
-ocaml	inplace	ocamlformat	ocamlformat	--config	{tools}/.ocamlformat	-i	{file}
+# 配置与矩阵的 ocamlformat 检查共用 toolchain/ocamlformat.generated（两边必须同一口径）；
+# 放在仓库里而不是 {tools}：容器车道里没有 HSL_HQ_TOOLS，产物会被留在「未格式化」
+ocaml	inplace	ocamlformat	ocamlformat	--config	{repo}/toolchain/ocamlformat.generated	-i	{file}
 fsharp	inplace	fantomas	fantomas	{file}
 zig	inplace	zig fmt	zig	fmt	{file}
 nim	inplace	nimpretty	nimpretty	{file}
