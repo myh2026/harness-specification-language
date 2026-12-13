@@ -1311,20 +1311,14 @@ export class Body {
         // 此前 [1, 2] 是 lambda 捕获语法（非法数组字面量）
         if (L === 'cpp') return `std::vector{${items.join(', ')}}`;
         // v1.4.8：go []T{} 切片字面量（与 Vec 切片头语义对齐；[N]M 是固定数组非切片）
-        // 元素类型按字面量推导：全同类型的字面量数组落到 []string / []int64 / []float64 /
-        // []bool —— 一律 []any 会让「赋给 []string 字段」编译失败（zcode：vec![String…]
-        // → []any 赋给 []string，go vet 实测）；混合 / 未知类型仍退回 []any
+        // 只对「全字符串字面量」推导 []string：一一律 []any 会让「赋给 []string 字段」
+        // 编译失败（zcode：vec![String…] → []any 赋给 []string，go vet 实测）。
+        // 整数 / 浮点 / 布尔不推导 —— vec! 处拿不到元素宽度（i32 → int、i64 → int64），
+        // 猜 int64 会把 []int64 塞进 []int（run-all 的 go Vec::append 断言实测）
         if (L === 'go') {
           const kinds = new Set(e.items.map((x) => this.exprKind(x)));
-          const scalar: Record<string, string> = {
-            str: 'string',
-            int: 'int64',
-            float: 'float64',
-            bool: 'bool',
-          };
           const only = kinds.size === 1 ? [...kinds][0]! : '';
-          const ty = scalar[only];
-          return ty ? `[]${ty}{${items.join(', ')}}` : `[]any{${items.join(', ')}}`;
+          return only === 'str' ? `[]string{${items.join(', ')}}` : `[]any{${items.join(', ')}}`;
         }
         return `[${items.join(', ')}]`;
       }
@@ -2049,23 +2043,15 @@ export class Body {
       if (L === 'rust') return `vec![${items.join(', ')}]`;
       // v1.4.8：cpp CTAD std::vector{...}（此前 [1, 2] 是 lambda 捕获非法语法）
       if (L === 'cpp') return `std::vector{${items.join(', ')}}`;
-      // v1.4.8：go []T{...} 切片字面量（与 Vec 切片头语义对齐）。元素类型按字面量
-      // 推导：全字符串 → []string、全整数 → []int64、全布尔 → []bool —— 一律 []any 会让
-      // 「赋给 []string 字段」编译失败（zcode：vec![String…] → []any 赋给 []string，go vet
-      // 实测）；混合 / 非字面量仍退回 []any
+      // v1.4.8：go []T{...} 切片字面量（与 Vec 切片头语义对齐）。只对「全字符串字面量」
+      // 推导 []string —— 一律 []any 会让「赋给 []string 字段」编译失败（zcode：
+      // vec![String…] → []any 赋给 []string，go vet 实测）；整数 / 布尔不推导
+      //（vec! 处拿不到元素宽度，猜 int64 会把 []int64 塞进 []int，run-all 实测）
       if (L === 'go') {
         const isStr = (s: string): boolean => /^"(?:[^"\\]|\\.)*"$/.test(s);
-        const isInt = (s: string): boolean => /^-?\d+$/.test(s);
-        const isBool = (s: string): boolean => s === 'true' || s === 'false';
-        const ty =
-          items.length > 0 && items.every(isStr)
-            ? 'string'
-            : items.length > 0 && items.every(isInt)
-              ? 'int64'
-              : items.length > 0 && items.every(isBool)
-                ? 'bool'
-                : null;
-        return ty ? `[]${ty}{${items.join(', ')}}` : `[]any{${items.join(', ')}}`;
+        return items.length > 0 && items.every(isStr)
+          ? `[]string{${items.join(', ')}}`
+          : `[]any{${items.join(', ')}}`;
       }
       return `[${items.join(', ')}]`;
     }
