@@ -642,7 +642,9 @@ pub fn type_map_for(lang_id: &str) -> &'static [(&'static str, &'static str)] {
             ("HashMap", "[%K: %V]"),
             ("HashSet", "Set<%T>"),
             ("Option", "%T?"),
-            ("Result", "Result<%T, %E>"),
+            // Swift 的 Result<Success, Failure> 要求 Failure: Error；HSL 的错误载荷是
+            // 任意类型（多为 String），`any Error` 是忠实映射（String 不满足约束）
+            ("Result", "Result<%T, any Error>"),
             ("Box", "%T"),
             ("unit", "Void"),
         ],

@@ -312,13 +312,13 @@ git config hsl.tools     D:/path/to/jar-phar-root       # HSL_HQ_TOOLS（jar / p
 
   | 车道 | 语言 | 做法 |
   |:---|:---|:---|
-  | 官方镜像容器 | crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift | 仓库以同一路径挂载；矩阵经 `--container` 把检查命令送进容器（工具定位也在容器内），并生成一层 PATH 垫片把 emit 时该语言的格式化调用送进同一个容器 |
-  | runner 直装 | d | 官方 dmd 发行包（自带 dfmt），校验 SHA256 后装到 runner |
+  | 官方镜像容器 | crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift | 仓库以同一路径挂载；矩阵经 `--container` 把检查命令送进容器（工具定位也在容器内），并生成一层 PATH 垫片把 emit 时该语言的格式化调用送进同一个容器。容器内一律以 `root` 执行（镜像默认用户与 runner uid 不一致，写不进挂载目录），收尾步骤归还文件属主 |
+  | runner 直装 | d | dmd 与 dfmt 分别取官方发布资产（dfmt 不在 dmd 发行包里），逐个校验 SHA256 后装到 runner |
   | macOS runner | objectivec | `compile` 需要 Foundation SDK |
 
   镜像与工具版本尽量对齐本机（ruby 3.4.13 / elixir 1.20.5 / erlang 27.3.4.21 / perl 5.40.5 /
-  rubocop 1.93.0 / dmd 2.114.0），下载的二进制逐个核对发布资产的 SHA256。该车道需要 Docker 与
-  GitHub Actions，本地无 Docker 时无法实跑。
+  rubocop 1.93.0 / dmd 2.114.0 / dfmt 0.13.4），下载的二进制逐个核对发布资产的 SHA256。该车道
+  需要 Docker 与 GitHub Actions，本地无 Docker 时无法实跑。
 
 ### 提交前 / 推送前门禁
 

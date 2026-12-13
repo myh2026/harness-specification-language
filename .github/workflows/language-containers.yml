@@ -80,7 +80,9 @@ jobs:
             checks: erlc
             prep: ''
           - title: haskell
-            image: haskell:9.10.3
+            # 同一 GHC 版本的 bookworm 变体：9.10.3（= bullseye）的 apt 源里 unzip
+            # 快照已被上游裁掉（404），prep 装不上 curl/unzip
+            image: haskell:9.10.3-bookworm
             lang: haskell
             checks: fourmolu ghc
             prep: >-
@@ -89,7 +91,8 @@ jobs:
               https://github.com/fourmolu/fourmolu/releases/download/v0.21.1.0/fourmolu-0.21.1.0-linux-x86_64.zip
               && echo "8760ac5ab3f266b1f4087fffb76df5ce266c5f8486ee7c573b8efb18700501dd  /tmp/fourmolu.zip"
               | sha256sum -c -
-              && unzip -j -q /tmp/fourmolu.zip '*/fourmolu' -d /usr/local/bin
+              && mkdir -p /tmp/fourmolu-bin && unzip -q /tmp/fourmolu.zip -d /tmp/fourmolu-bin
+              && install -m 0755 "$(find /tmp/fourmolu-bin -name fourmolu -type f | head -1)" /usr/local/bin/fourmolu
           - title: lua
             image: nickblah/lua:5.4
             lang: lua
@@ -142,7 +145,7 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
 
@@ -188,7 +191,7 @@ jobs:
           args=(--lang "$HQ_LANG")
           for c in $CHECKS; do args+=(--check "$c"); done
           cd scripts
-          uv run --frozen python -m hq --lane ts --lane rust "${args[@]}" --container hq --strict
+          uv run --frozen python -m hq --lane ts --lane rust "${args[@]}" --container hq --strict --verbose
 
       # 容器里的工具以 root 改写产物、建缓存目录：归还属主，否则 checkout 的收尾
       # （以 runner 用户清理工作区）会因权限失败，把已经通过的 job 判成失败
@@ -212,6 +215,10 @@ jobs:
       DMD_VERSION: '2.114.0'
       # dmd.<版本>.linux.tar.xz 的 SHA256（GitHub 发布资产的 digest 字段）
       DMD_SHA256: 9bf481ccf099e56d2acbde45fdcab8bcad86d7e134ad1fd1faa8e00b807e13e9
+      # dfmt 不在 dmd 发行包里（dmd tarball 只有 dmd 一个程序）：单独取官方发布资产。
+      # 0.13.4 是最后一个带二进制资产的版本（之后的 tag 只有源码）
+      DFMT_VERSION: 0.13.4
+      DFMT_SHA256: e0219456381dcf66ccba9037fcdcffd537816feacfbda0134dbe31a3b06546f1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -226,7 +233,7 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
 
@@ -254,13 +261,19 @@ jobs:
             "https://github.com/dlang/dmd/releases/download/v${DMD_VERSION}/dmd.${DMD_VERSION}.linux.tar.xz"
           echo "${DMD_SHA256}  $RUNNER_TEMP/dmd.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/dmd.tar.xz" -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/dfmt-bin"
+          curl -fsSL -o "$RUNNER_TEMP/dfmt.tar.gz" \
+            "https://github.com/dlang-community/dfmt/releases/download/v${DFMT_VERSION}/dfmt-v${DFMT_VERSION}-linux-x86_64.tar.gz"
+          echo "${DFMT_SHA256}  $RUNNER_TEMP/dfmt.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/dfmt.tar.gz" -C "$RUNNER_TEMP/dfmt-bin"
           echo "$RUNNER_TEMP/dmd2/linux/bin64" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/dfmt-bin" >> "$GITHUB_PATH"
 
       - name: 矩阵（--strict：所选检查必须全部通过）
         working-directory: scripts
         run: |
           set -euo pipefail
-          uv run --frozen python -m hq --lane ts --lane rust --lang d --check dfmt --check dmd --strict
+          uv run --frozen python -m hq --lane ts --lane rust --lang d --check dfmt --check dmd --strict --verbose
 
   # Objective-C 的 compile 需要 Foundation SDK：Linux 镜像里没有，放 macOS runner 原生跑
   objectivec:
@@ -283,7 +296,7 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
 
@@ -306,4 +319,4 @@ jobs:
 
       - name: 矩阵（--strict：所选检查必须全部通过）
         working-directory: scripts
-        run: uv run --frozen python -m hq --lane ts --lane rust --lang objectivec --check compile --strict
+        run: uv run --frozen python -m hq --lane ts --lane rust --lang objectivec --check compile --strict --verbose

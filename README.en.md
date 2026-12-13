@@ -206,12 +206,13 @@ git config hsl.tools     D:/path/to/jar-phar-root       # HSL_HQ_TOOLS (jar / ph
 
   | Lane | Languages | How |
   |:---|:---|:---|
-  | Official image container | crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift | Repo mounted at the same path; the matrix forwards check commands via `--container` (tool discovery inside the container) and puts a PATH shim layer in front so the language's emit-time formatter calls go into the same container |
-  | Installed on the runner | d | Official dmd archive (ships dfmt), SHA256-verified |
+  | Official image container | crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift | Repo mounted at the same path; the matrix forwards check commands via `--container` (tool discovery inside the container) and puts a PATH shim layer in front so the language's emit-time formatter calls go into the same container; everything runs as `root` inside the container (image default users do not match the runner uid and cannot write the mounted repo), and a final step hands file ownership back |
+  | Installed on the runner | d | dmd and dfmt from their own official release assets (dfmt is not bundled with dmd), each SHA256-verified |
   | macOS runner | objectivec | `compile` needs the Foundation SDK |
 
   Image and tool versions follow the local machine where possible (ruby 3.4.13 /
-  elixir 1.20.5 / erlang 27.3.4.21 / perl 5.40.5 / rubocop 1.93.0 / dmd 2.114.0); every
+  elixir 1.20.5 / erlang 27.3.4.21 / perl 5.40.5 / rubocop 1.93.0 / dmd 2.114.0 /
+  dfmt 0.13.4); every
   downloaded binary is checked against the release asset's SHA256. This lane needs Docker +
   GitHub Actions and cannot be exercised locally without Docker.
 

@@ -22,7 +22,7 @@ from hq.cli import (
     load_baseline,
 )
 from hq.engine import MISSING, Runner, process_group_kwargs, tool_env
-from hq.table import CHECKS, LANGS
+from hq.table import CHECKS, LANGS, REPO
 
 PY_TOOLS = {c.argv[0] for c in CHECKS["python"]} | {sys.executable}
 
@@ -98,10 +98,14 @@ def test_build_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ["--path", "/x", "--path", "/y", "--cache-root", str(cache), "--tools", str(tmp_path / "t")]
     )
     runner = build_runner(args)
-    # 仓库自带的 uv / bun 工具目录先入 PATH，随后才是 --path 追加的顺序
+    # 仓库自带的 uv / bun 工具目录先入 PATH，随后才是 --path 追加的顺序。
+    # uv 的 venv 目录在 Windows 是 .venv/Scripts、POSIX 是 .venv/bin（两个平台各取各的）
     parts = runner.env["PATH"].split(os.pathsep)
+    venv_bin = REPO / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+    expected = [p for p in (venv_bin, REPO / "toolchain" / "node_modules" / ".bin") if p.is_dir()]
+    assert [Path(p) for p in parts[: len(expected)]] == expected
+    assert parts.index(str(Path("/x"))) == len(expected)
     assert parts.index(str(Path("/x"))) + 1 == parts.index(str(Path("/y")))
-    assert parts[parts.index(str(Path("/x"))) - 1].replace("\\", "/").endswith(("Scripts", ".bin"))
     assert runner.env["HSL_HQ_TOOLS"] == (tmp_path / "t").as_posix()
     assert runner.env["CARGO_TARGET_DIR"] == f"{cache.as_posix()}/cargo-target"
     assert all((cache / sub).is_dir() for sub in cli.CACHE_SUBDIRS)

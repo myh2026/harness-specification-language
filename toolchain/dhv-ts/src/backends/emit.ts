@@ -11,7 +11,14 @@ import * as A from '../ast';
 import { LoadedProgram } from '../linker';
 import { Interp } from '../interp';
 import { getLang, isStaticLangId, codegenTier } from './registry';
-import { emitFile, emitTypeDeclOnly, ProjectedItem, EmitCtx, camel } from './decls';
+import {
+  emitFile,
+  emitTypeDeclOnly,
+  haskellModuleName,
+  ProjectedItem,
+  EmitCtx,
+  camel,
+} from './decls';
 import { validateGeneratedFile, validateStaticGeneratedFile } from './validate';
 import { FormatMode, FormatOutcome, formatAll } from './format';
 import { VERSION } from '../version';
@@ -848,6 +855,7 @@ function importHeaderForTypeDeps(
     'dart',
     'fsharp',
     'ocaml',
+    'haskell',
   ]);
   if (tier === 'static') return [];
   if (tier === 'contract' && !CONTRACT_IMPORTABLE.has(langId)) return [];
@@ -1023,6 +1031,17 @@ function importHeaderForTypeDeps(
       for (const [src] of srcEntries) {
         const stem = path.posix.basename(src).replace(/\.ml$/, '');
         out.push(`open ${stem.charAt(0).toUpperCase()}${stem.slice(1)}`);
+      }
+      break;
+    }
+    case 'haskell': {
+      // haskell：每个产物是一个 module（module 名 = 文件 stem 的首字母大写形式），
+      // 跨文件类型 → import <Mod> (A, B)。未使用的名字由 finalizeHaskell 按正文
+      // 用量裁掉（-Wall 的 -Wunused-imports 把未用导入判错）
+      for (const [src, names] of srcEntries) {
+        const stem = path.posix.basename(src).replace(/\.hs$/, '');
+        // 模块名与 decls.ts 的 haskellModuleName 同规则（Main → MainHsl）
+        out.push(`import ${haskellModuleName(stem)} (${names.join(', ')})`);
       }
       break;
     }

@@ -106,7 +106,8 @@ sentry 项目 579 行 `LANG-NOTES` 的实测清单（真实写 harness 踩出来
 - **容器车道**（`language-containers.yml`）：本机装不上的检查逐项有车道 —— 官方镜像
   容器（crystal / elixir / erlang / haskell / lua / ocaml / perl / ruby / swift，矩阵经
   `--container` 把检查命令送进容器，并生成 PATH 垫片把 emit 时该语言的格式化调用送进
-  同一个容器）、runner 直装（d：官方 dmd 发行包自带 dfmt）、macOS runner（Objective-C）。
+  同一个容器）、runner 直装（d：dmd 官方发行包 + dfmt 官方发布资产）、macOS runner
+  （Objective-C）。
   判定 `--strict`；镜像与工具版本对齐本机，下载的二进制逐个核对发布资产的 SHA256。
 - **生成器修复**：矩阵与复杂语料共揪出 15 类跨语言缺陷（Python `Protocol` 导入撞名、
   Rust 枚举变体丢限定名、Go `vec!` 元素类型推导、CRLF 源码污染镜像围栏、
@@ -128,6 +129,45 @@ sentry 项目 579 行 `LANG-NOTES` 的实测清单（真实写 harness 踩出来
   全仓行尾统一 LF（`.gitattributes`）。
 - **测试**：矩阵引擎 pytest 70 例、分支覆盖 100%；`cargo test` 67 项；`run-all` 257/257；
   本机全量门禁 332 条检查（308 通过，其余为基线内的工具缺席与已知失败）。
+
+### 同批第四部分：容器车道首跑红灯收口 —— 权限 / 镜像 / 生成器在真实工具链下的缺陷
+
+容器车道第一次在 runner 上执行（此前只在本机以「工具缺席」记基线），11 个 job 里 7 个
+红灯。逐项定位后，问题分三类：环境假设、镜像事实、生成器从未被真实工具检查过的分支。
+
+- **容器内写权限**：官方镜像的默认用户（crystal / opam …）uid 与 runner 不同，写不进
+  以同一路径挂载的仓库目录 —— crystal / ocaml 的格式化与编译**全部**失败（连 .cmi 都
+  写不下来）。检查命令、工具探测与 emit 时的格式化垫片统一 `docker exec -u root`，
+  收尾步骤仍把仓库属主归还 runner。
+- **镜像事实**：`haskell:9.10.3`（bullseye）的 apt 源里 unzip 快照已被上游裁掉（404），
+  prep 装不上 —— 换同一 GHC 版本的 bookworm 变体；**dfmt 不在 dmd 发行包里**（dmd
+  tarball 只有 dmd 一个程序），改为单独取 `dlang-community/dfmt` v0.13.4（最后一个带
+  二进制资产的版本）并核对 SHA256。
+- **Haskell（两引擎）**：契约层此前把签名写成占位类型 `HSLFn` / `HSLResult` / `HSLVal`
+  ——`ghc -Wall -Werror` 下全是未定义名。改为真实签名；补 `module <Stem> where` 头（没有
+  它每个产物都是 module Main，多文件一起交给 ghc 会撞名）+ 按正文用量生成的 stdlib
+  导入（Data.Int / Data.Word / Data.Map / Data.Set，`-Wunused-imports`）与跨文件类型导入；
+  class 方法带默认实现（否则 instance 少实现的方法触发 `-Wmissing-methods`）；构造器
+  位置给复合类型加括号（`CallTool String (Map String String)`）；instance 方法用无参绑定
+  （`name = error …`，避免 `-Wincomplete-patterns`）；常量无注解时按字面量补签名。
+- **Objective-C（两引擎）**：形参之间缺逗号（直接语法错）；`static` 函数在文件里没有
+  调用点（`-Wunused-function` 判错）；标量属性写 `strong`（编译错误）；自定义类型形参 /
+  返回值 / 字段缺指针与 `@class` 前向声明。已用本机 clang（含最小 Foundation 头）
+  逐文件 `-Wall -Werror -fsyntax-only` 验证。
+- **Swift**：`Result<T, E>` 的 `Failure` 必须满足 `Error`，HSL 的错误载荷多是 `String` ——
+  映射为 `Result<T, any Error>`（swiftc 实测拒绝原形态）。`swift-format` 的口径单源到
+  `toolchain/swift-format.generated.json`（4 空格 / 行宽 100 / 关掉 AlwaysUseLowerCamelCase：
+  生成物按 HSL 源名直译，改名会让源镜像对不上），emit 与矩阵检查共用。
+- **Lua**：luacheck 脚手架 `.luacheckrc` —— 模块形态是「顶层全局表 + 全局函数」、
+  桩函数形参按签名保留，111 / 113 / 212 是该形态的固有告警，其余规则全开。
+- **CI（本轮同批修复）**：zizmor 联网审计抓出 pin 问题 —— `dtolnay/rust-toolchain` 的
+  `stable` 分支已前移（旧 SHA 不在分支历史里，impostor-commit 高危），统一钉到当前 head；
+  osv-scanner-action / trivy-action 此前钉的是 annotated tag **对象**而非其指向的 commit
+  （ref-version-mismatch）。Python 三平台矩阵在 ubuntu / macos 失败：`.venv` 的工具目录
+  只认了 Windows 的 `Scripts`，POSIX 的 `bin` 没进 PATH 前缀。容器矩阵加 `--verbose`，
+  失败详情直接进 job 日志。
+- **测试**：pytest 补 `.luacheckrc` 脚手架、Swift 配置单源、容器 root 落盘（`docker exec`
+  参数逐位断言）。
 
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 

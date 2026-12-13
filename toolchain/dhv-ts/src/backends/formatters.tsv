@@ -34,7 +34,12 @@ cpp	inplace	clang-format	clang-format	-i	--style={BasedOnStyle: Google, ReflowCo
 java	inplace	google-java-format	java	-jar	{tools}/lib/google-java-format.jar	--replace	{file}
 csharp	inplace	csharpier	csharpier	format	{file}
 kotlin	inplace	ktlint	java	-jar	{tools}/lib/ktlint.jar	--format	{file}
-swift	inplace	swift-format	swift-format	format	--in-place	{file}
+# 配置与矩阵的 swift-format 检查共用 toolchain/swift-format.generated.json（两边必须同一
+# 口径，否则「emit 已格式化」与「检查不过」并存）。--configuration 是 format / lint 子命令
+# 的选项（README：swift-format [SUBCOMMAND] [OPTIONS...] [FILES...]），必须写在子命令之后。
+# 配置里关掉 AlwaysUseLowerCamelCase：生成物按 HSL 源名直译（枚举变体 PascalCase / 函数
+# snake_case，与源镜像逐行对应），按 Swift 命名风格改名会让镜像对不上
+swift	inplace	swift-format	swift-format	format	--in-place	--configuration	{repo}/toolchain/swift-format.generated.json	{file}
 # stdin 模式 + --stderr：RuboCop 原地改写时在 Windows 上按文本模式落盘（LF 被写成 CRLF，
 # 随即又违反配置里的行尾口径）；--stdin 把修正后的源码打到 stdout（报告经 --stderr 另走），
 # 由引擎归一成 LF 回写。--fail-level F：只剩 fatal（语法错误）才非零退出 —— 默认口径下

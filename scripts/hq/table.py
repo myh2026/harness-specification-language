@@ -357,7 +357,14 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             ),
         ),
         "swift": (
-            _c("swift-format", "format", "swift-format lint --strict --recursive {dir}"),
+            # 口径与 emit 时的自动格式化同一份配置（formatters.tsv 的 swift 行）：
+            # 4 空格缩进 + 行宽 100，命名规则关掉（生成物按 HSL 源名直译，与源镜像对应）
+            _c(
+                "swift-format",
+                "format",
+                "swift-format lint --configuration {repo}/toolchain/swift-format.generated.json "
+                "--strict --recursive {dir}",
+            ),
             # -typecheck：完整语义分析（类型检查），不做代码生成 —— 校验包是完整编译，
             # 仅 -parse（语法级）不够严
             _c("swiftc", "compile", "swiftc -typecheck {files}"),
@@ -388,7 +395,10 @@ def _checks() -> dict[str, tuple[Check, ...]]:
         "lua": (
             _c("luac", "parse", "luac -p {file}", per_file=True),
             _c("stylua", "format", "stylua --check {files}"),
-            _c("luacheck", "lint", "luacheck -- {files}"),
+            # 生成物的模块形态是「顶层全局表 + 全局函数」（Lua 没有 export 语法），
+            # 桩函数的签名形参按 HSL 源保留 —— 由脚手架 .luacheckrc 关掉对应三条
+            # 告警（111 定义非标准全局 / 113 访问未定义变量 / 212 未用形参）
+            _c("luacheck", "lint", "luacheck -- {files}", scaffold="luacheck"),
         ),
         "perl": (
             _c("perl-c", "parse", "perl -c {file}", per_file=True),
@@ -474,10 +484,13 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             ),
         ),
         "groovy": (
+            # --noserver：默认的常驻 CodeNarc 服务会继承 cwd（= 产物分组目录）并一直活着，
+            # Windows 上该目录随后无法删除（下一轮 emit 的 rmtree 直接 WinError 32）。
+            # 每次现起 JVM 慢一点，换来可重复的结论
             _c(
                 "npm-groovy-lint",
                 "lint",
-                "npm-groovy-lint --no-insight {files}",
+                "npm-groovy-lint --no-insight --noserver {files}",
                 scaffold="groovylint",
             ),
             # 编译级（校验包用 groovy 实际加载运行；静态矩阵取编译这一层）

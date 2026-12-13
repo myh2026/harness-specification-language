@@ -422,7 +422,8 @@ function fnHeader(
     case 'erlang':
       return { head: `${name}(${selfP}${params}) ->`, ret: '' };
     case 'haskell':
-      return { head: `${name} :: ${fn.ret ? `HSLFn` : `HSLFn`}`, ret: '' }; // 签名行独立处理
+      // 真实签名行（haskell 分支的 fnDecl 自行打印；这里仅供需要 head 的调用方）
+      return { head: `${name} :: ${haskellFnSig(p, fn)}`, ret: '' };
     case 'ocaml':
       return { head: `let ${name} ${selfP}${params}`, ret: '' };
     case 'fsharp':
@@ -663,11 +664,52 @@ export function emitFile(
   // import 块之后正文无 `pkg.` 引用的包从 import 中移除；全部未用则替换为空白导入。
   if (L === 'go') return trimGoImports(out);
 
+  // haskell：stdlib 导入按正文用量注入 + 跨文件导入按正文用量裁剪
+  // （-Wall 的 -Wunused-imports 把未使用的导入判为错误）
+  if (L === 'haskell') return finalizeHaskell(out);
+
   // v0.5.4 python：导入按需化（ruff F401 清零 + Protocol F821 修复）
   if (L === 'python') return finalizePython(out);
 
   return (
     out
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim() + '\n'
+  );
+}
+
+/**
+ * haskell 文件收尾：stdlib 导入按正文实际用量注入到 module 行之后，跨文件导入
+ * （emit.ts 生成的 `import Mod (A, B)`）按正文用量裁剪名字 —— `ghc -Wall -Werror`
+ * 把未使用的导入判为错误。注释行里出现同名类型（HSL 源镜像）不算用量。
+ */
+function finalizeHaskell(lines: string[]): string {
+  const modIdx = lines.findIndex((l) => /^module \S+ where$/.test(l));
+  const isImport = (l: string): boolean => /^import \S+/.test(l);
+  // 正文（不含导入行）里出现的名字才算用量
+  const bodyText = lines.filter((l) => !isImport(l)).join('\n');
+  const used = (name: string): boolean => new RegExp(`\\b${name}\\b`).test(bodyText);
+  const kept: string[] = [];
+  for (const ln of lines) {
+    const m = ln.match(/^import (\S+) \((.+)\)$/);
+    if (!m) {
+      kept.push(ln);
+      continue;
+    }
+    const names = m[2]!.split(', ').filter(used);
+    if (names.length > 0) kept.push(`import ${m[1]} (${names.join(', ')})`);
+  }
+  const std: string[] = [];
+  if (used('Int64')) std.push('import Data.Int (Int64)');
+  // 逐个名字成行：只用到 Word32 时一并导入 Word64 会触发 -Wunused-imports
+  if (used('Word32')) std.push('import Data.Word (Word32)');
+  if (used('Word64')) std.push('import Data.Word (Word64)');
+  if (used('Map')) std.push('import Data.Map (Map)');
+  if (used('Set')) std.push('import Data.Set (Set)');
+  if (modIdx >= 0 && std.length > 0) kept.splice(modIdx + 1, 0, ...std);
+  return (
+    kept
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim() + '\n'
@@ -1240,6 +1282,20 @@ function fileHeader(
       // Perl::Critic 最严档的两条高危策略：strict / warnings 必须先于任何代码
       head.push('use strict;', 'use warnings;');
       break;
+    case 'haskell': {
+      // 每个文件一个模块（module 名 = 文件 stem 的首字母大写形式）。没有模块头时
+      // 每个产物都是 module Main：多个 .hs 一起交给 ghc（--make 模式）会撞名，
+      // 单文件编译又要求定义 main。stdlib 导入按正文实际用量在 emitFile 尾部裁剪
+      // （-Wall 的 -Wunused-imports 把未用导入判错）。
+      // instance 文件豁免 -Worphans：契约层把 impl 单独投射成一个文件，类与类型
+      // 的定义天然在别的模块 —— 这是契约层的形态，不是可疑代码
+      if (items.some((i) => i.item.kind === 'impl' && i.item.traitSegs?.length)) {
+        head.push('{-# OPTIONS_GHC -Wno-orphans #-}');
+      }
+      const stem = (fileStem ?? items[0]?.module ?? 'Hsl').replace(/\.hsl$/, '');
+      head.push(`module ${haskellModuleName(stem)} where`, '');
+      break;
+    }
   }
   return head;
 }
@@ -1602,8 +1658,18 @@ function structDecl(
       break;
     }
     case 'objectivec': {
+      // 引用别的类要先有前向声明（指针成员只需 @class）；标量属性用 assign、
+      // 对象属性用 strong —— `strong` 用在标量上是编译错误（clang 实测）
+      const fwd = objcCustomNames(
+        p,
+        fields.map((f) => f.ty),
+      );
+      if (fwd.length > 0) out.push(`@class ${fwd.join(', ')};`);
       out.push(`@interface ${name} : NSObject`);
-      for (const f of fields) out.push(`@property (nonatomic, strong) ${p.ty(f.ty)} ${f.name};`);
+      for (const f of fields) {
+        const t = objcType(p, f.ty);
+        out.push(`@property (nonatomic, ${t.object ? 'strong' : 'assign'}) ${t.text} ${f.name};`);
+      }
       out.push('@end');
       break;
     }
@@ -1865,13 +1931,19 @@ function enumDecl(p: P, d: A.Item & { kind: 'enum' }, _pi: ProjectedItem): strin
       break;
     }
     case 'haskell': {
+      if (vs.length === 0) {
+        // 零变体的和类型需要 EmptyDataDecls 扩展；如实标注，而不是产出 `data X =` 半截声明
+        out.push(`-- enum ${name}: 无变体（Haskell 空 data 需要 EmptyDataDecls，零变体不投射）`);
+        break;
+      }
       out.push(`data ${name} =`);
       const parts: string[] = [];
       for (const v of vs) {
         const vfields = variantFields(v);
-        parts.push(`  ${v.name} ${vfields.map((f) => p.ty(f.ty)).join(' ')}`);
+        if (vfields.length === 0) parts.push(v.name);
+        else parts.push(`${v.name} ${vfields.map((f) => haskellArgType(p, f.ty)).join(' ')}`);
       }
-      out.push(parts.join('\n  | '));
+      out.push('  ' + parts.join('\n  | '));
       out.push('  deriving (Show, Eq)');
       break;
     }
@@ -2342,9 +2414,19 @@ function traitDecl(p: P, d: A.Item & { kind: 'trait' }, pi: ProjectedItem): stri
       );
       break;
     case 'haskell': {
+      // 类方法给出真实签名（类变量作接收者），并带默认实现（如实抛未翻译）——
+      // 有默认实现时 instance 不定义该方法也不触发 -Wmissing-methods（-Wall 开启）
       out.push(`class ${name} m where`);
+      if (methods.length === 0) out.push('  -- (no methods)');
       for (const m of methods) {
-        out.push(`  ${m.fn.name} :: ${m.fn.ret ? 'm HSLResult' : 'm ()'}  -- 参数见 HSL 源围栏`);
+        const sig = [
+          'm',
+          ...m.fn.params.filter((x) => !x.self).map((x) => haskellArgType(p, x.ty)),
+          m.fn.ret ? p.ty(m.fn.ret) : '()',
+        ].join(' -> ');
+        const meth = snakeLower(m.fn.name);
+        out.push(`  ${meth} :: ${sig}`);
+        out.push(`  ${meth} = error "dhv: ${name}.${meth} 默认实现未翻译"`);
       }
       break;
     }
@@ -2570,14 +2652,23 @@ function implDecl(
       if (d.traitSegs) {
         out.push(`instance ${d.traitSegs.join('::')} ${typeName} where`);
         for (const m of d.methods) {
-          out.push(`  ${m.name} _ = error "dhv: ${typeName}.${m.name}"`);
+          // 实例方法用无参绑定（`name = error …`）而不是模式绑定：多形参方法的
+          // `name _ = …` 只覆盖一个模式，-Wall 的 -Wincomplete-patterns 会判错
+          out.push(`  ${snakeLower(m.name)} = error "dhv: ${typeName}.${m.name} 未翻译"`);
         }
       } else {
-        for (const m of d.methods)
+        for (const m of d.methods) {
+          // 固有 impl 的方法按顶层函数投射（Haskell 没有类外方法），签名带具体接收者
+          const sig = [
+            typeName,
+            ...m.params.filter((x) => !x.self).map((x) => haskellArgType(p, x.ty)),
+            m.ret ? p.ty(m.ret) : '()',
+          ].join(' -> ');
           out.push(
-            `${snakeLower(typeName)}_${m.name} :: HSLFn`,
-            `${snakeLower(typeName)}_${m.name} = error "dhv: ${typeName}.${m.name}"`,
+            `${snakeLower(typeName)}_${snakeLower(m.name)} :: ${sig}`,
+            `${snakeLower(typeName)}_${snakeLower(m.name)} = error "dhv: ${typeName}.${m.name} 未翻译"`,
           );
+        }
       }
       break;
     }
@@ -2922,11 +3013,11 @@ export function fnDecl(
       break;
     }
     case 'haskell': {
-      out.push(
-        `-- ${fn.name} :: ${fn.ret ? p.ty(fn.ret) : 'IO ()'}（${fn.name} ${fn.params.map((x) => patternName(x.pat) ?? 'arg').join(' ')}）`,
-      );
-      out.push(`${snakeLower(fn.name)} :: HSLFn`);
-      out.push(`${snakeLower(fn.name)} = error "dhv: ${fenceName} 未翻译"`);
+      // 真实签名 + 未翻译桩（-Wall 的 -Wmissing-signatures 要求顶层绑定带签名；
+      // 桩用无参绑定 `name = error …`，多形参也不会触发 -Wincomplete-patterns）
+      const sigName = snakeLower(fn.name);
+      out.push(`${sigName} :: ${haskellFnSig(p, fn)}`);
+      out.push(`${sigName} = error "dhv: ${fenceName} 未翻译"`);
       out.push(...p.fence(pi.item, fenceName, null, ''));
       break;
     }
@@ -3007,12 +3098,15 @@ export function fnDecl(
       break;
     }
     case 'objectivec': {
-      const retTy = fn.ret ? p.ty(fn.ret) : 'void';
+      // 形参之间必须有逗号；自定义类型（结构体 / 枚举）在 C 里是指针，先 @class 前向声明；
+      // 不加 static —— 契约函数在文件里没有调用点，-Wunused-function 在 -Wall -Werror 下判错
+      const retT = fn.ret ? objcType(p, fn.ret) : { text: 'void', object: false };
       const params = fn.params
         .filter((x) => !x.self)
-        .map((x) => `${x.ty ? p.ty(x.ty) : 'id'} ${patternName(x.pat) ?? 'arg'}`)
-        .join(' ');
-      out.push(`static ${retTy} ${fn.name}(${params}) {`);
+        .map((x) => `${objcType(p, x.ty).text} ${patternName(x.pat) ?? 'arg'}`);
+      const fwd = objcCustomNames(p, [fn.ret, ...fn.params.map((x) => x.ty)]);
+      if (fwd.length > 0) out.push(`@class ${fwd.join(', ')};`);
+      out.push(`${retT.text} ${fn.name}(${params.join(', ')}) {`);
       out.push(...p.fence(pi.item, fenceName, null, '    '));
       out.push(p.unimpl('    ', `${fenceName} 未翻译`));
       out.push('}');
@@ -3136,8 +3230,8 @@ function constDecl(p: P, d: A.Item & { kind: 'const' }, _pi: ProjectedItem): str
       out.push(`let ${snakeUpper(d.name)}: ${ty || 'Any'} = ${val ?? 'TODO()'}`);
       break;
     case 'haskell':
-      out.push(`${snakeLower(d.name)} :: ${ty || 'HSLVal'}`);
-      out.push(`${snakeLower(d.name)} = ${val ?? 'undefined'}`);
+      out.push(`${snakeLower(d.name)} :: ${haskellConstType(p, d)}`);
+      out.push(`${snakeLower(d.name)} = ${val ?? `error "dhv: ${d.name} 未翻译"`}`);
       break;
     case 'erlang':
       out.push(`-define(${snakeUpper(d.name)}, ${val ?? 'undefined'}).`);
@@ -3414,4 +3508,93 @@ function erlType(t: string): string {
 }
 function haskellField(struct: string, field: string): string {
   return `_f_${snakeLower(struct)}_${snakeLower(field)}`;
+}
+/**
+ * Haskell 模块名：文件 stem 的首字母大写形式。`Main` 要避开 —— module Main 里的
+ * `main` 被 GHC 当作程序入口，要求 `main :: IO t`；契约层投射的 `main` 是普通函数
+ * （如 `main :: Int64`），放在 Main 模块里必然类型检查失败。
+ */
+export function haskellModuleName(stem: string): string {
+  const cleaned = stem.replace(/\W/g, '');
+  const name = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  if (!name) return 'Hsl';
+  return name === 'Main' ? 'MainHsl' : name;
+}
+
+/**
+ * Objective-C 类型串：Objective-C 没有值语义的自定义类型 —— 结构体 / 枚举投射成
+ * NSObject 子类，签名与属性里必须是指针（`Action *`）。Option / Result / Box 在
+ * Objective-C 里没有对应容器，退化为内层类型。返回的 object 决定属性用 strong
+ * 还是 assign（标量属性上写 strong 是编译错误）。
+ */
+function objcType(p: P, ty?: A.HType): { text: string; object: boolean } {
+  if (!ty) return { text: 'id', object: true };
+  if (
+    ty.kind === 'path' &&
+    ['Option', 'Result', 'Box'].includes(ty.segs[0]!) &&
+    (ty.args?.length ?? 0) > 0
+  ) {
+    return objcType(p, ty.args![0]);
+  }
+  const head = ty.kind === 'path' ? ty.segs[0]! : '';
+  const mapped = (p.lang.types as Record<string, string | undefined>)[head];
+  if (ty.kind === 'path' && mapped === undefined) {
+    // 自定义类型（可能带泛型实参）：Objective-C 的类型层没有泛型用户类型 —— 指向
+    // 类本身，泛型实参见 HSL 源围栏
+    const name = ty.segs[ty.segs.length - 1]!;
+    return { text: `${name} *`, object: true };
+  }
+  const text = p.ty(ty);
+  return { text, object: text.includes('*') || text.trim() === 'id' };
+}
+
+/** 声明里引用的自定义类型名（需要 `@class` 前向声明；内建映射类型不算） */
+function objcCustomNames(p: P, types: (A.HType | undefined)[]): string[] {
+  const names = new Set<string>();
+  const walk = (ty?: A.HType): void => {
+    if (!ty) return;
+    if (ty.kind === 'path') {
+      const mapped = (p.lang.types as Record<string, string | undefined>)[ty.segs[0]!];
+      if (mapped === undefined) names.add(ty.segs[ty.segs.length - 1]!);
+      for (const a of ty.args ?? []) walk(a);
+      return;
+    }
+    if (ty.kind === 'ref' || ty.kind === 'paren') {
+      walk(ty.inner);
+      return;
+    }
+    if (ty.kind === 'tuple') for (const i of ty.items) walk(i);
+    if (ty.kind === 'array' || ty.kind === 'slice') walk(ty.elem);
+  };
+  for (const t of types) walk(t);
+  return [...names].sort();
+}
+
+/**
+ * 构造器位置的类型：含空格的类型应用（`Map k v` / `Maybe a` / `Either e t`）必须加括号，
+ * 否则每个空格都被当成下一个构造器实参（GHC 实测：`CallTool String Map String String`
+ * 把 Map 之后的两个参数并进 Action）。与 Rust 引擎 hs_arg_type 同规则。
+ */
+function haskellArgType(p: P, ty: A.HType | undefined): string {
+  if (!ty) return '()';
+  const t = p.ty(ty);
+  return /\s/.test(t) && !/^[([{]/.test(t) ? `(${t})` : t;
+}
+/** 顶层函数的完整签名（含返回类型；无返回值 = `()`） */
+function haskellFnSig(p: P, fn: A.FnDef): string {
+  const parts = fn.params.filter((x) => !x.self).map((x) => haskellArgType(p, x.ty));
+  parts.push(fn.ret ? p.ty(fn.ret) : '()');
+  return parts.join(' -> ');
+}
+/** 常量没有显式类型注解时的字面量类型（-Wall 的 -Wmissing-signatures 要求每个顶层绑定有签名） */
+function haskellConstType(p: P, d: A.Item & { kind: 'const' }): string {
+  if (d.ty) return p.ty(d.ty);
+  const e = d.value;
+  if (e.kind === 'lit') {
+    if (e.lit.t === 'str') return 'String';
+    if (e.lit.t === 'bool') return 'Bool';
+    if (e.lit.t === 'float') return 'Double';
+    if (e.lit.t === 'int') return 'Integer';
+  }
+  return 'Integer';
 }

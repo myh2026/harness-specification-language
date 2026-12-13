@@ -261,11 +261,12 @@ def build_runner(args: argparse.Namespace, *, locate: Which | None = None) -> Ru
         就绪的执行器。
     """
     base = dict(os.environ)
-    # 仓库自带的工具目录（uv 管理的 Python 工具 + bun 管理的 node 工具）
+    # 仓库自带的工具目录（uv 管理的 Python 工具 + bun 管理的 node 工具）。
+    # uv 的 venv 在 Windows 上是 .venv/Scripts、POSIX 上是 .venv/bin —— 只认 Scripts
+    # 会让 Linux / macOS 的 CI 拿不到仓库级工具目录，PATH 前缀整个空掉
+    venv_bin = REPO / ".venv" / ("Scripts" if IS_WINDOWS else "bin")
     prefix: list[Path] = [
-        p
-        for p in (REPO / ".venv" / "Scripts", REPO / "toolchain" / "node_modules" / ".bin")
-        if p.is_dir()
+        p for p in (venv_bin, REPO / "toolchain" / "node_modules" / ".bin") if p.is_dir()
     ]
     prefix += list(args.path or [])
     if args.tools_root:  # 工具链根：把已知的 bin 目录并入 PATH（shell 不必手工拼一长串）

@@ -278,6 +278,9 @@ def test_scaffolds_tool_configs(tmp_path: Path) -> None:
     assert "Use camelCase" in (tmp_path / "out" / "haskell" / ".hlint.yaml").read_text(
         encoding="utf-8"
     )
+    runner.scaffold("luacheck", group(tmp_path, "lua", ("a.lua",)))
+    luacheck = (tmp_path / "out" / "lua" / ".luacheckrc").read_text(encoding="utf-8")
+    assert "unused_args = false" in luacheck and '"111"' in luacheck
     runner.scaffold("groovylint", group(tmp_path, "groovy", ("a.groovy",)))
     assert "UnusedMethodParameter" in (
         tmp_path / "out" / "groovy" / ".groovylintrc.json"
@@ -372,13 +375,14 @@ def test_same_as_file_compares_stdout_with_the_artifact(tmp_path: Path, fake: Fa
 
 
 def test_container_mode_locates_and_runs_inside_the_box(tmp_path: Path, fake: Fake) -> None:
-    """--container：工具定位与检查命令都经 ``docker exec``（工作目录原样带入）。"""
+    """--container：工具定位与检查命令都经 ``docker exec``（工作目录原样带入、root 落盘）。"""
     box = engine.Container("hq", "docker")
     runner = Runner(spawn=fake, which=fake.which, container=box, env={"PATH": "/usr/bin"})
     fake.script["docker"] = (0, "/usr/bin/rubocop\n")
     assert runner.which("rubocop") == "/usr/bin/rubocop"
     argv, _, _ = fake.calls[-1]
-    assert argv[:4] == ["docker", "exec", "hq", "sh"]
+    # 镜像默认用户与 runner uid 不一致（crystal / opam），写挂载目录会被拒 —— 一律 -u root
+    assert argv[:6] == ["docker", "exec", "-u", "root", "hq", "sh"]
     fake.script["docker"] = (1, "")
     assert runner.which("rubocop") is None
     fake.script["docker"] = (0, "")
@@ -390,10 +394,10 @@ def test_container_mode_locates_and_runs_inside_the_box(tmp_path: Path, fake: Fa
     result = runner.check(art, check, tmp_path / "scratch")
     assert result.status == PASS
     run_argv = [c[0] for c in fake.calls if "-w" in c[0]][-1]
-    assert run_argv[:3] == ["docker", "exec", "-w"]
-    assert Path(run_argv[3]) == art.dir
-    assert run_argv[4:6] == ["-e", "HQ_FILE"]
-    assert run_argv[6] == "hq" and run_argv[7].endswith("rubocop")
+    assert run_argv[:5] == ["docker", "exec", "-u", "root", "-w"]
+    assert Path(run_argv[5]) == art.dir
+    assert run_argv[6:8] == ["-e", "HQ_FILE"]
+    assert run_argv[8] == "hq" and run_argv[9].endswith("rubocop")
     assert run_argv[-1] == art.files[0].as_posix()
     # 容器外的工作目录不参与：docker 客户端在仓库根运行
     assert Path([c[1] for c in fake.calls if "-w" in c[0]][-1]) == table.REPO
@@ -412,6 +416,7 @@ def test_shared_config_files_back_both_emit_and_check() -> None:
     for lang, check_id, path in (
         ("ruby", "rubocop", "toolchain/rubocop.generated.yml"),
         ("ocaml", "ocamlformat", "toolchain/ocamlformat.generated"),
+        ("swift", "swift-format", "toolchain/swift-format.generated.json"),
     ):
         assert (table.REPO / path).is_file(), path
         check = next(c for c in table.CHECKS[lang] if c.id == check_id)
@@ -465,10 +470,11 @@ def test_write_shims_forward_calls_into_the_container(tmp_path: Path) -> None:
     stdin_mode = (shims / "rubocop").read_text(encoding="utf-8")
     inplace = (shims / "fourmolu").read_text(encoding="utf-8")
     assert stdin_mode.startswith("#!/bin/sh\n")
-    # stdin 模式的格式化器靠 -i；工作目录与文件路径在容器内外是同一份（同路径挂载）
-    assert 'exec podman exec -i -w "$PWD" hq rubocop "$@"\n' in stdin_mode
+    # stdin 模式的格式化器靠 -i；工作目录与文件路径在容器内外是同一份（同路径挂载）；
+    # -u root：镜像默认用户写不进挂载目录（格式化器要原地改写产物）
+    assert 'exec podman exec -i -u root -w "$PWD" hq rubocop "$@"\n' in stdin_mode
     # inplace 模式的工具不读标准输入：调用方若继承了终端，垫片不能跟着等输入
-    assert 'exec podman exec -w "$PWD" hq fourmolu "$@" < /dev/null\n' in inplace
+    assert 'exec podman exec -u root -w "$PWD" hq fourmolu "$@" < /dev/null\n' in inplace
     assert "\r" not in stdin_mode and "\r" not in inplace
     assert not (shims / "stale").exists()
     if os.name != "nt":

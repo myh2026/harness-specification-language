@@ -386,7 +386,10 @@ export const LANGS: LangSpec[] = [
       HashMap: '[%K: %V]',
       HashSet: 'Set<%T>',
       Option: '%T?',
-      Result: 'Result<%T, %E>',
+      // Swift 的 Result<Success, Failure> 要求 Failure: Error —— HSL 的错误载荷是
+      // 任意类型（多为 String），不能直接当 Failure。`any Error` 是 Swift 里对
+      // 「任意错误」的忠实映射（String 不满足 Error 约束，swiftc 实测编译错误）
+      Result: 'Result<%T, any Error>',
       Box: '%T',
       unit: 'Void',
     }),

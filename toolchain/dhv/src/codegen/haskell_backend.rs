@@ -8,20 +8,45 @@
 //
 // struct  -> data（多字段，记录语法）/ newtype（单字段）/ data（unit）
 // enum    -> data <Name> = <V1> T … | <V2> …  deriving (Show, Eq)
-// trait   -> class <Name> <m> where（方法签名；self 形参 -> 类变量接收者）
+// trait   -> class <Name> <m> where（方法签名 + 默认实现 = 未翻译桩 —— 有默认实现时
+//            instance 不覆盖的方法不触发 -Wmissing-methods）
 // impl    -> instance <Trait> <Self> where（方法体为契约桩）
 // fn      -> 顶层签名 + `name = error "dhv: … 未翻译"`
 // const   -> 顶层签名 + 字面量值（非字面量初始化 -> error 桩）
 // graph   -> 注释脚手架（拓扑在 @dhv:hsl-mirror 源镜像里，不产出无意义的 main）
 //
-// 无 LANGUAGE pragma / module / import 前导：pragma 按需才加，产物里没有任何
-// 扩展语法；跨文件类型在 Haskell 里靠 module 导入，而契约桩不引用别的文件的
-// 类型，因此不生成 import（生成未使用的 import 会被 `ghc -Wall` 判为警告）。
+// 文件前导（围栏之外，file_preamble 输出）：`module <Stem> where` + 按需导入。
+// 模块头是必需的：没有它每个产物都是 module Main，多个 .hs 一起交给 ghc（--make）
+// 会撞名；stdlib 导入（Data.Int / Data.Word / Data.Map / Data.Set）与跨文件类型导入
+// 按「正文里真的出现的名字」生成 —— `ghc -Wall -Werror` 把未使用的导入判为错误，
+// 而 HSL 源镜像在注释里，扫用量时必须排除注释行。
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
-use crate::codegen::{CodegenBackend, CodegenContext};
+use crate::codegen::{CodegenBackend, CodegenContext, Projections};
 
 pub struct HaskellBackend;
+
+/// 当前生成文件的上下文（emit_item 不带目标路径，用线程局部传递）
+#[derive(Default, Clone)]
+struct FileCtx {
+    /// 本文件的物理路径（跨文件导入的排除基准）
+    target: String,
+    /// 本语言的投射登记表：项名 → 物理路径
+    homes: BTreeMap<String, String>,
+    /// emit_item 算好的文件前导（module + 导入），file_preamble 原样返回
+    preamble: String,
+}
+
+thread_local! {
+    static FILE_CTX: RefCell<FileCtx> = RefCell::new(FileCtx::default());
+}
+
+fn file_ctx() -> FileCtx {
+    FILE_CTX.with(|c| c.borrow().clone())
+}
 
 /// 未翻译标记的统一文案（与 dhv-ts decls.ts 的 contractThrow 同字面量）
 const STUB_HINT: &str = " 未翻译";
@@ -29,6 +54,30 @@ const STUB_HINT: &str = " 未翻译";
 impl CodegenBackend for HaskellBackend {
     fn lang(&self) -> &'static str {
         "haskell"
+    }
+
+    fn set_file_context(
+        &self,
+        target_path: &str,
+        projections: &Projections,
+        _data_enums: &BTreeSet<String>,
+    ) {
+        let homes = projections.get("haskell").cloned().unwrap_or_default();
+        FILE_CTX.with(|c| {
+            let mut c = c.borrow_mut();
+            c.target = target_path.to_string();
+            c.homes = homes;
+            c.preamble.clear();
+        });
+    }
+
+    fn file_preamble(&self, _ctx: &CodegenContext, target_path: &str) -> String {
+        let c = file_ctx();
+        if c.target == target_path {
+            c.preamble
+        } else {
+            String::new()
+        }
     }
 
     fn emit_item(&self, ctx: &CodegenContext, item: &Item) -> Result<String, String> {
@@ -56,8 +105,111 @@ impl CodegenBackend for HaskellBackend {
                 ))
             }
         }
+        let preamble = hs_preamble(&out, item);
+        FILE_CTX.with(|c| c.borrow_mut().preamble = preamble);
         Ok(out)
     }
+}
+
+/// 文件前导：`module <Stem> where` + 按需的 stdlib 导入 + 跨文件类型导入。
+///
+/// 用量判定只看正文（排除 `--` 注释行）：HSL 源镜像在注释里，注释里提到类型名
+/// 不构成导入理由 —— ghc -Wall -Werror 会把未使用的导入判为错误。
+fn hs_preamble(body: &str, item: &Item) -> String {
+    let c = file_ctx();
+    let stem = std::path::Path::new(&c.target)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Hsl".into());
+    let module = hs_module_name(&stem);
+
+    let code: String = body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let used = |name: &str| {
+        let needle = name.as_bytes();
+        code.match_indices(name).any(|(idx, _)| {
+            let before = idx == 0 || !is_ident_byte(code.as_bytes()[idx - 1]);
+            let after = idx + needle.len() >= code.len()
+                || !is_ident_byte(code.as_bytes()[idx + needle.len()]);
+            before && after
+        })
+    };
+
+    let mut imports: Vec<String> = Vec::new();
+    if used("Int64") {
+        imports.push("import Data.Int (Int64)".into());
+    }
+    // 逐个名字成行：只用到 Word32 时一并导入 Word64 会触发 -Wunused-imports
+    if used("Word32") {
+        imports.push("import Data.Word (Word32)".into());
+    }
+    if used("Word64") {
+        imports.push("import Data.Word (Word64)".into());
+    }
+    if used("Map") {
+        imports.push("import Data.Map (Map)".into());
+    }
+    if used("Set") {
+        imports.push("import Data.Set (Set)".into());
+    }
+
+    // 跨文件类型：本项引用、投射到另一个文件的类型 → `import <Mod> (A, B)`
+    let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for name in crate::codegen::type_refs(item) {
+        let Some(path) = c.homes.get(&name) else {
+            continue;
+        };
+        if *path == c.target || !used(&name) {
+            continue;
+        }
+        by_file.entry(path.clone()).or_default().insert(name);
+    }
+    for (path, names) in by_file {
+        let stem = std::path::Path::new(&path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let module = hs_module_name(&stem);
+        let list = names.into_iter().collect::<Vec<_>>().join(", ");
+        imports.push(format!("import {module} ({list})"));
+    }
+
+    // instance 文件豁免 -Worphans：契约层把 impl 单独投射成一个文件，类与类型的定义
+    // 天然在别的模块 —— 这是契约层的形态，不是可疑代码。pragma 必须在 module 之前
+    let mut out = String::new();
+    if matches!(item, Item::Impl(imp) if imp.trait_ty.is_some()) {
+        out.push_str("{-# OPTIONS_GHC -Wno-orphans #-}\n");
+    }
+    out.push_str(&format!("module {module} where\n"));
+    if !imports.is_empty() {
+        out.push('\n');
+        for line in imports {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// Haskell 模块名：文件 stem 的首字母大写形式。`Main` 要避开 —— module Main 里的
+/// `main` 被 GHC 当作程序入口，要求 `main :: IO t`；契约层投射的 `main` 是普通函数
+/// （如 `main :: Int64`），放在 Main 模块里必然类型检查失败。
+fn hs_module_name(stem: &str) -> String {
+    let cleaned = hs_type_name(&stem.replace(|ch: char| !ch.is_ascii_alphanumeric(), ""));
+    match cleaned.as_str() {
+        "" => "Hsl".into(),
+        "Main" => "MainHsl".into(),
+        _ => cleaned,
+    }
+}
+
+/// Haskell 标识符字符（`\w` 的子集：字母 / 数字 / `_` / `'`）
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'\''
 }
 
 // ──────────────────────────────────────────────────────
@@ -423,6 +575,7 @@ fn hs_trait(t: &TraitDef) -> String {
         match ti {
             TraitItem::FnSig(sig) => {
                 o.push_str(&hs_class_method(
+                    &name,
                     &var,
                     &sig.name.name,
                     &sig.params,
@@ -433,6 +586,7 @@ fn hs_trait(t: &TraitDef) -> String {
             // trait 默认实现回退契约桩：签名与行为都如实（普通实现仍需自己提供）
             TraitItem::Fn(f) => {
                 o.push_str(&hs_class_method(
+                    &name,
                     &var,
                     &f.name.name,
                     &f.params,
@@ -458,12 +612,23 @@ fn hs_trait(t: &TraitDef) -> String {
     o
 }
 
-/// 类方法签名：类变量作接收者（`generate :: a -> Prompt -> Either String String`）
-fn hs_class_method(var: &str, name: &str, params: &[Param], ret: Option<&Type>) -> String {
+/// 类方法签名 + 默认实现（如实抛未翻译）。有默认实现时，instance 不覆盖的方法
+/// 不会触发 -Wmissing-methods（-Wall 开启）—— 契约桩因此可编译。
+fn hs_class_method(
+    class: &str,
+    var: &str,
+    name: &str,
+    params: &[Param],
+    ret: Option<&Type>,
+) -> String {
     let mut parts = vec![var.to_string()];
     parts.extend(hs_param_types(params));
     parts.push(ret.map(hs_type).unwrap_or_else(|| "()".into()));
-    format!("  {} :: {}\n", hs_value_name(name), parts.join(" -> "))
+    let meth = hs_value_name(name);
+    format!(
+        "  {meth} :: {}\n  {meth} = error \"dhv: {class}.{meth} 默认实现未翻译\"\n",
+        parts.join(" -> ")
+    )
 }
 
 fn hs_fn(f: &FnDef) -> String {

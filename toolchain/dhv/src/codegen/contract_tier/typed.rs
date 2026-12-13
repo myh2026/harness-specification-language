@@ -24,8 +24,9 @@
 
 use super::{camel, capitalize, lower1, pattern_name, snake_lower, Cx, Emitted, FnLike};
 use crate::ast::{
-    ConstDef, EnumDef, ExprKind, FieldDef, GraphDef, GraphStmt, ImplDef, ImplItem, Item,
-    LiteralKind, ParamKind, Stmt, StructDef, StructKind, TraitDef, TraitItem, Type, TypeAliasDef,
+    ConstDef, EnumDef, ExprKind, FieldDef, GenericArg, GraphDef, GraphStmt, ImplDef, ImplItem,
+    Item, LiteralKind, ParamKind, Stmt, StructDef, StructKind, TraitDef, TraitItem, Type,
+    TypeAliasDef, TypeKind,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -146,7 +147,18 @@ fn preamble(cx: &Cx, item: &Item) -> String {
         }
         // 命名空间级不允许独立语句（只允许 Module / Class 声明）—— 整文件包进 Module
         "vb" => format!("Module {}\n\n", vb_module_name(&cx.stem)),
-        "objectivec" => String::from("#import <Foundation/Foundation.h>\n\n"),
+        "objectivec" => {
+            // 引用别的类的签名 / 属性只需要前向声明（指针成员）：@class 放在围栏之外
+            // 的文件前导里。Objective-C 的值语义只覆盖标量 —— 结构体 / 枚举都是
+            // NSObject 子类，签名里必须是指针（Action *）
+            let mut out = String::from("#import <Foundation/Foundation.h>\n");
+            let names = objc_custom_names(cx, item);
+            if !names.is_empty() {
+                out.push_str(&format!("\n@class {};\n", names.join(", ")));
+            }
+            out.push('\n');
+            out
+        }
         _ => String::new(),
     }
 }
@@ -213,6 +225,103 @@ fn vb_module_name(stem: &str) -> String {
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
         .collect();
     format!("Dhv{}", capitalize(&cleaned))
+}
+
+// ---------------------------------------------------------------------------
+// Objective-C 类型（与 decls.ts 的 objcType / objcCustomNames 同规则）
+// ---------------------------------------------------------------------------
+
+/// 类型表里有没有这个名字（内建映射类型 vs 自定义类型的分界）
+fn is_mapped_type(cx: &Cx, head: &str) -> bool {
+    crate::langs::type_map_for(cx.id())
+        .iter()
+        .any(|(key, _)| *key == head)
+}
+
+/// Objective-C 类型串 + 是否对象类型（决定属性用 strong 还是 assign）。
+/// 自定义类型（结构体 / 枚举投射成的 NSObject 子类）在签名里是指针；Option / Result /
+/// Box 在 Objective-C 没有对应容器，退化为内层类型。
+fn objc_type(cx: &Cx, ty: &Type) -> (String, bool) {
+    match &ty.kind {
+        TypeKind::Path(p) => {
+            let head = p
+                .path
+                .segments
+                .first()
+                .map(|s| s.name.as_str())
+                .unwrap_or_default();
+            if matches!(head, "Option" | "Result" | "Box") {
+                if let Some(GenericArg::Type(inner)) = p.generic_args.first() {
+                    return objc_type(cx, inner);
+                }
+            }
+            if !is_mapped_type(cx, head) {
+                let name = p
+                    .path
+                    .segments
+                    .last()
+                    .map(|s| s.name.as_str())
+                    .unwrap_or(head);
+                return (format!("{name} *"), true);
+            }
+            let text = cx.ty(ty);
+            let object = text.contains('*') || text.trim() == "id";
+            (text, object)
+        }
+        TypeKind::Ref { inner, .. } | TypeKind::Paren(inner) => objc_type(cx, inner),
+        _ => {
+            let text = cx.ty(ty);
+            let object = text.contains('*');
+            (text, object)
+        }
+    }
+}
+
+/// 声明引用的自定义类型名（需要 `@class` 前向声明；内建映射类型与标量不算）
+fn objc_custom_names(cx: &Cx, item: &Item) -> Vec<String> {
+    let mut names: Vec<String> = crate::codegen::type_refs(item)
+        .into_iter()
+        .filter(|name| {
+            name.chars().next().is_some_and(char::is_uppercase) && !is_mapped_type(cx, name)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 单个类型里引用的自定义类型名（struct 字段的前向声明用）
+fn objc_custom_names_of(cx: &Cx, ty: &Type) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_custom(cx, ty, &mut names);
+    names
+}
+
+fn collect_custom(cx: &Cx, ty: &Type, out: &mut Vec<String>) {
+    match &ty.kind {
+        TypeKind::Path(p) => {
+            let head = p
+                .path
+                .segments
+                .first()
+                .map(|s| s.name.as_str())
+                .unwrap_or_default();
+            if !is_mapped_type(cx, head) {
+                if let Some(last) = p.path.segments.last() {
+                    out.push(last.name.clone());
+                }
+            }
+            for arg in &p.generic_args {
+                if let GenericArg::Type(inner) = arg {
+                    collect_custom(cx, inner, out);
+                }
+            }
+        }
+        TypeKind::Ref { inner, .. } | TypeKind::Paren(inner) => collect_custom(cx, inner, out),
+        TypeKind::Tuple(items) => items.iter().for_each(|t| collect_custom(cx, t, out)),
+        TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => collect_custom(cx, elem, out),
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -325,12 +434,23 @@ fn struct_decl(cx: &Cx, d: &StructDef) -> Vec<String> {
             out
         }
         "objectivec" => {
-            let mut out = vec![format!("@interface {name} : NSObject")];
+            // 自定义类型是指针成员，先 @class 前向声明；标量属性用 assign
+            // （strong 用在标量上是编译错误 —— clang 实测）
+            let mut out: Vec<String> = Vec::new();
+            let mut fwd: Vec<String> = fields
+                .iter()
+                .flat_map(|(_, ty)| objc_custom_names_of(cx, ty))
+                .collect();
+            fwd.sort();
+            fwd.dedup();
+            if !fwd.is_empty() {
+                out.push(format!("@class {};", fwd.join(", ")));
+            }
+            out.push(format!("@interface {name} : NSObject"));
             for (field, ty) in &fields {
-                out.push(format!(
-                    "@property (nonatomic, strong) {} {field};",
-                    cx.ty(ty)
-                ));
+                let (text, object) = objc_type(cx, ty);
+                let attr = if object { "strong" } else { "assign" };
+                out.push(format!("@property (nonatomic, {attr}) {text} {field};"));
             }
             out.push("@end".to_string());
             out
@@ -662,14 +782,26 @@ fn fn_decl(cx: &Cx, f: &impl FnLike, self_type: Option<&str>) -> Vec<String> {
             ]
         }
         "objectivec" => {
-            let ret = ret.unwrap_or_else(|| "id".to_string());
-            let args = params
+            // 不加 static：契约函数在文件里没有调用点，-Wunused-function 在
+            // -Wall -Werror 下判错。自定义类型形参 / 返回值是指针（Action *）。
+            let (ret, _) = match f.ret() {
+                Some(ty) => objc_type(cx, ty),
+                None => ("void".to_string(), false),
+            };
+            let args = f
+                .params()
                 .iter()
-                .map(|(param, ty)| format!("{ty} {param}"))
+                .filter_map(|param| match &param.kind {
+                    ParamKind::Pattern(pat) => {
+                        let pname = pattern_name(pat).unwrap_or_else(|| "arg".into());
+                        Some(format!("{} {pname}", objc_type(cx, &param.ty).0))
+                    }
+                    ParamKind::Self_(_) => None,
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             vec![
-                format!("static {ret} {name}({args}) {{"),
+                format!("{ret} {name}({args}) {{"),
                 cx.unimpl("    ", &what, None),
                 "}".to_string(),
             ]
@@ -1068,10 +1200,32 @@ mod tests {
             emitted.body,
             "@interface Prompt : NSObject\n@property (nonatomic, strong) NSString * system;\n@end"
         );
-        let f = fn_item("clamp", vec![param("lo", "i64")], Some(path_ty("i64")));
+        // 标量属性用 assign（strong 用在标量上是编译错误）；自定义类型字段是指针 +
+        // @class 前向声明
+        let item = struct_item(
+            "Token",
+            vec![field("ok", "bool"), field("action", "Action")],
+        );
+        let text = body_of("objectivec", &item);
+        assert!(text.contains("@class Action;"), "{text}");
+        assert!(
+            text.contains("@property (nonatomic, assign) BOOL ok;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("@property (nonatomic, strong) Action * action;"),
+            "{text}"
+        );
+        // 函数：不加 static（-Wall -Werror 的 -Wunused-function）；自定义类型形参 / 返回值
+        // 是指针
+        let f = fn_item(
+            "clamp",
+            vec![param("lo", "i64"), param("action", "Action")],
+            Some(path_ty("i64")),
+        );
         let text = body_of("objectivec", &f);
         assert!(
-            text.starts_with("static int64_t clamp(int64_t lo) {"),
+            text.starts_with("int64_t clamp(int64_t lo, Action * action) {"),
             "{text}"
         );
         assert!(

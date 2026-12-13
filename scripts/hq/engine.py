@@ -34,11 +34,13 @@ RUN_GRACE_SECONDS = 30
 FORMATTERS_TSV = REPO / "toolchain" / "dhv-ts" / "src" / "backends" / "formatters.tsv"
 # 容器转发垫片：仓库以同一路径挂进容器，所以文件路径与工作目录在容器内外一致。
 # {flags}：stdin 模式的格式化器（rubocop / perltidy …）靠 -i 把标准输入送进去；inplace
-# 模式的工具不读标准输入，显式接 /dev/null —— 否则调用方若继承了终端，垫片会一直等输入
+# 模式的工具不读标准输入，显式接 /dev/null —— 否则调用方若继承了终端，垫片会一直等输入。
+# -u root：镜像的默认用户（crystal / opam …）与 runner 用户 uid 不一致，写不进挂载进来
+# 的仓库目录（格式化器要原地改写产物）—— 容器内写文件一律以 root 做，收尾步骤归还属主
 SHIM_TEMPLATE = (
     "#!/bin/sh\n"
-    "# hq 容器垫片：{tool} 的调用原样送进容器 {name}（工作目录透传）\n"
-    'exec {docker} exec {flags}-w "$PWD" {name} {tool} "$@"{stdin}\n'
+    "# hq 容器垫片：{tool} 的调用原样送进容器 {name}（工作目录透传，以 root 落盘）\n"
+    'exec {docker} exec {flags}-u root -w "$PWD" {name} {tool} "$@"{stdin}\n'
 )
 LANES: dict[str, tuple[str, ...]] = {
     # 引擎车道 → emit 命令模板（{entry} 入口 .hsl，{out} 产物目录，{dhv} dhv 可执行文件）
@@ -365,7 +367,8 @@ class Runner:
     def _which_in(self, box: Container, name: str) -> str | None:
         """在容器内定位程序（``command -v``）；找不到或探测本身失败都算缺席."""
         code, output = self.run(
-            [box.program, "exec", box.name, "sh", "-c", "command -v $1", "sh", name], REPO
+            [box.program, "exec", "-u", "root", box.name, "sh", "-c", "command -v $1", "sh", name],
+            REPO,
         )
         hit = output.strip().splitlines()[-1] if output.strip() else ""
         return hit if code == 0 and hit else None
@@ -472,7 +475,7 @@ class Runner:
 
         Args:
             kind: 脚手架名（``cargo-lib`` / ``go-mod`` / ``tsconfig`` /
-                ``csproj`` / ``fsproj`` / ``vbproj``）。
+                ``csproj`` / ``fsproj`` / ``vbproj`` / ``hlint`` / ``luacheck`` …）。
             group: 产物分组。
         """
         group.dir.mkdir(parents=True, exist_ok=True)
@@ -614,6 +617,17 @@ class Runner:
             # Use camelCase 对「逐字镜像」的生成物没有意义，其余建议全开
             (group.dir / ".hlint.yaml").write_text(
                 '- ignore: {name: "Use camelCase"}\n',
+                encoding="utf-8",
+            )
+        elif kind == "luacheck":
+            # 生成物的模块形态是「顶层全局表 + 全局函数」（Lua 没有 export 语法），
+            # 桩函数的签名形参按 HSL 源逐一保留。三条告警对生成物没有意义，其余全开：
+            #   111 setting non-standard global variable —— 顶层 `Action = {}` 就是模块面
+            #   113 accessing undefined variable —— 跨文件引用的全局在上述约定下才存在
+            #   212 unused argument —— 桩体不读形参（签名保真优先）
+            # std = "max"：不锁 Lua 版本（镜像可能是 5.4，Debian 的 luacheck 未必认识）
+            (group.dir / ".luacheckrc").write_text(
+                'std = "max"\nunused_args = false\nignore = { "111", "113" }\n',
                 encoding="utf-8",
             )
         elif kind == "perlcritic":
@@ -814,7 +828,9 @@ class Runner:
         if box is None:
             return self.run(argv, cwd, extra_env)
         forwarded = [flag for key in extra_env for flag in ("-e", key)]
-        return self.run([box.program, "exec", "-w", str(cwd), *forwarded, box.name, *argv], REPO)
+        return self.run(
+            [box.program, "exec", "-u", "root", "-w", str(cwd), *forwarded, box.name, *argv], REPO
+        )
 
     def check_group(self, group: Group, scratch: Path) -> list[Result]:
         """对一个产物分组执行该语言的检查（``checks`` 筛选生效时只跑选中的）.
