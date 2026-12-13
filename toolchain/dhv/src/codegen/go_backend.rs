@@ -1922,9 +1922,7 @@ fn go_pattern_cond(
             }
             (Some(format!("_ = {}", scrut)), binds)
         }
-        PatternKind::Struct {
-            fields, path: _, ..
-        } => {
+        PatternKind::Struct { fields, .. } => {
             let mut binds = Vec::new();
             for f in fields {
                 let field = export_capitalize(&f.name.name);

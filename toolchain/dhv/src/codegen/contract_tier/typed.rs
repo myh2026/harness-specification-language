@@ -746,9 +746,15 @@ fn fn_decl(cx: &Cx, f: &impl FnLike, self_type: Option<&str>) -> Vec<String> {
                 cx.unimpl("  ", &what, None),
             ]
         }
-        // Crystal 是 end 结尾的块语言：花括号函数体是语法错误（crystal build 实测）
+        // Crystal 是 end 结尾的块语言：花括号函数体是语法错误（crystal build 实测）。
+        // 类型限定必须写成 `name : Type`（冒号前要有空格，crystal 解析器硬性要求）
         "crystal" => {
             let ret = ret.map_or_else(String::new, |t| format!(" : {t}"));
+            let args = params
+                .iter()
+                .map(|(param, ty)| format!("{param} : {ty}"))
+                .collect::<Vec<_>>()
+                .join(", ");
             vec![
                 format!("def {name}({args}){ret}"),
                 cx.unimpl("  ", &what, None),
@@ -1135,11 +1141,11 @@ mod tests {
         });
         let text = body_of("crystal", &trait_item);
         assert_eq!(text, "module Worker\n  abstract def work(input)\nend");
-        // 函数体是 end 块，缩进 2 空格（crystal tool format 口径）
+        // 函数体是 end 块，缩进 2 空格（crystal tool format 口径）；类型限定冒号前有空格
         let f = fn_item("clamp", vec![param("lo", "i64")], Some(path_ty("i64")));
         let text = body_of("crystal", &f);
         assert!(
-            text.starts_with("def clamp(lo: Int64) : Int64\n  raise \""),
+            text.starts_with("def clamp(lo : Int64) : Int64\n  raise \""),
             "{text}"
         );
         assert!(text.ends_with("\nend"), "{text}");

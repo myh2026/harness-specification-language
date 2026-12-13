@@ -14,7 +14,7 @@ fn raw_string_probe() {
         match r {
             Ok(p) => println!(
                 "{label}: OK consumed {:?}",
-                p.clone().last().map(|q| q.as_str().to_string())
+                p.clone().next_back().map(|q| q.as_str().to_string())
             ),
             Err(e) => println!("{label}: ERR {e:?}"),
         }

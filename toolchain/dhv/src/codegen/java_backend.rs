@@ -1782,12 +1782,7 @@ fn emit_expr_java(expr: &Expr, indent: usize) -> String {
             }
             out
         }
-        ExprKind::Closure {
-            params,
-            body,
-            ret: _,
-            ..
-        } => {
+        ExprKind::Closure { params, body, .. } => {
             let param_strs: Vec<String> = params
                 .iter()
                 .map(|p| match &p.kind {

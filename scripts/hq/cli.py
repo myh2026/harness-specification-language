@@ -143,6 +143,29 @@ def work_root(args: argparse.Namespace) -> Path:
     return args.work or REPO / ".hsl-runs" / "hq-matrix"
 
 
+def seed_ocamlformat(work: Path) -> Path | None:
+    """把仓库里的 ocamlformat 口径复制成工作根的 ``.ocamlformat``.
+
+    ocamlformat 只从 ``.ocamlformat`` 文件读配置（``--config`` 是 ``k=v`` 覆盖、
+    不是配置文件路径），并且按输入文件向上查找。产物都落在工作根之下，所以把这份
+    配置放在工作根，emit 的自动格式化与矩阵检查就共用同一口径。仓库里不叫
+    ``.ocamlformat``：避免它被当成整个 toolchain 目录树的隐式配置。
+
+    Args:
+        work: 矩阵工作根目录。
+
+    Returns:
+        写出的配置文件路径；源文件不存在时返回 ``None``。
+    """
+    source = REPO / "toolchain" / "ocamlformat.generated"
+    if not source.is_file():
+        return None
+    work.mkdir(parents=True, exist_ok=True)
+    target = work / ".ocamlformat"
+    target.write_bytes(source.read_bytes())
+    return target
+
+
 def build_parser() -> argparse.ArgumentParser:
     """构造参数解析器.
 
@@ -356,6 +379,7 @@ def run(args: argparse.Namespace, runner: Runner, lines: list[str] | None = None
     """
     emit: Callable[[str], object] = print if lines is None else lines.append
     work = work_root(args)
+    seed_ocamlformat(work)
     scratch = work / "scratch"
     groups, errors = collect_groups(args, runner, work=work, langs=set(args.lang or LANGS))
     results = [r for group in groups for r in runner.check_group(group, scratch)]

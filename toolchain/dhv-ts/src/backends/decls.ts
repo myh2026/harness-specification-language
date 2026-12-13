@@ -257,6 +257,9 @@ function typedParam(p: P, name: string, ty: A.HType): string {
     case 'scala':
       // 类型后置冒号语法：fun f(x: T) / func f(x: T) / def f(x: T)
       return `${name}: ${p.ty(ty)}`;
+    case 'crystal':
+      // crystal 的解析器要求冒号前有空格：def f(x : T)
+      return `${name} : ${p.ty(ty)}`;
     case 'php':
       return `${p.ty(ty)} $${name}`;
     case 'powershell': {

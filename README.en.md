@@ -198,8 +198,10 @@ git config hsl.tools     D:/path/to/jar-phar-root       # HSL_HQ_TOOLS (jar / ph
   [tests/hq-baseline.json](tests/hq-baseline.json) — any new failure is red;
 - Emit formatting and matrix checks share the same configuration files (e.g.
   [toolchain/rubocop.generated.yml](toolchain/rubocop.generated.yml),
-  [toolchain/ocamlformat.generated](toolchain/ocamlformat.generated)), so "emit already
-  formatted" and "check fails" cannot coexist;
+  [toolchain/swift-format.generated.json](toolchain/swift-format.generated.json); the OCaml
+  settings live in [toolchain/ocamlformat.generated](toolchain/ocamlformat.generated), which the
+  matrix copies to `.ocamlformat` at the work root — ocamlformat only reads that file name), so
+  "emit already formatted" and "check fails" cannot coexist;
 - Every check the baseline marks as not installable locally has a lane that covers it
   ([language-containers.yml](.github/workflows/language-containers.yml): on PRs touching the
   generators or the matrix, manually, and weekly; verdicts use `--strict`):

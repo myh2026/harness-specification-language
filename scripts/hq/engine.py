@@ -621,13 +621,18 @@ class Runner:
             )
         elif kind == "luacheck":
             # 生成物的模块形态是「顶层全局表 + 全局函数」（Lua 没有 export 语法），
-            # 桩函数的签名形参按 HSL 源逐一保留。三条告警对生成物没有意义，其余全开：
+            # 桩函数的签名形参按 HSL 源逐一保留。这几条告警对生成物没有意义，其余全开：
             #   111 setting non-standard global variable —— 顶层 `Action = {}` 就是模块面
+            #   112 mutating non-standard global variable —— `Prompt.__index = Prompt` 同类
             #   113 accessing undefined variable —— 跨文件引用的全局在上述约定下才存在
             #   212 unused argument —— 桩体不读形参（签名保真优先）
-            # std = "max"：不锁 Lua 版本（镜像可能是 5.4，Debian 的 luacheck 未必认识）
+            # max_line_length 140：生成物头部的「逻辑源 / 能力级」注释行固定较长，且
+            # 注释不参与 StyLua 折行（luacheck 默认 120 会把这些行判成告警）
             (group.dir / ".luacheckrc").write_text(
-                'std = "max"\nunused_args = false\nignore = { "111", "113" }\n',
+                'std = "max"\n'
+                "max_line_length = 140\n"
+                "unused_args = false\n"
+                'ignore = { "111", "112", "113" }\n',
                 encoding="utf-8",
             )
         elif kind == "perlcritic":

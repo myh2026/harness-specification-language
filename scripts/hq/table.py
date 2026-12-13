@@ -519,11 +519,13 @@ def _checks() -> dict[str, tuple[Check, ...]]:
             _c("ghc", "compile", "ghc -fno-code -Wall -Werror {files}"),
         ),
         "ocaml": (
-            # 口径与 emit 时的自动格式化同一份配置（formatters.tsv 的 ocaml 行）
+            # 口径与 emit 时的自动格式化同一份 .ocamlformat（矩阵把
+            # toolchain/ocamlformat.generated 复制到工作根，ocamlformat 向上查找命中）；
+            # --enable-outside-detected-project：产物目录不在 ocaml 工程里也读配置
             _c(
                 "ocamlformat",
                 "format",
-                "ocamlformat --config {repo}/toolchain/ocamlformat.generated --check {files}",
+                "ocamlformat --enable-outside-detected-project --check {files}",
             ),
             _c("ocamlc", "compile", "ocamlc -c -I {dir} {files}"),
         ),

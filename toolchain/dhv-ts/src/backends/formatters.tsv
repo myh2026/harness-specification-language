@@ -60,9 +60,11 @@ groovy	inplace	npm-groovy-lint	npm-groovy-lint	--fix	--no-insight	{file}
 elixir	inplace	mix format	mix	format	{file}
 erlang	inplace	erlfmt	erlfmt	-w	{file}
 haskell	inplace	fourmolu	fourmolu	-i	{file}
-# 配置与矩阵的 ocamlformat 检查共用 toolchain/ocamlformat.generated（两边必须同一口径）；
-# 放在仓库里而不是 {tools}：容器车道里没有 HSL_HQ_TOOLS，产物会被留在「未格式化」
-ocaml	inplace	ocamlformat	ocamlformat	--config	{repo}/toolchain/ocamlformat.generated	-i	{file}
+# ocamlformat 只从 .ocamlformat 文件读配置（`--config` 是 key=value 覆盖，不是配置文件
+# 路径）：矩阵把 toolchain/ocamlformat.generated 复制成工作根的 .ocamlformat，产物在
+# 工作根之下就会被它按「向上查找」命中 —— emit 与检查因此同一口径。
+# --enable-outside-detected-project：产物目录不在任何 ocaml/dune 工程里时也读配置
+ocaml	inplace	ocamlformat	ocamlformat	--enable-outside-detected-project	-i	{file}
 fsharp	inplace	fantomas	fantomas	{file}
 zig	inplace	zig fmt	zig	fmt	{file}
 nim	inplace	nimpretty	nimpretty	{file}

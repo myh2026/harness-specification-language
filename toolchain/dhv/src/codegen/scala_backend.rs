@@ -708,7 +708,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
                         "println()".into()
                     } else if args.len() == 1 {
                         if let ExprKind::Literal(lit) = &args[0].kind {
-                            if let LiteralKind::Str { value: _, .. } = &lit.kind {
+                            if let LiteralKind::Str { .. } = &lit.kind {
                                 // println!("text") -> println("text")
                                 return format!("println({})", sc_literal(lit));
                             }
@@ -950,12 +950,7 @@ pub fn emit_expr_sc(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}}}\n", ind));
             o
         }
-        ExprKind::Closure {
-            params,
-            body,
-            ret: _,
-            ..
-        } => {
+        ExprKind::Closure { params, body, .. } => {
             let ps: Vec<String> = params
                 .iter()
                 .filter_map(|p| match &p.kind {

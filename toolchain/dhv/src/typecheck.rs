@@ -2311,10 +2311,8 @@ impl TypeChecker {
                     _ => {
                         if self.structs.contains(head) {
                             Shape::Struct(head.to_string())
-                        } else if let Some(orig) = self.enum_orig(head) {
-                            Shape::Enum(orig)
                         } else {
-                            return None;
+                            Shape::Enum(self.enum_orig(head)?)
                         }
                     }
                 })
@@ -2479,7 +2477,7 @@ impl TypeChecker {
                     });
                 }
                 // 位运算 / 移位：仅两侧 int 可判
-                Some(Shape::Int).filter(|_| l == r && l == Some(Shape::Int))
+                (l == r && l == Some(Shape::Int)).then_some(Shape::Int)
             }
             ExprKind::Macro { path, .. } => match path.last().name.as_str() {
                 "format" => Some(Shape::Str),

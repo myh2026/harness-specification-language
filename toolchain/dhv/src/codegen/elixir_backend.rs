@@ -1210,12 +1210,7 @@ pub fn emit_expr_ex(expr: &Expr, indent: usize) -> String {
             o.push_str(&format!("{}loop_body()\n", ind));
             o
         }
-        ExprKind::Closure {
-            params,
-            body,
-            ret: _,
-            ..
-        } => {
+        ExprKind::Closure { params, body, .. } => {
             let ps: Vec<String> = params
                 .iter()
                 .filter_map(|p| match &p.kind {

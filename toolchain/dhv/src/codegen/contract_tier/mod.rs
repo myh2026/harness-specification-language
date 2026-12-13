@@ -571,6 +571,8 @@ pub(crate) fn typed_param(cx: &Cx, name: &str, ty: &Type) -> String {
         "java" | "csharp" | "dart" | "groovy" => format!("{t} {name}"),
         // 类型后置冒号语法：fun f(x: T) / func f(x: T) / def f(x: T)
         "kotlin" | "swift" | "scala" => format!("{name}: {t}"),
+        // crystal 的解析器要求冒号前有空格：def f(x : T)
+        "crystal" => format!("{name} : {t}"),
         "php" => format!("{t} ${name}"),
         "powershell" => {
             // 类型约束必须加方括号（[long]$x）：typrint 对内建标量已带括号，用户类型不带

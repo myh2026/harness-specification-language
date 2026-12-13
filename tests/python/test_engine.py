@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import Fake
-from hq import engine, table
+from hq import cli, engine, table
 from hq.engine import FAIL, MISSING, PASS, Group, Runner, cache_env, fill, group_files, tool_env
 from hq.table import Check, parse_formatters
 
@@ -280,7 +280,10 @@ def test_scaffolds_tool_configs(tmp_path: Path) -> None:
     )
     runner.scaffold("luacheck", group(tmp_path, "lua", ("a.lua",)))
     luacheck = (tmp_path / "out" / "lua" / ".luacheckrc").read_text(encoding="utf-8")
-    assert "unused_args = false" in luacheck and '"111"' in luacheck
+    # 111 定义 / 112 改写 / 113 访问非标准全局：全局表形态的固有告警；行宽放宽到 140
+    # （生成物头部注释行固定较长，注释不参与 StyLua 折行）
+    for fragment in ("unused_args = false", '"111"', '"112"', '"113"', "max_line_length = 140"):
+        assert fragment in luacheck, fragment
     runner.scaffold("groovylint", group(tmp_path, "groovy", ("a.groovy",)))
     assert "UnusedMethodParameter" in (
         tmp_path / "out" / "groovy" / ".groovylintrc.json"
@@ -415,7 +418,6 @@ def test_shared_config_files_back_both_emit_and_check() -> None:
     formatters = parse_formatters(engine.FORMATTERS_TSV.read_text("utf-8"))
     for lang, check_id, path in (
         ("ruby", "rubocop", "toolchain/rubocop.generated.yml"),
-        ("ocaml", "ocamlformat", "toolchain/ocamlformat.generated"),
         ("swift", "swift-format", "toolchain/swift-format.generated.json"),
     ):
         assert (table.REPO / path).is_file(), path
@@ -426,6 +428,34 @@ def test_shared_config_files_back_both_emit_and_check() -> None:
         assert check.argv[0] == formatters[lang].argv[0]
         assert shared in check.argv
         assert formatters[lang].argv[0] == check.argv[0] and shared in formatters[lang].argv
+
+
+def test_ocamlformat_config_is_seeded_into_the_work_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ocamlformat 只从 .ocamlformat 读配置：矩阵把它种到工作根，emit 与检查同一口径."""
+    work = tmp_path / "work"
+    seeded = cli.seed_ocamlformat(work)
+    assert seeded == work / ".ocamlformat"
+    source = (table.REPO / "toolchain/ocamlformat.generated").read_text(encoding="utf-8")
+    assert seeded is not None and seeded.read_text(encoding="utf-8") == source
+    # 注释必须是 `#` 行：ocamlformat 的配置解析器按 `=` 切分，`(* … *)` 会被当成选项名。
+    # 非注释行只能是 key = value（每行一个设置）
+    settings = [
+        line.strip()
+        for line in source.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert settings == ["profile = default", "margin = 100"]
+    # emit 与检查都带「不在工程里也读配置」的开关，且都不再传 `--config`（它不是文件参数）
+    check = next(c for c in table.CHECKS["ocaml"] if c.id == "ocamlformat")
+    formatters = parse_formatters(engine.FORMATTERS_TSV.read_text("utf-8"))
+    for argv in (check.argv, formatters["ocaml"].argv):
+        assert "--enable-outside-detected-project" in argv
+        assert "--config" not in argv
+    # 仓库里没有这份口径源时如实返回 None（不凭空造配置）
+    monkeypatch.setattr(cli, "REPO", tmp_path)
+    assert cli.seed_ocamlformat(tmp_path / "work2") is None
 
 
 def test_formatter_specs_read_the_shared_table() -> None:

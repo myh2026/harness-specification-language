@@ -668,8 +668,12 @@ pub fn format_all(files: &[(PathBuf, String)], table: &FormatTable) -> Vec<Forma
     outcomes.resize_with(files.len(), || None);
     let timeout = format_timeout();
     let next = AtomicUsize::new(0);
-    // 格式化器及其守护进程不得继承 dhv 自己的标准句柄（见 StdHandleSeal）
+    // 格式化器及其守护进程不得继承 dhv 自己的标准句柄（见 StdHandleSeal）。
+    // Windows 上必须把守卫绑到作用域末尾（Drop 时还原句柄）；POSIX 上该函数无返回值
+    #[cfg(windows)]
     let _seal = seal_std_handles();
+    #[cfg(not(windows))]
+    seal_std_handles();
     let jobs = format_jobs().min(files.len()).max(1);
     let slots = std::sync::Mutex::new(&mut outcomes);
     std::thread::scope(|scope| {

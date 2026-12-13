@@ -168,6 +168,20 @@ sentry 项目 579 行 `LANG-NOTES` 的实测清单（真实写 harness 踩出来
   失败详情直接进 job 日志。
 - **测试**：pytest 补 `.luacheckrc` 脚手架、Swift 配置单源、容器 root 落盘（`docker exec`
   参数逐位断言）。
+- **容器车道第二轮（11 个 job 里 8 个转绿）**，剩余三项的根因都在「工具的真实 CLI 语义」：
+  - **ocamlformat**：`--config` 不是配置文件参数，而是 `key=value` 覆盖列表（传路径直接
+    「missing a '=' separator」）；配置文件只能是 `.ocamlformat`，按输入文件向上查找。
+    矩阵改为把 `toolchain/ocamlformat.generated` 复制成工作根的 `.ocamlformat`，emit 与
+    检查都带 `--enable-outside-detected-project`；配置里的注释同时改成 `#` 行
+    （ocamlformat 的解析器按 `=` 切分，`(* … *)` 会被当成选项名）。
+  - **Crystal**：类型限定必须写 `name : Type`（冒号前有空格）；此前函数形参按 `name: T`
+    投射，`crystal build` / `crystal tool format` 都在第一处报语法错。
+  - **Lua**：luacheck 还会报 112（改写非标准全局，`Prompt.__index = Prompt`）与行宽
+    （生成物头部注释行固定较长且注释不参与折行）—— 脚手架补 112 与
+    `max_line_length = 140`。
+- **CI 质量 job**：Rust 1.100 的 clippy 新增 `unneeded_wildcard_pattern` 等判定，旧代码 12
+  处被判错（9 处 `field: _, ..` 冗余模式、`let _seal = ()` 单元绑定、可改 `?` 的块、
+  `Some(x).filter(|_| …)`）—— 全部按 lint 建议改写，行为不变。
 
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 

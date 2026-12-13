@@ -306,7 +306,9 @@ git config hsl.tools     D:/path/to/jar-phar-root       # HSL_HQ_TOOLS（jar / p
 - 检查表只有一份（[scripts/hq/table.py](scripts/hq/table.py)）；工具缺席如实记为 `missing`，
   由棘轮基线 [tests/hq-baseline.json](tests/hq-baseline.json) 记录，新失败一律红灯；
 - 生成物的格式化口径与检查口径共用同一份配置（如 [toolchain/rubocop.generated.yml](toolchain/rubocop.generated.yml)、
-  [toolchain/ocamlformat.generated](toolchain/ocamlformat.generated)），避免「emit 已格式化」与「检查不过」并存；
+  [toolchain/swift-format.generated.json](toolchain/swift-format.generated.json)；ocaml 的口径在
+  [toolchain/ocamlformat.generated](toolchain/ocamlformat.generated)，矩阵把它复制成工作根的
+  `.ocamlformat` —— ocamlformat 只从该文件名读配置），避免「emit 已格式化」与「检查不过」并存；
 - 基线里本机装不上的每一项检查都有车道覆盖（[language-containers.yml](.github/workflows/language-containers.yml)，
   动到生成器 / 矩阵的 PR、手动、每周一各跑一次，判定用 `--strict`）：
 

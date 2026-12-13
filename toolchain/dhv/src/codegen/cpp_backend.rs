@@ -576,9 +576,7 @@ fn cpp_type(ty: &Type) -> String {
                 other => cpp_ident(other),
             }
         }
-        TypeKind::Ref {
-            inner, mutable: _, ..
-        } => cpp_type(inner),
+        TypeKind::Ref { inner, .. } => cpp_type(inner),
         TypeKind::Tuple(elems) => {
             format!(
                 "std::tuple<{}>",
