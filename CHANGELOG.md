@@ -212,6 +212,12 @@ sentry 项目 579 行 `LANG-NOTES` 的实测清单（真实写 harness 踩出来
     E0001）；dhv-ts 的 `macroFmtString` 只认 string / str。两边都接受 rawstr 后双引擎一致。
 - **回归**：run-all 新增「转义与借用」组 —— 双引擎 emit 后**真跑**生成的 python，与 interp
   语义逐字节比对；java / csharp / typescript 的字面量形态另做断言。
+- **每日定时任务连红 5 天（issue #51）**：`scheduled-tests.yml` 的 backends-demo 步骤里写死了
+  投射文件数（214），语料加了 3 条投射后没人同步那个数 —— 38 后端校验本身全绿，却因数量
+  断言失败每天建单；而这道断言只在定时任务里跑，PR 的 CI 不跑，所以合并时没拦住。
+  修：魔数换成可推导的不变量（`verify_backends.ts` 第 5 项：`project{}` 的每条显式投射声明
+  在 manifest 里恰好有一个同路径产物，声明用真实解析器数）；每日 / 每季 / PR 三条车道
+  共用同一脚本 —— nova 静态检查 + backends-demo 投射校验进 `ci.yml`，过期即拦。
 
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 

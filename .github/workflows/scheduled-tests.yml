@@ -75,18 +75,15 @@ jobs:
           assert run['ok'] is True, run
           print('  ok: dsh 剧本端到端 run.ok=True')
           PYEOF
-      - name: backends-demo — 38 后端投射 + 全量覆盖校验
+      - name: backends-demo — 38 后端投射 + 全量覆盖校验 + 数量守恒
         working-directory: toolchain
+        # 第二个参数是入口源文件：verify_backends 据此断言「project{} 的每条投射声明
+        # 恰好一个产物」。此前这里写死 214，语料加投射后没人同步 —— main 的每日任务
+        # 连红 5 天而 38 后端校验本身全绿（issue #51）。
         run: |
           rm -rf /tmp/bd
           bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/bd
-          bun tests/verify_backends.ts /tmp/bd
-          python3 - <<'PYEOF'
-          import json
-          m = json.load(open('/tmp/bd/manifest.json'))
-          assert len(m['files']) == 214, f"投射文件数应为 214，实得 {len(m['files'])}"
-          print('  ok: 214 文件（数量守恒断言）')
-          PYEOF
+          bun tests/verify_backends.ts /tmp/bd examples/backends-demo/agent.hsl
 
   # ── 3. IDE 扩展（VSCode）发布级校验 ──────────────────────────────────
   ide-validate:
