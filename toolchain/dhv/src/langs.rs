@@ -2,14 +2,19 @@
 // dhv/src/langs.rs — 后端语言注册表（BNF v1.5 §5.2 · dhv 端实际能力）
 // ----------------------------------------------------------------------------
 // 32 编程语言 + 6 静态格式 = 38 后端。
-// 能力分级（诚实边界 · v0.2.66 口径澄清）：
+// 能力分级（诚实边界 · v0.2.66 口径澄清；v0.2.73 按本端后端的实际行为校正）：
 // 能力级是「每端工具链」的属性 —— dhv-ts/src/backends/registry.ts 是规范基线
-// （full 3 · logic 3 · contract 26 · raw 6），本端（dhv）对 9 种语言配有专属
-// 后端做函数体级翻译，能力是基线的超集。manifest 如实报告本端实际产物：
-//   full    (3)  —— 活体语句翻译（函数体真实转译）：python / typescript / javascript
-//   logic   (12) —— 语句子集翻译（专属后端）：rust / go / cpp / java / csharp / kotlin / swift / scala / dart / elixir / haskell / ruby
-//   contract(17) —— 类型契约投射（通用后端，函数体围栏内嵌 HSL 原文）
+// （full 3 · logic 3 · contract 26 · raw 6），本端（dhv）配有专属后端做函数体级翻译的语言
+// 是自己的一组，以本表为准。此前本表虚高：javascript 记 full 但本端没有 javascript 后端
+// （走通用契约层）；swift / scala / elixir / ruby 记 logic 但同样走通用契约层；dart / haskell /
+// kotlin 记 logic 但专属后端只翻译类型与签名、函数体是桩（kotlin_backend.rs 的文件头注释写着
+// 「full function body translation」，实测连 `a + b` 都落 TODO 桩 —— 以产物为准）。
+//   full    (2)  —— 活体语句翻译（函数体真实转译）：python / typescript
+//   logic   (5)  —— 语句子集翻译（专属后端）：rust / go / cpp / java / csharp
+//   contract(25) —— 类型契约投射（通用后端，或「签名真实 + 函数体桩」的专属后端）
 //   raw     (6)  —— 静态资源原文 + {{}} 插值渲染：yaml / markdown / json / toml / ini / xml
+// 这张表由测试 capability_table_matches_backend_behavior 拿真实产物钉住（自称 full / logic 的
+// 语言，带函数体的程序投过去不得出现契约桩）。
 // 详见 BNF §5.2.1「能力级是每端工具链的属性」段。
 // ============================================================================
 
@@ -59,7 +64,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".js",
         line_comment: "//",
         comment_close: None,
-        capability: Capability::Full,
+        capability: Capability::Contract,
     },
     LangSpec {
         id: "rust",
@@ -113,7 +118,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".kt",
         line_comment: "//",
         comment_close: None,
-        capability: Capability::Logic,
+        capability: Capability::Contract,
     },
     LangSpec {
         id: "swift",
@@ -122,7 +127,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".swift",
         line_comment: "//",
         comment_close: None,
-        capability: Capability::Logic,
+        capability: Capability::Contract,
     },
     // ===== Tier 2 · 脚本与动态（8）=====
     LangSpec {
@@ -132,7 +137,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".rb",
         line_comment: "#",
         comment_close: None,
-        capability: Capability::Logic,
+        capability: Capability::Contract,
     },
     LangSpec {
         id: "php",
@@ -205,7 +210,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".scala",
         line_comment: "//",
         comment_close: None,
-        capability: Capability::Logic,
+        capability: Capability::Contract,
     },
     LangSpec {
         id: "elixir",
@@ -214,7 +219,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".ex",
         line_comment: "#",
         comment_close: None,
-        capability: Capability::Logic,
+        capability: Capability::Contract,
     },
     LangSpec {
         id: "erlang",
@@ -232,7 +237,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".hs",
         line_comment: "--",
         comment_close: None,
-        capability: Capability::Logic,
+        capability: Capability::Contract,
     },
     LangSpec {
         id: "ocaml",
@@ -287,7 +292,7 @@ pub const LANGS: &[LangSpec] = &[
         ext: ".dart",
         line_comment: "//",
         comment_close: None,
-        capability: Capability::Logic,
+        capability: Capability::Contract,
     },
     LangSpec {
         id: "groovy",
@@ -1105,6 +1110,51 @@ mod tests {
         assert_eq!(COUNT, 38);
         assert_eq!(LANGS.iter().filter(|l| l.tier != 0).count(), CODE_COUNT);
         assert_eq!(LANGS.iter().filter(|l| l.tier == 0).count(), STATIC_COUNT);
+    }
+
+    /// 能力表必须与后端的实际行为一致。此前这张表虚高（javascript 记 full 但本端没有
+    /// javascript 后端、走通用契约层；swift / scala / elixir / ruby 记 logic 同理；dart / haskell
+    /// 记 logic 但函数体是桩）而没有任何东西拦着。做法：把同一个带函数体的最小程序投到
+    /// 全部编程语言，自称 full / logic 的语言，产物里不得出现契约桩标记「未翻译」
+    /// （只看非注释行 —— 围栏里的 HSL 镜像是注释）。
+    #[test]
+    fn capability_table_matches_backend_behavior() {
+        let code_langs: Vec<&LangSpec> = LANGS.iter().filter(|l| l.tier != 0).collect();
+        let projections: Vec<String> = code_langs
+            .iter()
+            .map(|l| format!("    add -> \"gen/{}/add{}\" : {},", l.id, l.ext, l.id))
+            .collect();
+        let src = format!(
+            "fn add(a: i64, b: i64) -> i64 {{\n    a + b\n}}\nproject {{\n{}\n}}\n",
+            projections.join("\n")
+        );
+        let result = crate::compile("capability_probe.hsl", &src);
+        assert!(
+            !result.diags.has_errors(),
+            "探针程序不应报错：{}",
+            result.diags.render_all(&src, "capability_probe.hsl")
+        );
+        for lang in code_langs {
+            let file = result
+                .files
+                .iter()
+                .find(|f| f.lang == lang.id)
+                .unwrap_or_else(|| panic!("{} 没有产物", lang.id));
+            let stub_lines: Vec<&str> = file
+                .content
+                .lines()
+                .filter(|l| !l.trim_start().starts_with(lang.line_comment) && l.contains(" 未翻译"))
+                .collect();
+            if matches!(lang.capability, Capability::Full | Capability::Logic) {
+                assert!(
+                    stub_lines.is_empty(),
+                    "{} 自称 {:?}，但 add 的函数体是契约桩：\n{}",
+                    lang.id,
+                    lang.capability,
+                    stub_lines.join("\n")
+                );
+            }
+        }
     }
 
     #[test]

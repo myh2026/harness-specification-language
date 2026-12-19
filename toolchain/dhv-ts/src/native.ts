@@ -191,7 +191,7 @@ export async function evalNativeBlock(
         '$host',
         '$ctx',
         `const { ${captured.join(', ')} } = ($ctx ?? {});\n${nativeShimPrelude(captured)}return (async () => {\n${code}\n})();`,
-      );
+      ) as typeof fn;
     } catch (err) {
       throw new HRuntimeError(
         `native typescript 块语法非法：${(err as Error).message}\n` +

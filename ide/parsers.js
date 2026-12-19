@@ -2,47 +2,62 @@
 // ide/parsers.js — HSL IDE 纯解析层（v0.2.0）
 // ----------------------------------------------------------------------------
 // 从 extension.js 抽出的无依赖纯函数（不 require vscode —— 便于
-// ide/tests/validate.js 直接单测）。三条解析通道：
-//   1. parseCheckErrors：dhv-ts check 输出的 error[code]: msg (file:line:col)
+// ide/tests/validate.js 直接单测）。四条通道：
+//   1. parseCheckErrors：dhv-ts check 输出的诊断（一行 / 两行两种形态，错误与警告）
 //   2. parseTargets：dhv-ts targets 输出的 38 后端注册表（含 Tier 分组）
 //   3. parseRunArtifacts：run 产物 run.json + report.md → 摘要（verdict 等）
+//   4. toolchainCandidates：dhv-ts 工具链的五级候选路径
 // CommonJS（VS Code 扩展加载面）。
 // ============================================================================
 
 'use strict';
 
-// ---- 1. check 错误行 → 诊断对象 ----
-// 形态（实测）：error[E-0]: 无法解析的模式 "{" (punct) (/tmp/bad.hsl:1:13)
-// 末组 (file:line:col) 锚定行尾；消息贪婪匹配 + 行尾锚 → 消息内部可含括号
-// （懒惰消息会把 "(punct) (/path)" 的前半截进 file 分组 —— 实测陷阱）。
-const ERROR_LINE = /^error\[([^\]]+)\]:\s+(.*)\s*\(([^()]*?):(\d+):(\d+)\)\s*$/;
+// ---- 1. check 诊断行 → 诊断对象 ----
+// dhv-ts check 的一条诊断是一行或两行（checker.ts formatDiags）：
+//   error[S-6]: match 不穷尽：Color 缺少变体 Green
+//     --> src/agent.hsl:7:10                         ← 语义诊断：位置在下一行
+//   error[E-0]: 无法解析的表达式起点 ";" (punct) (bad.hsl:2:14)   ← 语法诊断：位置在行尾
+// 此前只认「行尾 (file:line:col)」一种形态：语义诊断全部掉进无位置分支（问题面板里
+// 堆在第 0 行第 0 列），warning[...] 行被整行忽略 —— 而 v0.2.0 的单测样本是照想象
+// 手写的单行形态，所以一直是绿的。validate.js 现在用真实 CLI 的输出回放。
+const HEAD_LINE = /^(error|warning)\[([^\]]+)\]:\s?(.*)$/;
+const CARET_LINE = /^\s*-->\s*(.+?):(\d+):(\d+)\s*$/; // 懒惰到最后一组 :行:列（Windows 盘符冒号不冲突）
+const TAIL_POS = /\s*\(([^()]*?):(\d+):(\d+)\)\s*$/;
 
 /**
- * 解析 check 输出 → 错误数组。
+ * 解析 check 输出 → 诊断数组（错误与警告都返回，按 severity 区分）。
  * @param {string} stdout dhv-ts check 的完整输出
- * @returns {Array<{code: string, message: string, file: string, line: number, col: number, raw: string}>}
- *   无位置的错误行 → { file: '', line: 0, col: 0 }（调用方决定挂靠目标）
+ * @returns {Array<{severity: 'error'|'warning', code: string, message: string, file: string, line: number, col: number, raw: string}>}
+ *   无位置的行 → { file: '', line: 0, col: 0 }（调用方决定挂靠目标）
  */
 function parseCheckErrors(stdout) {
   const out = [];
-  for (const raw of String(stdout || '').split('\n')) {
-    const line = raw.trimEnd();
-    if (!line.startsWith('error[')) continue;
-    const m = ERROR_LINE.exec(line);
-    if (m) {
-      out.push({
-        code: m[1],
-        message: m[2].replace(/\s+$/, ''),
-        file: m[3],
-        line: Math.max(1, Number(m[4]) || 1),
-        col: Math.max(1, Number(m[5]) || 1),
-        raw: line,
-      });
-    } else {
-      // 无位置形态：error[E-x]: message
-      const m2 = /^error\[([^\]]+)\]:\s*(.*)$/.exec(line);
-      if (m2) out.push({ code: m2[1], message: m2[2], file: '', line: 0, col: 0, raw: line });
+  const lines = String(stdout || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trimEnd();
+    const head = line.match(HEAD_LINE);
+    if (!head) continue;
+    let message = head[3];
+    let file = '';
+    let pos = null;
+    const tail = message.match(TAIL_POS);
+    if (tail) {
+      pos = tail;
+      message = message.slice(0, tail.index);
+    } else if (i + 1 < lines.length) {
+      pos = lines[i + 1].match(CARET_LINE);
+      if (pos) i++; // 位置行已消费
     }
+    if (pos) file = pos[1];
+    out.push({
+      severity: head[1],
+      code: head[2],
+      message: message.replace(/\s+$/, ''),
+      file,
+      line: pos ? Math.max(1, Number(pos[2]) || 1) : 0,
+      col: pos ? Math.max(1, Number(pos[3]) || 1) : 0,
+      raw: line,
+    });
   }
   return out;
 }
@@ -103,6 +118,28 @@ function parseRunArtifacts(outDir, io) {
   return summary;
 }
 
+// ---- 4. 工具链候选路径（纯函数；extension.js 逐个试存在性，取第一个存在的） ----
+// 五级：hsl.dhvTs 配置 → DHV_TS 环境变量 → vsix 捆绑副本（扩展目录**里面**的 dhv-ts/）
+// → 工作区 toolchain/dhv-ts → 兄弟仓库克隆。
+// v0.2.0 的捆绑候选取了 path.dirname(__dirname)（扩展目录的上一级）—— 捆绑副本在扩展
+// 目录里面，装成 vsix 后这一级永远不命中：没克隆仓库的用户一运行就是「找不到 dhv-ts
+// 工具链」。这一段从 extension.js 抽出来，validate.js 才能直接断言捆绑路径。
+function toolchainCandidates(extDir, wsRoot, explicit, env) {
+  const path = require('node:path');
+  const candidates = [];
+  if (explicit && explicit !== 'auto') candidates.push({ main: explicit, source: '配置 hsl.dhvTs' });
+  const fromEnv = env && env.DHV_TS;
+  if (fromEnv) candidates.push({ main: fromEnv, source: '环境变量 DHV_TS' });
+  candidates.push({ main: path.join(extDir, 'dhv-ts', 'src', 'main.ts'), source: 'vsix 捆绑工具链' });
+  if (wsRoot) {
+    const parent = path.dirname(wsRoot);
+    candidates.push({ main: path.join(wsRoot, 'toolchain', 'dhv-ts', 'src', 'main.ts'), source: '工作区 toolchain/' });
+    candidates.push({ main: path.join(parent, 'harness-specification-language', 'toolchain', 'dhv-ts', 'src', 'main.ts'), source: '兄弟仓库 harness-specification-language' });
+    candidates.push({ main: path.join(parent, 'hsl', 'toolchain', 'dhv-ts', 'src', 'main.ts'), source: '兄弟仓库 hsl' });
+  }
+  return candidates;
+}
+
 /** k 缩写（8400 → 8.4k）—— 与 CLI 侧 fmt_k 同形。 */
 function fmtK(n) {
   if (typeof n !== 'number' || !isFinite(n)) return String(n);
@@ -110,4 +147,14 @@ function fmtK(n) {
   return String(n);
 }
 
-module.exports = { parseCheckErrors, parseCheckSummary, parseTargets, parseRunArtifacts, fmtK, ERROR_LINE };
+module.exports = {
+  parseCheckErrors,
+  parseCheckSummary,
+  parseTargets,
+  parseRunArtifacts,
+  toolchainCandidates,
+  fmtK,
+  HEAD_LINE,
+  CARET_LINE,
+  TAIL_POS,
+};

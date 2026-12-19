@@ -126,6 +126,17 @@ jobs:
         run: bun tests/hsl/run-all.ts
         timeout-minutes: 15
 
+      # 官方示例回归的快车道：nova 静态检查 + backends-demo 的 38 后端投射校验（含数量
+      # 守恒）。这两道断言此前只在每日 / 每季的定时任务里跑 —— 语料改了而断言没同步时，
+      # PR 全绿合并、main 的定时任务连红（issue #51）。放进 PR 车道，过期即拦。
+      - name: Examples smoke (nova check + backends-demo 38-backend verify)
+        working-directory: toolchain
+        run: |
+          bun dhv-ts/src/main.ts check examples/nova/nova.hsl
+          rm -rf /tmp/bd
+          bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/bd
+          bun tests/verify_backends.ts /tmp/bd examples/backends-demo/agent.hsl
+
   # ── Job 3b: 测试代码质量门禁（v0.2.73）────────────────────
   # 「测试看起来绿、实际什么都没断言」是套件规模变大后的头号伪绿来源。此 job 机械
   # 校验：.only / .skip、空串包含、恒真断言、空 catch、静默跳过、重复用例、无断言
@@ -201,14 +212,27 @@ jobs:
         run: |
           echo "version=$(grep -oP '(?<="version": ")\d+\.\d+\.\d+' package.json)" >> "$GITHUB_OUTPUT"
 
+      # vsix 捆绑的就是 dhv-ts：版本必须同号，否则 VS Code 不会升级已安装的同版本扩展
+      # （ide/package.json 此前停在 0.2.0，工具链已经 0.2.72）
+      - name: Extract IDE extension version
+        id: ide
+        working-directory: ide
+        run: |
+          echo "version=$(grep -oP '(?<="version": ")\d+\.\d+\.\d+' package.json)" >> "$GITHUB_OUTPUT"
+
       # 步骤输出先进 env 再进脚本：不把 ${{ }} 展开直接拼进 shell（防模板注入）
       - name: Verify versions match
         env:
           DHV_VER: ${{ steps.dhv.outputs.version }}
           DHV_TS_VER: ${{ steps.dhv-ts.outputs.version }}
+          IDE_VER: ${{ steps.ide.outputs.version }}
         run: |
           if [ "$DHV_VER" != "$DHV_TS_VER" ]; then
             echo "ERROR: dhv=$DHV_VER != dhv-ts=$DHV_TS_VER"
+            exit 1
+          fi
+          if [ "$IDE_VER" != "$DHV_TS_VER" ]; then
+            echo "ERROR: ide/package.json=$IDE_VER != dhv-ts=$DHV_TS_VER（vsix 捆绑 dhv-ts，版本须同号）"
             exit 1
           fi
           echo "OK: both at $DHV_VER"

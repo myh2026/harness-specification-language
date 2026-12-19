@@ -10,11 +10,11 @@
 #
 # 全部检查都是「现成的官方工具」，本脚本只按顺序调用、不做等价实现：
 #   uv lock --check · reuse lint · ruff check/format · mypy --strict · pytest(100% 分支覆盖)
-#   prettier/ESLint（TS）· test-quality · markdownlint-cli2 · yamllint · actionlint ·
+#   prettier/ESLint（TS）· tsc --noEmit · test-quality · markdownlint-cli2 · yamllint · actionlint ·
 #   zizmor（工作流安全审计）· 仓库脚本 shellcheck · cargo fmt --check ·
 #   cargo clippy -D warnings
 # full 额外：供应链审计（cargo-deny · pip-audit · bun audit · gitleaks）· dhv release
-#   构建 · cargo test · conformance（双引擎对拍）· run-all（257 例）· 38 语言生成物矩阵
+#   构建 · cargo test · conformance（双引擎对拍）· run-all（HSL 严格测试套件）· 38 语言生成物矩阵
 #   （四语料 × ts / rust 双车道，棘轮基线）
 #
 # 本脚本也是 CI 的 quality / supply-chain job 的入口：本地与 CI 是同一份清单。
@@ -84,6 +84,11 @@ step "prettier --check（TS / JS / mjs）"
 step "ESLint（Super-Linter v9 模板基线）"
 ./toolchain/node_modules/.bin/eslint --config toolchain/eslint.config.mjs \
   "toolchain/dhv-ts/src/**/*.ts" "toolchain/tests/**/*.ts"
+
+step "tsc --noEmit（dhv-ts 源码 + 工具链 TS：测试 / 校验 / 打包脚本）"
+# v0.2.73：typecheck 此前不在任何门禁里 —— main 上 `bun run typecheck` 报 9 个 tsc 错误
+# （body.ts 的类型收窄与属性访问、native.ts 的 Function 赋值）一直无人知晓
+( cd toolchain && bun run typecheck )
 
 step "test-quality --strict（测试代码质量门禁）"
 ( cd toolchain && bun tests/test-quality.ts --strict )

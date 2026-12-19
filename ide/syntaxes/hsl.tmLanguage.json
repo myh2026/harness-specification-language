@@ -175,7 +175,7 @@
         },
         {
           "name": "keyword.control.projection.hsl",
-          "match": "\\b(project|scale|import|export|from)\\b"
+          "match": "\\b(project|scale|import|export|from|mod)\\b"
         },
         {
           "name": "constant.language.scale-mode.hsl",

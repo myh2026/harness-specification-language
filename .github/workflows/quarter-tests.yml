@@ -133,12 +133,12 @@ jobs:
           assert inc.get('verdict') == 'budget_exhausted', inc
           print('  ok: sentry 回放 accepted/SEV-1；预算耗尽 incident.verdict=budget_exhausted')
           PYEOF
-      - name: backends-demo — 38 后端全测（投射 + 全量覆盖校验）
+      - name: backends-demo — 38 后端全测（投射 + 全量覆盖校验 + 数量守恒）
         working-directory: toolchain
         run: |
           rm -rf /tmp/bd
           bun dhv-ts/src/main.ts emit examples/backends-demo/agent.hsl --out /tmp/bd
-          bun tests/verify_backends.ts /tmp/bd
+          bun tests/verify_backends.ts /tmp/bd examples/backends-demo/agent.hsl
       # 复杂语料压测：契约层 + 图编排 + 32 编程语言 / 6 静态格式的完整投射
       # （断言以 manifest 为准：手写产物路径容易与 project{} 的投射清单漂移）
       - name: zcode — 编码型 harness 规格（check + 38 后端投射）

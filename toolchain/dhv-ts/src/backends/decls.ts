@@ -16,7 +16,7 @@ import * as A from '../ast';
 import { LangSpec } from './registry';
 import { escapeRegExp, singleQuotedBody } from './escape';
 import { printType } from './typrint';
-import { transpileBody, TranspileError, languagePrelude } from './body';
+import { transpileBody, TranspileError, languagePrelude, ident, localIdent } from './body';
 import { VERSION } from '../version';
 
 /** 生成物（TS / JS）模板字面量的插值起始符：拼进模板时用常量，不写 `\${`（无效的转义序列） */
@@ -50,6 +50,21 @@ export interface EmitCtx {
   traitDefaults?: Map<string, Map<string, string>>;
   /** 全程序可调用名（fn / graph / const）：调用点按目标语言命名约定改写（java camelCase） */
   userFns?: Set<string>;
+  /** 顶层函数名 → 返回类型（go 的 Result 是 (T, error)：返回位置的透传 / `?` 判定要用） */
+  fnRets?: Map<string, A.HType | undefined>;
+}
+
+/** `Result<T, E>` 的 T；不是 Result 给 null */
+function resultOkOf(ty: A.HType | undefined): A.HType | null {
+  if (ty?.kind === 'path' && ty.segs.join('::') === 'Result' && ty.args?.[0]) return ty.args[0];
+  return null;
+}
+
+/** cpp 顶层函数的前置声明（入口 main 与定义同调改名 hsl_main） */
+function cppPrototype(p: P, fn: A.FnDef): string {
+  const { head } = fnHeader(p, fn, {});
+  const entry = fn.name === 'main' && fn.params.length === 0;
+  return `${entry ? head.replace(/^(\S+ )main\(/, '$1hsl_main(') : head};`;
 }
 
 export interface P {
@@ -152,7 +167,7 @@ function unimplFor(langId: string, indent: string, what: string, fn?: A.FnDef): 
       // （pattern-tour first_ok.cpp 实测）—— 先逐个 (void) 掉，再抛（诚实回退不变）
       const voids = (fn?.params ?? [])
         .filter((prm) => !prm.self)
-        .map((prm) => `${indent}(void)${patternName(prm.pat) ?? 'arg'};`);
+        .map((prm) => `${indent}(void)${localIdent(patternName(prm.pat) ?? 'arg', langId)};`);
       return [...voids, `${indent}throw std::runtime_error("${msg}");`].join('\n');
     }
     case 'java':
@@ -223,7 +238,8 @@ function paramsFor(p: P, fn: A.FnDef, typed: boolean): string {
       p.lang.id === 'rust' && (prm.mut || (prm.pat.kind === 'binding' && prm.pat.mut))
         ? 'mut '
         : '';
-    const name = `${mutKw}${patternName(prm.pat) ?? 'arg'}`;
+    // 形参是局部绑定：保留字与生成物引用的预置名都避让（与函数体内的使用点 localIdent 同调）
+    const name = `${mutKw}${localIdent(patternName(prm.pat) ?? 'arg', p.lang.id)}`;
     if (typed && prm.ty) {
       out.push(typedParam(p, name, prm.ty));
     } else {
@@ -349,9 +365,11 @@ function fnHeader(
   // 命名约定：Java / Kotlin / Haskell / C# / Scala 的方法名必须是 camelCase
   // （checkstyle MethodName、ktlint / detekt FunctionNaming、hlint Use camelCase 实测）；
   // python / rust / go 保持 snake_case。HSL 源名与围栏块名不受影响（sync 仍按原名回写）。
+  // 函数名按目标语言避让保留字（HSL 函数名 `double` 投 cpp 撞关键字 —— Result 探针
+  // clang++ 真机实测）；调用点（body 的 userCallName）与跨文件接线同调
   const name = ['java', 'kotlin', 'haskell', 'csharp', 'scala', 'groovy', 'dart', 'nim'].includes(L)
     ? camel(fn.name)
-    : fn.name;
+    : ident(fn.name, L);
   const params = p.params(fn, true);
   const selfP = opts.isMethod
     ? (L === 'rust' ? rustSelfParam(fn) : methodSelfParam(p, opts.selfType ?? 'Self')) +
@@ -460,8 +478,9 @@ function fnHeader(
 }
 
 function goRet(retTy: string): string {
-  // Go 的 Result 映射 (T, error) → 多返回值签名
-  if (retTy.startsWith('(')) return retTy.replace(/^\(|\)$/g, '');
+  // Go 的 Result 映射 (T, error) → 多返回值签名。括号必须保留：`func f() int64, error`
+  // 不是合法签名（gc：「expected ';', found ','」—— Result 探针真机实测）；此前剥掉外层括号，
+  // 任何返回 Result 的 go 函数都编译不过
   return retTy;
 }
 
@@ -574,7 +593,19 @@ export function emitFile(
     pi.kind === 'struct' || pi.kind === 'enum' || pi.kind === 'trait' || pi.kind === 'typealias';
   const typeLines: string[] = [];
   const hostLines: string[] = [];
+  // cpp：函数定义按源序排列，入口 main 调「源序在后」的同文件函数时没有原型就编译不过
+  // （clang++ 真机实测：use of undeclared identifier）—— 类型 / impl 之后、首个定义之前，
+  // 给文件内全部顶层函数补前置声明
+  let cppPrototypesDone = false;
   for (const pi of sorted) {
+    if (L === 'cpp' && !cppPrototypesDone && pi.kind === 'fn') {
+      cppPrototypesDone = true;
+      const protos = sorted
+        .filter((q) => q.kind === 'fn')
+        .map((q) => cppPrototype(p, (q.item as Extract<A.Item, { kind: 'fn' }>).fn));
+      if (protos.length > 0)
+        bodyLines.push('', '// @dhv:generated — 前置声明（函数定义按源序排列）', ...protos);
+    }
     const itemLines = emitItem(p, pi, items);
     if (wrapLang) {
       if (isTypeItem(pi)) {
@@ -884,6 +915,18 @@ function finalizePython(lines: string[]): string {
   )
     nextMeaningful++;
   const nextIsComment = (lines[nextMeaningful] ?? '').trimStart().startsWith('#');
+  // ---- 入口守卫挪到文件末尾 ----
+  // python 的 def 不提升：守卫紧跟在 main 的 def 之后（fnDecl 原位发射）时，main 调用
+  // 「源序在后」的同文件函数就是 NameError（Result 探针真机实测：main 调 double）。
+  const guardStart = lines.findIndex((l) => l.includes('入口守卫（L-15）'));
+  const guardSkip = new Set<number>();
+  let entryGuard: string[] = [];
+  if (guardStart >= 0) {
+    let guardEnd = guardStart;
+    while (guardEnd < lines.length && !/^ {4}raise SystemExit/.test(lines[guardEnd]!)) guardEnd++;
+    entryGuard = lines.slice(guardStart, Math.min(guardEnd, lines.length - 1) + 1);
+    for (let i = guardStart; i < guardStart + entryGuard.length; i++) guardSkip.add(i);
+  }
   for (let i = 0; i < lines.length; i++) {
     if (i === markerIdx) {
       out.push(...replacement);
@@ -891,12 +934,13 @@ function finalizePython(lines: string[]): string {
       else out.push('', '');
       continue;
     }
-    if (importLineIdx.has(i)) continue; // 原位删除（已收编重组）
+    if (importLineIdx.has(i) || guardSkip.has(i)) continue; // 原位删除（已收编重组）
     const line = withNoqa(lines[i]!);
     // 空行去重（拼接处的分隔空行 + 源里的空行会叠加成 3 行）
     if (line.trim() === '' && (out.length === 0 || out[out.length - 1] === '')) continue;
     out.push(line);
   }
+  if (entryGuard.length > 0) out.push('', ...entryGuard);
   // 空行归一：≥3 空行压到 2（PEP8 顶层两空行约定；E303 阈值是 3+ 空行）
   // E501（行长）只对「不可折行」的内容生效：镜像围栏是逐行保留的 HSL 源码，字符串字面量
   // 同样不可拆。所以 E501 的豁免按文件计算 —— 只有真的超宽才加文件级 noqa（否则 RUF100
@@ -2727,6 +2771,7 @@ function tryTranspile(p: P, fn: A.FnDef, report: boolean): string[] | null {
         traits: p.ctx.traits,
         traitDefaults: p.ctx.traitDefaults,
         userFns: p.ctx.userFns,
+        fnRets: p.ctx.fnRets,
       },
       p.ind,
     );
@@ -2872,29 +2917,99 @@ export function fnDecl(
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
       if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
-      if (isEntry) out.push(`fn main() { std::process::exit(hsl_main() as i32); }`);
+      if (isEntry) {
+        // Result 入口：Err → stderr 一行 + 退出码 1，Ok → 0（dhv-ts run 的口径 —— Ok 的载荷
+        // 不参与退出码）。`hsl_main() as i32` 对 Result 不成立。
+        const ok = resultOkOf(fn.ret);
+        const errTy = fn.ret?.kind === 'path' ? fn.ret.args?.[1] : undefined;
+        const errIsString = errTy?.kind === 'path' && errTy.segs.join('::') === 'String';
+        if (ok) {
+          out.push(
+            '// @dhv:generated — 入口包装：Err → stderr + 退出码 1，Ok → 0（与 dhv-ts run 同口径）',
+          );
+          out.push('fn main() {');
+          out.push('    if let Err(e) = hsl_main() {');
+          out.push(errIsString ? '        eprintln!("dhv: Err({e})");' : '        let _ = e;');
+          out.push('        std::process::exit(1);');
+          out.push('    }');
+          out.push('}');
+        } else out.push('fn main() { std::process::exit(hsl_main() as i32); }');
+      }
       break;
     }
     case 'go': {
-      out.push(`${head}${ret} {`);
+      // 入口形态（fn main 无参）：go 的 main 拿不到返回值语义 —— 改名 hsl_main + 包装器：
+      // Result → Err 时 stderr 一行 + 退出码 1，Ok → 0（与 dhv-ts run 同口径）；
+      // 整型返回 → 退出码 = 返回值（与 rust 后端 / python·ts·js 入口守卫同口径）；单元返回不包装。
+      const isEntryForm = !isMethod && fn.name === 'main' && fn.params.length === 0;
+      const okTy = isEntryForm ? resultOkOf(fn.ret) : null;
+      const isUnitRet = !fn.ret || (fn.ret.kind === 'path' && fn.ret.segs.join('') === '()');
+      const wrap = isEntryForm && (okTy !== null || !isUnitRet);
+      out.push(`${wrap ? head.replace(/^func main\(/, 'func hsl_main(') : head}${ret} {`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
       if (body === null) {
         out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       } else if (fn.ret && !goBodyEndsWithReturn(body) && !goTailIfChainReturns(body)) {
         // v1.4.10（真机 go vet 实测）：body 尾已是 return 时再补零值兜底 = unreachable code。
         // v0.2.73：尾链 if/else 全分支 return 同样算「已返回」（此前漏判 → vet unreachable）。
-        out.push('\treturn' + ` ${goZero(p.ty(fn.ret))}`);
+        // Result 的签名是 (T, error)：兜底必须两个值（此前 `return nil` 编译不过）。
+        const ok = resultOkOf(fn.ret);
+        out.push(
+          ok ? `\treturn _dhvZero[${p.ty(ok)}](), nil` : '\treturn' + ` ${goZero(p.ty(fn.ret))}`,
+        );
       } else if (!fn.ret && !goBodyEndsWithReturn(body) && !goTailIfChainReturns(body)) {
         out.push('\treturn');
       }
       out.push('}');
+      if (wrap) {
+        out.push('');
+        out.push(
+          okTy
+            ? '// @dhv:generated — 入口包装：Err → stderr + 退出码 1，Ok → 0（与 dhv-ts run 同口径）'
+            : '// @dhv:generated — 入口包装：退出码 = 返回值',
+        );
+        out.push('func main() {');
+        out.push('\t_dhv_rc, _dhv_err := hsl_main()');
+        out.push('\tif _dhv_err != nil {');
+        out.push('\t\tfmt.Fprintln(os.Stderr, _dhv_err)');
+        out.push('\t\tos.Exit(1)');
+        out.push('\t}');
+        out.push(okTy ? '\t_ = _dhv_rc' : '\tos.Exit(int(_dhv_rc))');
+        out.push('}');
+      }
       break;
     }
     case 'cpp': {
-      out.push(`${head} {`);
+      // 入口形态（fn main 无参）：C++ 的 main 必须返回 int —— 改名 hsl_main + 包装器：
+      // 退出码 = 返回值；Result 的 Err 即异常 → stderr 一行 + 退出码 1（与 dhv-ts run 同口径）。
+      // 此前 `int64_t main()` / `void main()` 直接编译不过（clang++：「'main' must return 'int'」）。
+      const isEntryForm = !isMethod && fn.name === 'main' && fn.params.length === 0;
+      const okTy = isEntryForm ? resultOkOf(fn.ret) : null;
+      const isUnitRet = !fn.ret || (fn.ret.kind === 'path' && fn.ret.segs.join('') === '()');
+      out.push(`${isEntryForm ? head.replace(/^(\S+ )main\(/, '$1hsl_main(') : head} {`);
       out.push(...p.fence(pi.item, fenceName, body, p.ind));
       if (body === null) out.push(p.unimpl(p.ind, `${fenceName} 未翻译`, fn));
       out.push('}');
+      if (isEntryForm) {
+        out.push('');
+        out.push('// @dhv:generated — 入口包装（C++ 的 main 必须返回 int）：退出码 = 返回值；');
+        out.push('// Err 即异常 → stderr 一行 + 退出码 1（与 dhv-ts run 同口径）');
+        out.push('int main() {');
+        out.push('    try {');
+        out.push(
+          okTy || isUnitRet
+            ? '        hsl_main();'
+            : '        return static_cast<int>(hsl_main());',
+        );
+        out.push('    } catch (const std::exception& e) {');
+        out.push('        std::cerr << e.what() << std::endl;');
+        out.push('        return 1;');
+        out.push('    } catch (...) {');
+        out.push('        return 1;');
+        out.push('    }');
+        out.push('    return 0;');
+        out.push('}');
+      }
       break;
     }
     case 'swift':
@@ -3190,6 +3305,7 @@ function tryBody(p: P, fn: A.FnDef, pi: ProjectedItem, selfType: string): string
           traits: p.ctx.traits,
           traitDefaults: p.ctx.traitDefaults,
           userFns: p.ctx.userFns,
+          fnRets: p.ctx.fnRets,
         },
         p.ind,
       );

@@ -10,7 +10,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { parseFileSource } from '../../dhv-ts/src/parser';
 import { balanceCheck } from '../../dhv-ts/src/backends/validate';
 import { Host, findShellControlOperator } from '../../dhv-ts/src/host';
@@ -1829,7 +1829,7 @@ test(
   'v0.2.72.3 H5',
   'cpp g++ 编译级：_dhvIsAsciiDigit/_dhvIsAsciiUpper 助手与 interp 语义对齐',
   () => {
-    if (!hasTool('g++') || !hasCpp23()) return; // 无 g++ / 不支持 C++23 跳过（非失败）
+    if (!needCpp23()) return; // 无 g++ / 不支持 C++23 跳过（非失败）
     const dir = path.join(TMP, 'ascii-cpp');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(
@@ -1998,6 +1998,22 @@ function hasCpp23(): boolean {
     rmrf(probe);
   }
   return cpp23Cache;
+}
+
+/**
+ * cpp 真编译用例的前置：g++ 在场且支持 -std=c++23。缺席时打印跳过原因再返回 false ——
+ * 跳过必须可见（此前 23 处 `if (!hasTool('g++') || !hasCpp23()) return;` 静默吞掉）。
+ */
+function needCpp23(): boolean {
+  if (!hasTool('g++')) {
+    console.log('        ⊘ 跳过：PATH 上没有 g++（本用例要真编译 cpp 生成物）');
+    return false;
+  }
+  if (!hasCpp23()) {
+    console.log('        ⊘ 跳过：g++ 不支持 -std=c++23（生成物用 C++20/23 特性）');
+    return false;
+  }
+  return true;
 }
 
 /** v1.4.10：go 工具链探测（PATH 或 ~/opt/go1.27 用户级安装）——真机编译级验证 */
@@ -2258,7 +2274,7 @@ project { paint -> "paint.py" : python }`,
 });
 
 test('emit', 'cpp g++ 编译级验证（backends-demo 全 6 文件 + 链接语义对齐解释器）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return; // 无 g++ / 不支持 C++23 跳过（非失败）
+  if (!needCpp23()) return; // 无 g++ / 不支持 C++23 跳过（非失败）
   const out = path.join(TMP, 'cpp-compile');
   const r = run(['emit', 'examples/backends-demo/agent.hsl', '--out', out]);
   assertEq(r.code, 0, `emit 应通过：${r.stdout}`);
@@ -2310,7 +2326,7 @@ int main() {
 });
 
 test('emit', 'cpp g++ 编译级验证（pattern-tour：内联 Shape + 4 文件全编译）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return; // 无 g++ / 不支持 C++23 跳过（非失败）
+  if (!needCpp23()) return; // 无 g++ / 不支持 C++23 跳过（非失败）
   const out = path.join(TMP, 'pt-cpp');
   const r = run(['emit', 'dhv-ts/examples/pattern-tour.hsl', '--out', out]);
   assertEq(r.code, 0, `emit 应通过：${r.stdout}`);
@@ -2337,7 +2353,7 @@ test('emit', 'cpp g++ 编译级验证（pattern-tour：内联 Shape + 4 文件�
 // ---------------------------------------------------------------------------
 
 test('emit', 'cpp Some/None 构造 + if-let Option（g++ 编译级 + 链接运行语义）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-some');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -2494,7 +2510,7 @@ print('py-countdown-ok')
 });
 
 test('emit', 'cpp Option match has_value（修复 v != null 非法代码）+ g++ 编译', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-optmatch');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -2522,7 +2538,7 @@ project { opt_test -> "om.cpp" : cpp }`,
 });
 
 test('emit', 'cpp String::to_string 字符串接收者（std::string 而非 std::to_string）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-tostr');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -2781,7 +2797,7 @@ fn main() {
 // ---------------------------------------------------------------------------
 
 test('emit', 'cpp Vec::pop 活体映射（g++ 编译+链接+运行 drain=15）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-pop');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -2845,7 +2861,7 @@ int main() {
 });
 
 test('emit', 'cpp/go Vec::first/last/clone 活体映射（结构 + g++ 编译级）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-flc');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -2955,7 +2971,7 @@ int main() {
 });
 
 test('emit', 'matchDispatch 副作用 scrutinee hoist（match v.pop() 单次求值）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'match-hoist');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -3033,7 +3049,7 @@ print('py-popsum-ok')
 });
 
 test('emit', 'cpp/go Vec::pop 单次求值 + 副作用对接收者可见（pop + peek 模式）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'pop-side');
   fs.mkdirSync(dir, { recursive: true });
   // 测试 v.pop().unwrap_or(d) 链式：pop 副作用对接收者 v 可见
@@ -3279,7 +3295,7 @@ project {
 // ---------------------------------------------------------------------------
 
 test('emit', 'String::contains 类型感知分发（修复 cpp/go 编译错误代码）+ g++ 编译', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'str-contains');
   fs.mkdirSync(dir, { recursive: true });
   // 🔴 v1.4.7 修复实录：此前 cpp 生成 std::find(s.begin(), s.end(), "x")
@@ -3362,7 +3378,7 @@ int main() {
 });
 
 test('emit', 'cpp Vec::insert/Vec::remove + HashMap 全表面（g++ 编译+链接+运行语义级）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'vecmap-cpp');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -3459,7 +3475,7 @@ int main() {
 });
 
 test('emit', 'cpp/go Vec::get / HashMap::get Option 语义（越界/缺键 → 默认值）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'get-opt');
   fs.mkdirSync(dir, { recursive: true });
   // v1.4.7：关闭 v1.4.3 遗留的「下标近似」—— get 走类型感知 Option 助手
@@ -3614,7 +3630,7 @@ test(
   'emit',
   'cpp String 方法族（trim/lower/upper/starts/ends/replace/split/splitWS/lines/repeat/char_count/join）',
   () => {
-    if (!hasTool('g++') || !hasCpp23()) return;
+    if (!needCpp23()) return;
     const dir = path.join(TMP, 'str-cpp');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(
@@ -3815,7 +3831,7 @@ project {
 // ===========================================================================
 
 test('emit', 'cpp Option::map/and_then 链式家族（g++ 编译+运行语义级）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-optchain');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -3911,7 +3927,7 @@ int main() {
 });
 
 test('emit', 'cpp Option::or/unwrap_or_else/expect（g++ 编译+运行语义级）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-optmisc');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -4026,7 +4042,7 @@ project { opt_or_go -> "or.go" : go }`,
 });
 
 test('emit', 'cpp Vec::sort/is_sorted/clear/extend/append（g++ 编译+运行语义级）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-vecsort');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -4171,7 +4187,7 @@ project {
 });
 
 test('emit', 'cpp vec! 宏字面量修复（CTAD std::vector{...}）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-veclit');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -4235,7 +4251,7 @@ int main() {
 });
 
 test('emit', 'cpp Option::or 链 + unwrap_or 兜底（g++ 编译+运行）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-orchain');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -4302,7 +4318,7 @@ int main() {
 });
 
 test('emit', 'cpp 全活体回归（Option 链 + Vec 方法族 综合场景，g++ 编译+运行）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'cpp-combo');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -4843,7 +4859,7 @@ project {
 });
 
 test('emit', 'cpp String::parse g++ 编译+运行语义级（与 interp 逐字对齐）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'parse-cpp');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -5023,7 +5039,7 @@ print('filter-py-semantics-ok')
 });
 
 test('emit', 'cpp 裸 Option::None 链式修复（g++ 编译+运行 113 + 回归断言）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'none-chain');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -5083,7 +5099,7 @@ int main() { std::cout << std::format("{}\\n", none_chain()); return 0; }`;
 });
 
 test('emit', 'cpp Vec::sort_by 稳定排序（g++ 编译+运行 + std::stable_sort 断言）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'sortby-cpp');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -5188,7 +5204,7 @@ project {
 });
 
 test('emit', 'char 谓词 is_alphabetic/is_numeric（cpp g++ 编译+运行 + ts 正则断言）', () => {
-  if (!hasTool('g++') || !hasCpp23()) return;
+  if (!needCpp23()) return;
   const dir = path.join(TMP, 'charpred');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -5266,7 +5282,10 @@ int main() {
 
 test('emit', 'rust format! 内联捕获修复（标识符内联 + 表达式位置参数，真机 rustc 编译）', () => {
   const RS = rustcBin();
-  if (!RS) return;
+  if (!RS) {
+    console.log('        ⊘ 跳过：PATH 与 ~/.cargo/bin 都没有 rustc（本用例要真机编译）');
+    return;
+  }
   const dir = path.join(TMP, 'rs-fmt');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -5331,7 +5350,10 @@ project { describe -> "fm.rs" : rust, vec_desc -> "vd.rs" : rust }`,
 
 test('emit', 'rust HashMap 头部导入（真机 rustc 编译——此前 HashMap 未导入必炸）', () => {
   const RS = rustcBin();
-  if (!RS) return;
+  if (!RS) {
+    console.log('        ⊘ 跳过：PATH 与 ~/.cargo/bin 都没有 rustc（本用例要真机编译）');
+    return;
+  }
   const dir = path.join(TMP, 'rs-map');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -5367,7 +5389,12 @@ project { make -> "mp.rs" : rust }`,
 
 test('emit', 'go 多文件助手去重 + import 按需裁剪（真机 go build + go vet）', () => {
   const GO = goBin();
-  if (!GO) return;
+  if (!GO) {
+    console.log(
+      '        ⊘ 跳过：PATH 与 ~/opt/go1.27/bin 都没有 go（本用例要真机 go build + vet）',
+    );
+    return;
+  }
   const dir = path.join(TMP, 'go-dedup');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -5419,7 +5446,12 @@ test('emit', 'javac 编译级验证（java 后端真机编译——此前仅结�
       /* next */
     }
   }
-  if (!JAVAC) return;
+  if (!JAVAC) {
+    console.log(
+      '        ⊘ 跳过：PATH 与 ~/opt/jdk-21 都没有 javac（本用例要真机编译 java 生成物）',
+    );
+    return;
+  }
   const dir = path.join(TMP, 'java-compile');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
@@ -7298,6 +7330,8 @@ fn main() -> Result<(), String> {
     Ok(())
 }`);
   assert(out.includes('0 error'), `Rust 习惯写法应双端可解析：${out.slice(0, 600)}`);
+  if (!fs.existsSync(DHV_RUST))
+    console.log('        ⊘ 跳过 dhv(Rust) 车道：二进制不存在（先 cargo build --release）');
   if (fs.existsSync(DHV_RUST)) {
     const p = path.join(TMP, 'rust-habits.hsl');
     fs.writeFileSync(
@@ -7446,6 +7480,8 @@ test('严格检查批次', 'async 块体保留 + `async ||` / `async move ||` �
 fn main() {}`;
   const out = checkSrc(src);
   assert(out.includes('0 error'), `async 块 / async 闭包应可解析并通过检查：${out.slice(0, 600)}`);
+  if (!fs.existsSync(DHV_RUST))
+    console.log('        ⊘ 跳过 dhv(Rust) 车道：二进制不存在（先 cargo build --release）');
   if (fs.existsSync(DHV_RUST)) {
     const p = path.join(TMP, 'async-blocks.hsl');
     fs.writeFileSync(p, src, 'utf-8');
@@ -7689,6 +7725,8 @@ test(
     // 的中文按双宽计）。格式化之前生成器据此加 E501 文件级豁免；ruff format 把它折成 3 行后
     // 字符串行 135 列（≤ 140），豁免不再需要。（镜像围栏是逐行保留的 HSL 源码 —— 源码行本身
     // 超宽时豁免必须保留，那是另一回事。）
+    // 方法体里放一个不在活体子集里的 native 块：v0.2.73 起 `Ok(1)` 会被活体翻译（此前整函数
+    // 回退 contract 才顺带产出那条长 raise 行），必须真的回退才有长行可测。
     fs.writeFileSync(
       path.join(dir, 'f.hsl'),
       `struct Doc {
@@ -7696,6 +7734,7 @@ test(
 }
 impl Doc {
     fn a_long_method_name_for_the_untranslated_raise(self) -> Result<i64, String> {
+        let _x = native cobol { 1 };
         Ok(1)
     }
 }
@@ -7799,6 +7838,368 @@ test('emit', 'Crystal / Julia 契约桩以 end 收尾（花括号函数体不是
   );
   assert(/(^|\n)end(\n|$)/.test(jl), `julia 桩应以 end 收尾：${jl.slice(-160)}`);
 });
+
+// ---------------------------------------------------------------------------
+// 批次 3 · Result 与入口：Ok / Err / `?` 的活体翻译（此前任何带 Result 构造或 `?` 的函数
+// 整体回退 contract 桩），外加「真编译真运行」才暴露的入口缺陷 —— python 入口守卫排在被调
+// 函数定义之前（NameError）、cpp 无前置声明且 main 不返回 int、go 的 Result 签名被剥掉括号、
+// rust 的 parse 错误类型不是 String、保留字表不全（HSL 函数名 `double` 投 cpp 撞关键字）。
+// 六个活体后端逐个真编译真运行，口径对齐 dhv-ts run：Ok → 退出码 0；Err → stderr 带载荷 +
+// 退出码 1。编译器缺席的后端如实打印跳过（结构断言不依赖编译器，始终生效）。
+// ---------------------------------------------------------------------------
+type SpawnOut = { code: number; stdout: string; stderr: string };
+function spawnOut(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): SpawnOut {
+  const r = spawnSync(cmd, args, {
+    cwd: opts.cwd,
+    env: opts.env ?? process.env,
+    encoding: 'utf-8',
+    timeout: 180_000,
+  });
+  return {
+    code: r.status ?? -1,
+    stdout: (r.stdout ?? '').replace(/\r\n/g, '\n'),
+    stderr: (r.stderr ?? '').replace(/\r\n/g, '\n'),
+  };
+}
+/** 六个活体后端各一个文件：fns 里每个函数都投到该语言的同一文件（少投一个就是 X-5 告警） */
+const RESULT_PROJECT = (stem: string, fns: string[] = ['main']): string => {
+  const line = (name: string, lane: string, ext: string): string =>
+    `    ${name} -> "gen/${lane}/${stem}${ext}" : ${lane},`;
+  return `\nproject {\n${['python', 'typescript', 'javascript', 'rust', 'go', 'cpp']
+    .flatMap((lane) =>
+      fns.map((f) =>
+        line(
+          f,
+          lane,
+          `.${{ python: 'py', typescript: 'ts', javascript: 'js', rust: 'rs', go: 'go', cpp: 'cpp' }[lane]}`,
+        ),
+      ),
+    )
+    .join('\n')}\n}`;
+};
+test(
+  'Result 与入口',
+  'Ok / Err / ? 活体翻译：六个活体后端真编译真运行（Ok → 退出码 0；Err → stderr + 退出码 1）',
+  () => {
+    const OK_SRC = `fn parse_positive(s: String) -> Result<i64, String> {
+    let v = s.parse::<i64>()?;
+    if v <= 0 {
+        return Err(String::from("not positive"));
+    }
+    Ok(v * 2)
+}
+
+// 函数名 double 是 cpp 关键字：定义 / 前置声明 / 调用点必须同调避让
+fn double(s: String) -> Result<i64, String> {
+    let v = parse_positive(s)?;
+    Ok(v + 1)
+}
+
+fn main() -> Result<(), String> {
+    let a = double(String::from("21"))?;
+    println!("{}", a);
+    let b = parse_positive(String::from("5"))?;
+    println!("{}", b);
+    if a > 100 {
+        return Err(String::from("too big"));
+    }
+    Ok(())
+}
+${RESULT_PROJECT('result', ['main', 'parse_positive', 'double'])}`;
+    const ERR_SRC = `fn main() -> Result<(), String> {
+    println!("before");
+    Err(String::from("boom"))
+}
+${RESULT_PROJECT('result_err')}`;
+    const PY = pyExe();
+    const RUSTC = rustcBin();
+    const GO = goBin();
+    // C++ 编译器：g++ 或 clang++，以「能否编过 <format>（C++20/23）」为准 —— 本机 PATH 上的
+    // g++ 8.1 不认 -std=c++23，但 clang++ 在场时 cpp 车道照样真跑
+    let GPP: string | null = null;
+    for (const c of ['g++', 'clang++']) {
+      if (!hasTool(c)) continue;
+      const probe = path.join(TMP, `cxx-probe.cpp`);
+      fs.writeFileSync(
+        probe,
+        '#include <format>\n#include <string>\nint main(){return std::format("{}", 1) == std::string("1") ? 0 : 1;}\n',
+      );
+      if (
+        spawnOut(c, ['-std=c++23', '-c', probe, '-o', path.join(TMP, 'cxx-probe.o')]).code === 0
+      ) {
+        GPP = c;
+        break;
+      }
+    }
+    const EXE = process.platform === 'win32' ? '.exe' : '';
+    /** go 的构建缓存落进临时目录（不写用户主目录 / 系统盘） */
+    const goEnv = (work: string): NodeJS.ProcessEnv => ({
+      ...process.env,
+      GOCACHE: path.join(work, 'gocache'),
+      GOPATH: path.join(work, 'gopath'),
+      GOMODCACHE: path.join(work, 'gopath', 'pkg', 'mod'),
+      GOTOOLCHAIN: 'local',
+    });
+    interface Lane {
+      name: string;
+      missing: string | null;
+      run: (dir: string, stem: string, work: string) => SpawnOut;
+    }
+    const lanes: Lane[] = [
+      {
+        name: 'python',
+        missing: null,
+        run: (dir, stem) =>
+          spawnOut(PY, [path.join(dir, 'gen/python', `${stem}.py`)], {
+            env: { ...process.env, PYTHONUTF8: '1' },
+          }),
+      },
+      {
+        name: 'typescript',
+        missing: null,
+        run: (dir, stem) => spawnOut('bun', [path.join(dir, 'gen/typescript', `${stem}.ts`)]),
+      },
+      {
+        name: 'javascript',
+        missing: null,
+        run: (dir, stem) => spawnOut('bun', [path.join(dir, 'gen/javascript', `${stem}.js`)]),
+      },
+      {
+        name: 'rust',
+        missing: RUSTC ? null : 'PATH 与 ~/.cargo/bin 都没有 rustc',
+        run: (dir, stem, work) => {
+          const exe = path.join(work, `${stem}.rs${EXE}`);
+          const b = spawnOut(RUSTC!, [
+            '--edition',
+            '2021',
+            '-O',
+            '-o',
+            exe,
+            path.join(dir, 'gen/rust', `${stem}.rs`),
+          ]);
+          return b.code === 0 ? spawnOut(exe, []) : b;
+        },
+      },
+      {
+        name: 'go',
+        missing: GO ? null : 'PATH 与 ~/opt/go1.27/bin 都没有 go',
+        run: (dir, stem, work) => {
+          // 生成物是 package hsl（库包）：运行需要 package main —— 首行改掉后落独立模块
+          const pkg = path.join(work, `gorun-${stem}`);
+          fs.mkdirSync(pkg, { recursive: true });
+          const text = fs
+            .readFileSync(path.join(dir, 'gen/go', `${stem}.go`), 'utf-8')
+            .replace(/^package hsl$/m, 'package main');
+          fs.writeFileSync(path.join(pkg, 'main.go'), text);
+          let b = spawnOut(GO!, ['mod', 'init', stem], { cwd: pkg, env: goEnv(work) });
+          if (b.code !== 0) return b;
+          b = spawnOut(GO!, ['vet', './...'], { cwd: pkg, env: goEnv(work) });
+          if (b.code !== 0) return b;
+          const exe = path.join(work, `${stem}.go${EXE}`);
+          b = spawnOut(GO!, ['build', '-o', exe, '.'], { cwd: pkg, env: goEnv(work) });
+          return b.code === 0 ? spawnOut(exe, []) : b;
+        },
+      },
+      {
+        name: 'cpp',
+        missing: GPP ? null : 'PATH 上没有支持 -std=c++23 与 <format> 的 g++ / clang++',
+        run: (dir, stem, work) => {
+          const exe = path.join(work, `${stem}.cpp${EXE}`);
+          const b = spawnOut(GPP!, [
+            '-std=c++23',
+            '-O1',
+            '-o',
+            exe,
+            path.join(dir, 'gen/cpp', `${stem}.cpp`),
+          ]);
+          return b.code === 0 ? spawnOut(exe, []) : b;
+        },
+      },
+    ];
+    const work = path.join(TMP, 'result-lanes');
+    fs.mkdirSync(work, { recursive: true });
+    const casesResult: {
+      stem: string;
+      src: string;
+      stdout: string;
+      code: number;
+      stderr: string;
+    }[] = [
+      { stem: 'result', src: OK_SRC, stdout: '43\n10\n', code: 0, stderr: '' },
+      { stem: 'result_err', src: ERR_SRC, stdout: 'before\n', code: 1, stderr: 'boom' },
+    ];
+    for (const c of casesResult) {
+      const dir = path.join(TMP, `emit-${c.stem}`);
+      const hsl = path.join(dir, `${c.stem}.hsl`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(hsl, c.src, 'utf-8');
+      const r = run(['emit', hsl, '--out', dir]);
+      assertEq(r.code, 0, `${c.stem} emit 应通过：${r.stdout.slice(0, 300)}`);
+      assert(!r.stdout.includes('回退 contract'), `${c.stem} 不应有函数回退 contract：${r.stdout}`);
+      // 与解释器同口径：Err → 退出码 1 + 载荷
+      const interp = run(['run', hsl, '--task', 't', '--quiet', '--out', path.join(dir, 'runs')]);
+      assertEq(interp.code, c.code, `${c.stem} dhv-ts run 退出码应为 ${c.code}：${interp.stdout}`);
+      assert(
+        (interp.stdout + interp.stderr).includes(c.stderr === '' ? '返回 Ok' : c.stderr),
+        `${c.stem} dhv-ts run 输出应含 ${c.stderr === '' ? '返回 Ok' : c.stderr}：${interp.stdout.slice(-300)}`,
+      );
+      const EXT: Record<string, string> = {
+        python: '.py',
+        typescript: '.ts',
+        javascript: '.js',
+        rust: '.rs',
+        go: '.go',
+        cpp: '.cpp',
+      };
+      const gen = (lane: string): string =>
+        fs.readFileSync(path.join(dir, 'gen', lane, `${c.stem}${EXT[lane]}`), 'utf-8');
+      for (const lane of lanes) {
+        const text = gen(lane.name);
+        assert(!text.includes('未翻译'), `${c.stem} ${lane.name} 不应有未翻译桩：\n${text}`);
+      }
+      // 结构断言（不依赖编译器）：本批修掉的每一处都要在生成物里看得见
+      const py = gen('python');
+      assert(
+        py.lastIndexOf('\ndef ') < py.indexOf("if globals().get('__name__') == '__main__':"),
+        `${c.stem} python 入口守卫必须在全部 def 之后（否则 main 调源序在后的函数 NameError）`,
+      );
+      const go = gen('go');
+      if (c.stem === 'result') {
+        assert(
+          py.includes("v = _dhv_expect(_dhv_parse_int(s, 'i64'), 'parse')"),
+          `${c.stem} python parse()?`,
+        );
+        assert(py.includes("return _dhv_err('not positive')"), `${c.stem} python Err 构造`);
+        const ts = gen('typescript');
+        assert(ts.includes("_dhvExpect(_dhvParseInt(s, 'i64'), 'parse')"), `${c.stem} ts parse()?`);
+        const rs = gen('rust');
+        assert(rs.includes('return Ok(());'), `${c.stem} rust Ok(()) 必须带单元实参：\n${rs}`);
+        assert(
+          rs.includes('s.parse::<i64>().map_err(|_e| _e.to_string())?'),
+          `${c.stem} rust parse 的 Err 必须是 String`,
+        );
+        assert(
+          go.includes('func double(s string) (int64, error) {') &&
+            go.includes('a, _dhvErr_0 := double("21")') &&
+            go.includes('return _dhvZero[struct{}](), nil'),
+          `${c.stem} go 的 Result 签名必须保留括号 + ? 的双接收形态`,
+        );
+        const cpp = gen('cpp');
+        assert(
+          cpp.includes('int64_t double_(const std::string& s);') &&
+            cpp.includes('int64_t double_(const std::string& s) {') &&
+            cpp.includes('auto a = double_(std::string("21"));'),
+          `${c.stem} cpp 的保留字函数名 double 必须在定义 / 前置声明 / 调用点同调避让`,
+        );
+        assert(cpp.includes('_dhvParse<int64_t>(s).value()'), `${c.stem} cpp parse()?`);
+      }
+      assert(
+        go.includes('func hsl_main() (struct{}, error) {') && go.includes('func main() {'),
+        `${c.stem} go 入口包装缺失`,
+      );
+      assert(
+        go.includes('fmt.Fprintln(os.Stderr, _dhv_err)') && go.includes('os.Exit(1)'),
+        `${c.stem} go 入口包装应把 Err 落 stderr + 退出码 1`,
+      );
+      const rs2 = gen('rust');
+      assert(
+        rs2.includes('fn hsl_main() -> Result<(), String> {') &&
+          rs2.includes('if let Err(e) = hsl_main() {') &&
+          rs2.includes('eprintln!("dhv: Err({e})");'),
+        `${c.stem} rust 入口包装缺失`,
+      );
+      const cpp2 = gen('cpp');
+      assert(
+        cpp2.indexOf('void hsl_main();') < cpp2.indexOf('void hsl_main() {') &&
+          cpp2.includes('int main() {') &&
+          cpp2.includes('std::cerr << e.what() << std::endl;'),
+        `${c.stem} cpp 入口包装 / 前置声明缺失`,
+      );
+      // 真编译真运行
+      for (const lane of lanes) {
+        if (lane.missing) {
+          console.log(`        ⊘ 跳过 ${lane.name} 车道 —— ${lane.missing}`);
+          continue;
+        }
+        const o = lane.run(dir, c.stem, work);
+        assertEq(
+          o.code,
+          c.code,
+          `${c.stem} ${lane.name} 退出码（want ${c.code}）：${(o.stdout + o.stderr).slice(-600)}`,
+        );
+        assertEq(o.stdout.trimEnd(), c.stdout.trimEnd(), `${c.stem} ${lane.name} stdout`);
+        assert(
+          o.stderr.includes(c.stderr),
+          `${c.stem} ${lane.name} stderr 应含 "${c.stderr}"：${o.stderr.slice(-300)}`,
+        );
+      }
+    }
+    rmrf(work);
+  },
+);
+
+// CLI 如实性：dhv watch 此前是只打印两行就返回成功的空壳（「P6 骨架」）。现在是 std 轮询
+// 监听：.hsl 变化 → check；带 project{} 的入口文件重新 emit（产物落 ./generated）；check
+// 失败则如实报告且不 emit。
+test(
+  'CLI 如实性',
+  'dhv watch：真监听（.hsl 变化 → check → 入口重新 emit；语法错误不 emit）',
+  async () => {
+    if (!fs.existsSync(DHV_RUST)) {
+      console.log('        ⊘ 跳过：dhv(Rust) 二进制不存在（先 cargo build --release）');
+      return;
+    }
+    const root = path.join(TMP, 'dhv-watch');
+    fs.mkdirSync(root, { recursive: true });
+    const src = path.join(root, 'app.hsl');
+    fs.writeFileSync(
+      src,
+      'fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n\nproject {\n    add -> "gen/add.py" : python,\n}\n',
+      'utf-8',
+    );
+    const child = spawn(DHV_RUST, ['watch', root], { cwd: root });
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => (out += d.toString()));
+    child.stderr.on('data', (d: Buffer) => (out += d.toString()));
+    const waitFor = async (needle: string, ms: number): Promise<boolean> => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        if (out.includes(needle)) return true;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return false;
+    };
+    try {
+      assert(await waitFor('发现 1 个 .hsl 文件', 15_000), `watch 应发现文件：${out}`);
+      fs.appendFileSync(src, '\n// tick 1\n');
+      assert(await waitFor('校验通过', 15_000), `修改后应重新 check：${out}`);
+      assert(await waitFor('python ->', 30_000), `带 project{} 的入口应重新 emit：${out}`);
+      assert(
+        fs.existsSync(path.join(root, 'generated', 'gen', 'add.py')),
+        '产物应落在 ./generated',
+      );
+      const before = fs.statSync(path.join(root, 'generated', 'gen', 'add.py')).mtimeMs;
+      // 语法错误：check 失败要如实报告，且不 emit
+      const marker = out.length;
+      fs.appendFileSync(src, '\nfn broken( {\n');
+      assert(await waitFor('check：', 15_000), `语法错误应报告 check 失败：${out}`);
+      const tailOut = out.slice(marker);
+      assert(tailOut.includes('E0001'), `应带诊断码：${tailOut}`);
+      assert(!tailOut.includes('python ->'), `check 失败不应 emit：${tailOut}`);
+      assertEq(
+        fs.statSync(path.join(root, 'generated', 'gen', 'add.py')).mtimeMs,
+        before,
+        'check 失败时产物不应被改写',
+      );
+    } finally {
+      child.kill();
+    }
+  },
+);
 
 async function main(): Promise<number> {
   console.log(`\n╔══════════════════════════════════════════════════════════════╗`);

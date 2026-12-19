@@ -607,7 +607,11 @@ impl CodegenContext {
         backends.insert("yaml".into(), Box::new(static_res::YamlBackend));
         backends.insert("markdown".into(), Box::new(static_res::MarkdownBackend));
         backends.insert("json".into(), Box::new(static_res::JsonBackend));
-        // 38 后端注册表（BNF v1.5 §5.2）：3 full + 12 logic + 17 contract + 6 raw
+        // 其余语言走通用契约层。38 后端注册表（BNF v1.5 §5.2）本端实际：2 full + 5 logic
+        // + 25 contract + 6 raw —— 与 langs.rs 的能力表同口径（那张表由
+        // langs::tests::capability_table_matches_backend_behavior 拿真实产物钉住）。
+        // javascript 不在上面：本端没有 javascript 后端，投过去的是契约桩；kotlin 后端
+        // 只翻译类型与签名，函数体是桩。
         for spec in crate::langs::LANGS {
             if backends.contains_key(spec.id) {
                 continue;
