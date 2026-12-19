@@ -294,7 +294,10 @@ v0.2.0 的 IDE 有两处让它实际上不工作的缺陷，和几处与事实�
 - **工程**
   - `tsc --noEmit` 清零（main 上 9 个错误：body.ts 的两处类型收窄与属性访问、native.ts 的
     `Function` 赋值）并纳入 `quality-gate.sh`（fast 与 full 都跑）。
-- **测试**：`run-all` 259 → 261（「Result 与入口」六后端逐个真编译真运行，Ok / Err 两条
+  - `release.yml` 的两个 Build 步骤显式 `shell: bash`：windows runner 默认 shell 是 pwsh，
+    `"$TARGET"` 被当成未定义的 PowerShell 变量 → 空串 → `cargo: error: target was empty`
+    （v0.2.73 首跑实测；批次 2 把 `--target ${{ matrix.target }}` 改成 env + 变量时引入）。
+- **测试**：`run-all` 258 → 260（「Result 与入口」六后端逐个真编译真运行，Ok / Err 两条
   路径 + 结构断言；「CLI 如实性」dhv watch 端到端）；矩阵 38 语言重跑通过。
 
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
