@@ -161,7 +161,8 @@ while ... { failed = true; }   // check 通过
 - `fixture v2`：`tracks`（命名轨道 + 耗尽抛错）、`faults`（按 `target` + `nth` 注入
   `error|deny|empty|corrupt|slow`）、`scripted` 模型确定性回放——实测一次注入 `shell.run`
   瞬时错误，HSL 侧重试成功，事件流正确出现 `fault_injected`。
-- `run` 产物：`run.json`、`events.jsonl`、`transcript.jsonl`、`artifacts.write` 落 `--out`；
+- `run` 产物：运行时固定写出 `run.json`、`events.jsonl`；`transcript.jsonl`、`report.md`
+  等由程序自己经 `artifacts.write` 落 `--out`（v0.2.73 起最后一行 `产物：` 列出实际存在的文件）；
   `fs.*` 严格限制在 `--workspace`（越狱抛错）。
 - `emit`：`project{}` + `rules{}`（v1.5 R1-R6）实测 0 告警；`manifest.json` 逐文件
   `lang/tier/bytes/items/contract_fallbacks/syntax_check`，纯 HSL 函数 `full` 活体翻译、

@@ -74,7 +74,12 @@ function parseArgs(argv: string[]): CliArgs {
       case 'targets':
       case 'sync':
       case 'watch':
+      case 'version':
         args.cmd = a;
+        break;
+      case '--version':
+      case '-V':
+        args.cmd = 'version';
         break;
       case '--workspace':
         args.workspace = path.resolve(argv[++i]!);
@@ -166,7 +171,8 @@ function usage(): void {
       静态检查（S/G/P/N 规则 + 模块链接）
 
   bun dhv-ts/src/main.ts run <entry.hsl> [options]
-      解释执行（入口 = 入口文件中名为 main 的 export fn）
+      解释执行（入口 = 入口文件里名为 main 的 fn —— 无需 export，BNF v1.3 §R-1；
+      main 返回 Result 时：Err → stderr 一行 + 退出码 1，Ok → 退出码 0）
 
   bun dhv-ts/src/main.ts emit <entry.hsl> --out DIR [--scale MODE] [--no-validate] [--format auto|off|required]
       投射工程仓库：38 后端代码生成 + 静态资源 + manifest.json
@@ -188,6 +194,9 @@ function usage(): void {
 
   bun dhv-ts/src/main.ts watch <entry.hsl> --out DIR
       监听 .hsl 源变化 → 自动 check + emit（总纲 §6 File Watcher）
+
+  bun dhv-ts/src/main.ts --version（或 version / -V）
+      单行版本：dhv-ts <版本号>（与 package.json / dhv 的 Cargo.toml / IDE 扩展同号）
 
 options:
   --workspace DIR     Agent 工作区（默认 cwd；路径监狱限制）
@@ -555,6 +564,7 @@ async function cmdRun(args: CliArgs): Promise<number> {
         model: args.model,
         task: args.task,
       });
+      printArtifacts(outdir);
       return 1;
     }
     const okPayload = (result as { payload?: { tuple?: unknown[] } })?.payload?.tuple?.[0];
@@ -572,7 +582,7 @@ async function cmdRun(args: CliArgs): Promise<number> {
       task: args.task,
       events: host.events.length,
     });
-    console.log(`\n产物：${outdir}/report.md · transcript.jsonl · events.jsonl · run.json`);
+    printArtifacts(outdir);
     return 0;
   } catch (err) {
     const e = err as Error;
@@ -581,6 +591,7 @@ async function cmdRun(args: CliArgs): Promise<number> {
     host.emit('run_panic', { message: e.message });
     host.flushArtifacts();
     writeRunJson(outdir, { ok: false, panic: e.message, model: args.model, task: args.task });
+    printArtifacts(outdir);
     return 1;
   }
 }
@@ -599,6 +610,28 @@ function displayErr(e: unknown): string {
   return display(e);
 }
 
+/**
+ * 运行产物清单：只列产物目录里真实存在的文件。此前写死「report.md · transcript.jsonl ·
+ * events.jsonl · run.json」—— 运行时自己写的只有 events.jsonl 与 run.json，另外两个是
+ * 示例程序经 $host.artifacts 写出来的（sentry/docs/RUNTIME-NOTES.md 实录：「是愿景不是清单」）。
+ */
+function printArtifacts(outdir: string): void {
+  let files: string[] = [];
+  try {
+    files = fs
+      .readdirSync(outdir, { recursive: true })
+      .filter((f): f is string => typeof f === 'string')
+      .filter((f) => fs.statSync(path.join(outdir, f)).isFile())
+      .map((f) => f.split(path.sep).join('/'))
+      .sort();
+  } catch {
+    /* 目录不可读：如实报告为空 */
+  }
+  console.log(
+    `\n产物：${outdir}${files.length > 0 ? `（${files.join(' · ')}）` : '（空：运行时没有写出任何文件）'}`,
+  );
+}
+
 function writeRunJson(outdir: string, data: Record<string, unknown>): void {
   try {
     fs.writeFileSync(
@@ -615,9 +648,16 @@ function writeRunJson(outdir: string, data: Record<string, unknown>): void {
 // cliMain：可编程入口（返回退出码而非 process.exit）——供宿主进程内调用
 // （ORG 单二进制分发的嵌入执行面：嵌套 check / 嵌套 run 的无 bun 兜底）。
 // 命令行直跑仍走 import.meta.main 守卫，行为与旧版完全一致。
+/** 版本：单行、机读友好（`dhv-ts --version` → `dhv-ts <版本号>`）。dhv（Rust）的 --version 由 clap 自带 */
+function cmdVersion(): number {
+  console.log(`dhv-ts ${VERSION}`);
+  return 0;
+}
+
 export async function cliMain(cliArgv: string[]): Promise<number> {
   try {
     const args = parseArgs(cliArgv);
+    if (args.cmd === 'version') return cmdVersion();
     if (args.cmd === 'check') return await cmdCheck(args);
     if (args.cmd === 'run') return await cmdRun(args);
     if (args.cmd === 'emit') return await cmdEmit(args);

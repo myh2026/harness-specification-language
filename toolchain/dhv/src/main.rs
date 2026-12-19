@@ -4,7 +4,7 @@
 //! dhv parse <file.hsl>          解析并 dump AST 摘要
 //! dhv check <file.hsl>          解析 + 类型/拓扑/投射校验
 //! dhv emit <file.hsl> -o out/   生成工程仓库（Physical Writer）+ 官方格式化（--format）
-//! dhv watch <dir>               File Watcher + 实时反编译（P6 骨架）
+//! dhv watch <dir>               监视目录树：.hsl 变化 → check + emit（产物落 ./generated）
 //! ```
 
 use std::collections::HashMap;
@@ -46,7 +46,7 @@ enum Commands {
         #[arg(long, value_parser = ["auto", "off", "required"], default_value = "auto")]
         format: String,
     },
-    /// 监视工程目录（双向工程：P6 骨架）
+    /// 监视目录树里的 .hsl：变化 → check，带 project {} 的入口文件重新 emit（产物落 ./generated）
     Watch { dir: PathBuf },
 }
 
@@ -341,16 +341,116 @@ fn write_manifest(
     Ok(())
 }
 
+/// 目录树里不监听的子目录：版本控制 / 依赖 / 构建产物 / 本命令自己的产物
+const WATCH_SKIP_DIRS: [&str; 6] = [
+    ".git",
+    "target",
+    "node_modules",
+    ".venv",
+    ".hsl-gen",
+    ".hsl-runs",
+];
+
+/// 目录树内全部 .hsl 文件的 `(mtime 纳秒, 字节数)` 快照 —— 轮询监听的比对基准。
+/// 符号链接不跟随；读取失败的目录项跳过（监听循环不该因为一个临时文件退出来）。
+fn watch_snapshot(dir: &Path, out: &mut Vec<(PathBuf, (u64, u64))>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ftype) = entry.file_type() else {
+            continue;
+        };
+        let p = entry.path();
+        if ftype.is_dir() {
+            let name = entry.file_name();
+            if WATCH_SKIP_DIRS.contains(&name.to_string_lossy().as_ref()) {
+                continue;
+            }
+            watch_snapshot(&p, out);
+        } else if ftype.is_file() && p.extension().is_some_and(|e| e == "hsl") {
+            let Ok(md) = fs::metadata(&p) else {
+                continue;
+            };
+            let mtime_ns = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as u64);
+            out.push((p, (mtime_ns, md.len())));
+        }
+    }
+}
+
+/// 文件是否带 `project {}` 投射声明（watch 的 emit 对象）—— 用解析器判定，不做文本匹配
+fn file_has_project(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|src| dhv::parser::parse(0, &src).ok())
+        .is_some_and(|ast| {
+            ast.items
+                .iter()
+                .any(|it| matches!(it, dhv::ast::TopLevel::Project(_)))
+        })
+}
+
 fn cmd_watch(dir: &Path) -> Result<(), String> {
-    // P6 骨架：notify 文件监听 + SourceMap 反编译回写
+    if !dir.is_dir() {
+        return Err(format!("dhv watch: {} 不是目录", dir.display()));
+    }
+    // std 轮询监听（不引第三方文件监听依赖）：每 300ms 比对目录树内 .hsl 的
+    // (mtime, 字节数) 快照。此前是只打印两行就返回成功的空壳（「P6 骨架」）。
+    // 变化的文件先 check；全部通过后，目录树里带 project{} 的入口文件逐个 emit
+    // （被 import 的模块变了，入口的生成物也要跟着刷新）。产物落 ./generated —— 与
+    // `dhv emit` 的默认值一致；监听循环里不做官方格式化（保持即时，需要时手动 `dhv emit`）。
     println!(
-        "dhv watch: 监视 {}（P6 双向工程骨架 — File Watcher 将在 P6 完整版落地）",
+        "dhv watch: 监视 {}（*.hsl 变化 → check；带 project{{}} 的入口文件重新 emit → ./generated）",
         dir.display()
     );
     println!(
-        "流程: 物理文件变化 → 提取 @dhv:source-map 围栏 → 逆向解析 → 回写 HSL → 重新编译+Lint"
+        "流程: 源文件变化 → check + emit → 生成物里的 @dhv:source-map 围栏随之刷新；Ctrl-C 退出"
     );
-    Ok(())
+    let mut snap = Vec::new();
+    watch_snapshot(dir, &mut snap);
+    println!("发现 {} 个 .hsl 文件", snap.len());
+    let out = PathBuf::from("generated");
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut now = Vec::new();
+        watch_snapshot(dir, &mut now);
+        let changed: Vec<PathBuf> = now
+            .iter()
+            .filter(|(p, m)| !snap.iter().any(|(sp, sm)| sp == p && sm == m))
+            .map(|(p, _)| p.clone())
+            .collect();
+        if !changed.is_empty() {
+            let mut all_ok = true;
+            for file in &changed {
+                println!("\n── 变化 {}", file.display());
+                if let Err(e) = cmd_check(file) {
+                    eprintln!("  ✗ check：{e}（本次不 emit）");
+                    all_ok = false;
+                }
+            }
+            if all_ok {
+                let entries: Vec<PathBuf> = now
+                    .iter()
+                    .map(|(p, _)| p)
+                    .filter(|p| file_has_project(p))
+                    .cloned()
+                    .collect();
+                for entry in &entries {
+                    if let Err(e) = cmd_emit(entry, &out, "off") {
+                        eprintln!("  ✗ emit {}：{e}", entry.display());
+                    }
+                }
+                if entries.is_empty() {
+                    println!("（目录树里没有带 project{{}} 的入口文件，未 emit）");
+                }
+            }
+        }
+        snap = now;
+    }
 }
 
 /// v0.2.54 值级对拍：按文件顺序收集所有字面量（含模式位/枚举判别式）。

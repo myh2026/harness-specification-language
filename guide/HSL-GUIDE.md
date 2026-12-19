@@ -2952,9 +2952,10 @@ bun dhv-ts/src/main.ts run <entry.hsl> [options]
 - 横幅打印运行配置（模型 / 工作区 / 任务 / 尺度 / 产物目录）；
 - `main` 返回 `Err(...)` → 打印 `✗ harness 返回 Err` 并退出 1；
   返回 Ok → 打印载荷摘要并退出 0；
-- 结束时写产物：`report.md`（占位）、`transcript.jsonl`、
-  `events.jsonl`（事件总线）、`run.json`（机器可读摘要）；
-  你在 native 块里经 `$host.artifacts.write` 写的文件也在该目录。
+- 结束时运行时自己写出的产物只有两个：`events.jsonl`（事件总线）与
+  `run.json`（机器可读摘要）；最后一行 `产物：` 列出产物目录里**实际存在**的文件
+  （v0.2.73 起是真实清单 —— 此前写死 `report.md · transcript.jsonl · …`，那两个是
+  示例程序自己经 `$host.artifacts.write` 写的，运行时从不产出）。
 
 ### emit — 投射工程
 

@@ -39,6 +39,26 @@ export interface BodyCtx {
   traitDefaults?: Map<string, Map<string, string>>;
   /** 全程序可调用名：调用点按目标语言命名约定改写（java camelCase） */
   userFns?: Set<string>;
+  /** 顶层函数名 → 返回类型。go 的 Result 是 (T, error) 多返回值：尾位置 / return 的
+   *  被调用方若返回 Result 就得整体透传（`return f()`），否则 `return v, nil` */
+  fnRets?: Map<string, A.HType | undefined>;
+}
+
+/** `Result<T, E>` 类型节点 → T；不是 Result 给 null */
+function resultOkOf(ty: A.HType | undefined): A.HType | null {
+  if (ty?.kind === 'path' && ty.segs.join('::') === 'Result' && ty.args?.[0]) return ty.args[0];
+  return null;
+}
+
+/** 表达式是 `Ok(x)` / `Err(e)` 构造调用（裸名或 `Result::Ok` 限定名）时给出构造名与载荷 */
+function resultCtorOf(e: A.Expr): { head: 'Ok' | 'Err'; arg: A.Expr | undefined } | null {
+  if (e.kind !== 'call' || e.callee.kind !== 'path') return null;
+  const head = e.callee.segs[0];
+  const last = e.callee.segs[e.callee.segs.length - 1]!;
+  if (e.callee.segs.length === 2 ? head !== 'Result' : e.callee.segs.length !== 1) return null;
+  if (last === 'Ok') return { head: 'Ok', arg: e.args[0] };
+  if (last === 'Err') return { head: 'Err', arg: e.args[0] };
+  return null;
 }
 
 /** 用户方法直通的后端：方法已随类型投出（registry 的 projectsImpl），目标语言里 `recv.m()` 原生可调用。
@@ -46,133 +66,284 @@ export interface BodyCtx {
 const USER_METHOD_PASSTHROUGH = new Set(['python']);
 
 // ---- 关键字避让 ----
+// 两层：
+//   1. 保留字全集（*_KW）：任何标识符都要避让 —— 局部名、形参、函数名、跨文件接线。
+//      此前各表是手写的不完整子集（rust 缺 if / else / while / return …，cpp 缺 int /
+//      double / float …）：HSL 函数名 `double` 投 cpp 撞关键字（Result 探针 clang++ 真机实测）。
+//   2. 预置名（PRESET_NAMES）：内建函数 / prelude 类型 / 全局对象。不是保留字，用户拿来当
+//      局部变量名完全合法 —— 但同一个函数里生成器随后发出的 `len(v)`（python）/ `Vec::from(..)`
+//      （rust）/ `Math.sqrt(..)`（ts）就被局部名遮住，目标语言直接编译失败。只对「局部绑定」
+//      避让（localIdent：形参 / let / 循环变量 / match 绑定 / 闭包形参），不碰函数名与常量名。
 const PY_KW = new Set([
-  'class',
-  'def',
-  'lambda',
+  // 3.12 保留字全集（含软关键字 match / case / type）
+  'False',
   'None',
   'True',
-  'False',
-  'import',
-  'from',
-  'as',
-  'in',
-  'is',
-  'not',
   'and',
-  'or',
-  'pass',
-  'del',
-  'global',
-  'nonlocal',
-  'with',
-  'try',
-  'except',
-  'finally',
-  'raise',
+  'as',
   'assert',
-  'yield',
   'async',
   'await',
-  'print',
+  'break',
+  'class',
+  'continue',
+  'def',
+  'del',
+  'elif',
+  'else',
+  'except',
+  'finally',
+  'for',
+  'from',
+  'global',
+  'if',
+  'import',
+  'in',
+  'is',
+  'lambda',
+  'nonlocal',
+  'not',
+  'or',
+  'pass',
+  'raise',
+  'return',
+  'try',
+  'while',
+  'with',
+  'yield',
+  'match',
+  'case',
+  'type',
 ]);
 const JS_KW = new Set([
-  'class',
-  'function',
-  'typeof',
-  'instanceof',
-  'delete',
-  'in',
-  'of',
-  'new',
-  'this',
-  'super',
-  'extends',
-  'default',
-  'switch',
-  'case',
-  'do',
-  'void',
-  'var',
-  'with',
-  'debugger',
-  'export',
-  'import',
-]);
-const GO_KW = new Set([
-  'type',
-  'range',
-  'func',
-  'var',
-  'const',
-  'map',
-  'chan',
-  'interface',
-  'select',
-  'struct',
-  'package',
-  'go',
-  'defer',
-  'fallthrough',
-  'if',
-  'else',
-  'for',
-  'switch',
-  'case',
-  'default',
+  // 保留字全集 + for-of / await 的上下文关键字
+  'await',
   'break',
-  'continue',
-  'return',
-]);
-const RS_KW = new Set([
-  'fn',
-  'let',
-  'match',
-  'box',
-  'ref',
-  'move',
-  'type',
-  'trait',
-  'impl',
-  'where',
-  'as',
-  'dyn',
-  'pub',
-  'mod',
-  'use',
-  'crate',
-  'self',
-  'super',
-]);
-const CPP_KW = new Set([
-  'class',
-  'template',
-  'namespace',
-  'new',
-  'delete',
-  'operator',
-  'this',
-  'try',
-  'catch',
-  'throw',
-  'typedef',
-  'union',
-  'enum',
-  'switch',
   'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
   'default',
-  'public',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'instanceof',
+  'interface',
+  'let',
+  'new',
+  'null',
+  'of',
+  'package',
   'private',
   'protected',
-  'virtual',
-  'friend',
-  'inline',
-  'auto',
-  'bool',
+  'public',
+  'return',
+  'static',
+  'super',
+  'switch',
+  'this',
+  'throw',
   'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+]);
+const GO_KW = new Set([
+  // 25 个保留字
+  'break',
+  'case',
+  'chan',
+  'const',
+  'continue',
+  'default',
+  'defer',
+  'else',
+  'fallthrough',
+  'for',
+  'func',
+  'go',
+  'goto',
+  'if',
+  'import',
+  'interface',
+  'map',
+  'package',
+  'range',
+  'return',
+  'select',
+  'struct',
+  'switch',
+  'type',
+  'var',
+]);
+const RS_KW = new Set([
+  // 保留字全集（2015 / 2018 / 2021 + 保留待用）
+  'abstract',
+  'as',
+  'async',
+  'await',
+  'become',
+  'box',
+  'break',
+  'const',
+  'continue',
+  'crate',
+  'do',
+  'dyn',
+  'else',
+  'enum',
+  'extern',
   'false',
-  'nullptr',
+  'final',
+  'fn',
+  'for',
+  'gen',
+  'if',
+  'impl',
+  'in',
+  'let',
+  'loop',
+  'macro',
+  'match',
+  'mod',
+  'move',
+  'mut',
+  'override',
+  'priv',
+  'pub',
+  'ref',
+  'return',
+  'self',
+  'Self',
+  'static',
+  'struct',
+  'super',
+  'trait',
+  'true',
+  'try',
+  'type',
+  'union',
+  'unsafe',
+  'use',
+  'where',
+  'while',
+  'yield',
+]);
+const CPP_KW = new Set([
+  // C++20 关键字全集 + 有特殊含义的标识符（final / override / import / module）
+  'alignas',
+  'alignof',
+  'and',
+  'and_eq',
+  'asm',
+  'auto',
+  'bitand',
+  'bitor',
+  'bool',
+  'break',
+  'case',
+  'catch',
+  'char',
+  'char8_t',
+  'char16_t',
+  'char32_t',
+  'class',
+  'compl',
+  'concept',
+  'const',
+  'consteval',
   'constexpr',
+  'constinit',
+  'const_cast',
+  'continue',
+  'co_await',
+  'co_return',
+  'co_yield',
+  'decltype',
+  'default',
+  'delete',
+  'do',
+  'double',
+  'dynamic_cast',
+  'else',
+  'enum',
+  'explicit',
+  'export',
+  'extern',
+  'false',
+  'final',
+  'float',
+  'for',
+  'friend',
+  'goto',
+  'if',
+  'import',
+  'inline',
+  'int',
+  'long',
+  'module',
+  'mutable',
+  'namespace',
+  'new',
+  'noexcept',
+  'not',
+  'not_eq',
+  'nullptr',
+  'operator',
+  'or',
+  'or_eq',
+  'override',
+  'private',
+  'protected',
+  'public',
+  'register',
+  'reinterpret_cast',
+  'requires',
+  'return',
+  'short',
+  'signed',
+  'sizeof',
+  'static',
+  'static_assert',
+  'static_cast',
+  'struct',
+  'switch',
+  'template',
+  'this',
+  'thread_local',
+  'throw',
+  'true',
+  'try',
+  'typedef',
+  'typeid',
+  'typename',
+  'union',
+  'unsigned',
+  'using',
+  'virtual',
+  'void',
+  'volatile',
+  'wchar_t',
+  'while',
+  'xor',
+  'xor_eq',
 ]);
 
 function kwSet(langId: string): Set<string> | null {
@@ -192,8 +363,132 @@ function kwSet(langId: string): Set<string> | null {
       return null;
   }
 }
-function ident(name: string, langId: string): string {
+/** 生成物无条件引用的预置名（见文件头「关键字避让」两层说明） */
+const PRESET_NAMES = new Map<string, Set<string>>([
+  [
+    'python',
+    new Set([
+      'print',
+      'len',
+      'str',
+      'int',
+      'float',
+      'bool',
+      'list',
+      'dict',
+      'set',
+      'tuple',
+      'min',
+      'max',
+      'sum',
+      'range',
+      'isinstance',
+      'enumerate',
+      'sorted',
+      'reversed',
+      'abs',
+      'any',
+      'all',
+      'map',
+      'filter',
+      'zip',
+      'id',
+      'repr',
+      'format',
+      'RuntimeError',
+      'Exception',
+    ]),
+  ],
+  [
+    'typescript',
+    new Set([
+      'String',
+      'Number',
+      'Boolean',
+      'Math',
+      'JSON',
+      'console',
+      'Map',
+      'Set',
+      'Array',
+      'Object',
+      'Error',
+      'Promise',
+      'Symbol',
+      'process',
+      'RegExp',
+      'Date',
+      'parseFloat',
+      'parseInt',
+      'isNaN',
+    ]),
+  ],
+  [
+    'go',
+    new Set([
+      // 预置名：可遮蔽，但遮住后生成物的 len / append / make / error / string … 全坏
+      'any',
+      'append',
+      'bool',
+      'byte',
+      'cap',
+      'clear',
+      'close',
+      'comparable',
+      'complex',
+      'copy',
+      'delete',
+      'error',
+      'false',
+      'float',
+      'float32',
+      'float64',
+      'imag',
+      'int',
+      'int8',
+      'int16',
+      'int32',
+      'int64',
+      'iota',
+      'len',
+      'make',
+      'max',
+      'min',
+      'new',
+      'nil',
+      'panic',
+      'print',
+      'println',
+      'real',
+      'recover',
+      'rune',
+      'string',
+      'true',
+      'uint',
+      'uint8',
+      'uint16',
+      'uint32',
+      'uint64',
+      'uintptr',
+    ]),
+  ],
+  // rust prelude 值路径：局部名遮住后生成物的 Vec::from / String::from / Some(..) 全坏
+  [
+    'rust',
+    new Set(['Vec', 'String', 'Option', 'Result', 'Some', 'None', 'Ok', 'Err', 'Box', 'HashMap']),
+  ],
+  ['cpp', new Set(['std'])],
+]);
+PRESET_NAMES.set('javascript', PRESET_NAMES.get('typescript')!);
+
+/** 函数名 / 常量名等「顶层名」：只避让保留字 */
+export function ident(name: string, langId: string): string {
   return kwSet(langId)?.has(name) ? `${name}_` : name;
+}
+/** 局部绑定名（形参 / let / 循环变量 / match 绑定 / 闭包形参）：保留字 + 预置名都避让 */
+export function localIdent(name: string, langId: string): string {
+  if (kwSet(langId)?.has(name) || PRESET_NAMES.get(langId)?.has(name)) return `${name}_`;
+  return name;
 }
 function patternName(p: A.Pattern): string | undefined {
   if (p.kind === 'binding') return p.name;
@@ -1008,10 +1303,123 @@ export class Body {
   private userTypeOf = new Map<string, string>();
   /** 临时变量计数器：用于 if-let / while-let 的 scrutinee 缓存，避免副作用表达式被多次求值 */
   private tmpSeq = 0;
+  /** 当前函数的返回类型：Result 构造 / `?` 的落点依赖它（go 的 (T, error) 形态要拿 T 的零值）。
+   *  由入口 transpileBody 在构造后设置 */
+  fnRet?: A.HType;
   constructor(
     public lang: LangSpec,
     public ctx: BodyCtx,
   ) {}
+
+  /** 返回类型是 `Result<T, E>` 时给出 T，否则 null */
+  private resultOkType(): A.HType | null {
+    return resultOkOf(this.fnRet);
+  }
+
+  /**
+   * 表达式的静态 Result 类型是否成立（go 的 (T, error) 形态下，返回位置的整体透传判定）。
+   * 只认两类有把握的：`?` 的内层（`f()?` 的 f() 必是 Result）、顶层函数直调（返回类型查
+   * fnRets）。方法调用 / 闭包的返回类型生成端不知道 —— 不猜。
+   */
+  private isResultCall(e: A.Expr): boolean {
+    if (e.kind === 'call' && e.callee.kind === 'path' && e.callee.segs.length === 1)
+      return resultOkOf(this.ctx.fnRets?.get(e.callee.segs[0]!)) !== null;
+    return false;
+  }
+
+  /** Err 载荷 → 目标语言的错误文本（cpp：std::runtime_error 只收字符串；go：fmt.Errorf） */
+  private errPayloadText(arg: A.Expr | undefined): string {
+    if (!arg || arg.kind === 'unit') return this.ctx.strLit('Err');
+    const text = this.expr(arg);
+    if (this.lang.id === 'cpp' && ['int', 'float', 'bool'].includes(this.exprKind(arg)))
+      return `std::to_string(${text})`;
+    return text;
+  }
+
+  /**
+   * `?` 剥掉 Result 之后绑定值的静态类型（能确定的两种：顶层函数直调查 fnRets；
+   * `String::parse::<T>()?` 取 turbofish 实参）。其余给 null（调用方回退 unknown）。
+   */
+  private tryOkType(e: A.Expr & { kind: 'try' }): A.HType | null {
+    const inner = e.expr;
+    if (inner.kind === 'call' && inner.callee.kind === 'path' && inner.callee.segs.length === 1)
+      return resultOkOf(this.ctx.fnRets?.get(inner.callee.segs[0]!));
+    if (inner.kind === 'method' && inner.name === 'parse') return inner.generics?.[0] ?? null;
+    return null;
+  }
+
+  /**
+   * Result 构造在表达式位置的落点。表示见 registry.ts：rust 原生；python / ts / js / cpp 是
+   * 「值 + 异常」；go 是 (T, error)。
+   *   Ok(x)  → x
+   *   Err(e) → python / ts / js：恒抛助手（调用是表达式，任何位置都合法）
+   * cpp / go 没有「抛出 / 元组」表达式：Err 与单元 Ok 只在 return / 尾位置有语句形态
+   * （returnValueLine），表达式位置译不出 → 回退 contract。
+   */
+  private resultCtor(head: 'Ok' | 'Err', args: string[]): string {
+    const L = this.lang.id;
+    if (L === 'rust') return `${head}(${args.join(', ')})`;
+    if (head === 'Ok') {
+      if (args.length === 0) return L === 'python' ? 'None' : 'undefined';
+      if (L !== 'python' && L !== 'typescript' && L !== 'javascript' && args[0] === 'undefined')
+        throw new TranspileError('cpp / go 的 Ok(()) 只支持 return / 尾表达式位置');
+      return args[0]!;
+    }
+    if (L === 'python') return `_dhv_err(${args[0] ?? 'None'})`;
+    if (L === 'typescript' || L === 'javascript') return `_dhvErr(${args[0] ?? 'undefined'})`;
+    throw new TranspileError('cpp / go 的 Err 只支持 return / 尾表达式位置');
+  }
+
+  /** 当前函数 Result 返回类型里 T 的 go 零值（`_dhvZero[T]()`） */
+  private goZeroOf(ty: A.HType): string {
+    return `_dhvZero[${this.ctx.ty(ty)}]()`;
+  }
+
+  /**
+   * 返回位置的值发射（return 语句 / 函数尾 / 分支尾）。go 的 Result 函数是 (T, error)：
+   * 返回 T 类型的值得补成 `return v, nil`，Err / `?` 各有自己的语句形态；cpp 没有异常
+   * 表达式：Err 即 throw，单元 Ok 即裸 return。其余语言与普通 return 无异（Err 在表达式
+   * 位置已是恒抛助手）。
+   */
+  private returnValueLine(i: string, value: A.Expr): string {
+    const L = this.lang.id;
+    const ok = this.resultOkType();
+    const ctor = resultCtorOf(value);
+    if (L === 'cpp' && ctor) {
+      if (ctor.head === 'Err')
+        return `${i}throw std::runtime_error(${this.errPayloadText(ctor.arg)});`;
+      if (!ctor.arg || ctor.arg.kind === 'unit') return `${i}return;`;
+      return this.returnLine(i, this.expr(ctor.arg));
+    }
+    if (L === 'go' && ok) {
+      // `?` 与「返回 Result 的函数直调」都是整体透传（被调用方的 (T, error) 原样上抛）
+      if (value.kind === 'try') {
+        if (!this.isResultCall(value.expr))
+          throw new TranspileError('go 的 `?` 只支持顶层函数直调 f()?（活体翻译）');
+        return `${i}return ${this.expr(value.expr)}`;
+      }
+      if (this.isResultCall(value)) return `${i}return ${this.expr(value)}`;
+      if (ctor?.head === 'Err')
+        return `${i}return ${this.goZeroOf(ok)}, fmt.Errorf("%v", ${this.errPayloadText(ctor.arg)})`;
+      if (ctor?.head === 'Ok' && (!ctor.arg || ctor.arg.kind === 'unit'))
+        return `${i}return ${this.goZeroOf(ok)}, nil`;
+      return `${i}return ${this.expr(value)}, nil`;
+    }
+    return this.returnLine(i, this.expr(value));
+  }
+
+  /** 无值 return：go 的 Result 函数里是 `return 零值, nil` */
+  private returnNoneLine(i: string): string {
+    const ok = this.resultOkType();
+    if (this.lang.id === 'go' && ok) return `${i}return ${this.goZeroOf(ok)}, nil`;
+    return this.returnLine(i, null);
+  }
+
+  /** 分支 / 块的值语义尾（表达式节点入口）：返回位置走 returnValueLine */
+  private tailLine(i: string, e: A.Expr, mode: boolean | string): string {
+    if (mode === true) return this.returnValueLine(i, e);
+    return this.valueTailLine(i, this.expr(e), mode);
+  }
 
   /** 生成一个唯一的临时变量名（按语言关键字避让 + 加下划线前缀） */
   private freshTmp(prefix = 'scrut'): string {
@@ -1161,7 +1569,10 @@ export class Body {
           // rust 方法体内的 self 是关键字接收者，不能被关键字避让改名（此前 `self` → `self_`，
           // 与 impl 的签名对不上 → rustc E0425）
           if (L === 'rust' && e.segs[0] === 'self') return 'self';
-          return ident(e.segs[0]!, L);
+          // 局部名（在 env 里）走 localIdent：与绑定点（形参 / let / match 绑定）同调，
+          // 预置名也避让；顶层名（函数 / 常量）只避让保留字
+          const n = e.segs[0]!;
+          return this.env.has(n) || this.parentEnv?.has(n) ? localIdent(n, L) : ident(n, L);
         }
         return this.pathValue(e.segs);
       }
@@ -1346,7 +1757,7 @@ export class Body {
         return L === 'python' ? `(${a} if ${c} else ${b})` : `(${c} ? ${a} : ${b})`;
       }
       case 'closure': {
-        const ps = e.params.map((p) => ident(patternName(p.pat) ?? '_x', L));
+        const ps = e.params.map((p) => localIdent(patternName(p.pat) ?? '_x', L));
         if (e.body.kind === 'block') throw new TranspileError('多语句闭包');
         const v = this.expr(e.body);
         if (L === 'python') return `(lambda ${ps.join(', ')}: ${v})`;
@@ -1360,8 +1771,16 @@ export class Body {
       case 'macro':
         return this.macro(e);
       case 'native': {
-        if (this.nativeMatch(e.lang)) return e.body;
-        throw new TranspileError(`native ${e.lang} ≠ 目标 ${L}`);
+        if (!this.nativeMatch(e.lang)) throw new TranspileError(`native ${e.lang} ≠ 目标 ${L}`);
+        // native 块在解释器里是「带 $host 的函数体」（typescript：可 return / await；python：
+        // 多语句）。生成物里没有 $host，也只有纯表达式才能落进表达式位置：单行且不含
+        // return / $host 的原样透传；多行的只能作语句（stmtEx / blockIntoValue 的 native
+        // 分支按当前缩进重排），落值位置（let 初始化 / return / 尾表达式）即回退 contract。
+        // 此前多行块在值位置被原样拼在 `x = ` 之后（nova 的 deepseek.py：`raw = ` 后跟
+        // 顶格 import —— py_compile SyntaxError；该函数此前因 Ok(..) 回退桩才没暴露）。
+        if (/\n|return\b|\$host/.test(e.body))
+          throw new TranspileError('native 块不是纯表达式（多行 / return / $host）');
+        return e.body;
       }
       case 'await': {
         const v = this.expr(e.expr);
@@ -1398,6 +1817,28 @@ export class Body {
       }
       case 'unit':
         return L === 'python' ? 'None' : L === 'rust' ? '()' : 'undefined';
+      case 'try': {
+        // `?` 传播。各后端的 Result 表示见 registry.ts：rust 原生；python / ts / js / cpp 是
+        // 「值 + 异常」（Err 走异常通道，异常自然上抛，`?` 即恒等）；go 是 (T, error) —— 没有
+        // 元组表达式，`let v = f()?;` / return / 尾位置各有语句形态（goLetTry / returnValueLine），
+        // 其余位置不在子集。此前整个 try 分支缺失：任何带 `?` 的函数都回退桩。
+        // 例外：String::parse 在非 rust 后端是 Option-flavored（Err → None/null/nullopt，见
+        // methodCall 的 parse 分支）—— `?` 得把这个「空」转进异常通道。
+        const inner = e.expr;
+        const isParse = inner.kind === 'method' && inner.name === 'parse';
+        if (L === 'rust') return `${this.expr(inner)}?`;
+        if (L === 'go')
+          throw new TranspileError('go 的 ? 只支持 let v = f()?; / return / 尾表达式位置');
+        const text = this.expr(inner);
+        if (isParse) {
+          if (L === 'python') return `_dhv_expect(${text}, 'parse')`;
+          if (L === 'typescript' || L === 'javascript') return `_dhvExpect(${text}, 'parse')`;
+          if (L === 'cpp') return `${text}.value()`;
+        }
+        if (L === 'cpp' && this.exprKind(inner) === 'option')
+          throw new TranspileError('cpp 的 ? 只支持 Result（活体翻译）');
+        return text;
+      }
       default:
         throw new TranspileError(`表达式 ${e.kind} 不在子集`);
     }
@@ -1464,7 +1905,7 @@ export class Body {
         if (L === 'cpp') return 'std::nullopt';
         if (L === 'go') return 'nil';
       }
-      if (head === 'Ok' || head === 'Err') throw new TranspileError('Result 构造不在活体子集');
+      if (head === 'Ok' || head === 'Err') return this.resultCtor(head, args);
       return `${this.userCallName(head, L)}(${args.join(', ')})`;
     }
     const second = segs[1]!;
@@ -1500,6 +1941,9 @@ export class Body {
       if (L === 'typescript' || L === 'javascript') return 'null';
       if (L === 'rust') return 'None';
     }
+    // 限定名构造 `Result::Ok(x)` / `Result::Err(e)` 与裸名同形
+    if (head === 'Result' && (second === 'Ok' || second === 'Err'))
+      return this.resultCtor(second, args);
     const en = this.ctx.enums.get(head);
     if (en && en.variants.some((v) => v.name === tail)) {
       if (L === 'python' || L === 'typescript' || L === 'javascript')
@@ -1622,7 +2066,10 @@ export class Body {
       // 链式消费（unwrap_or/unwrap/expect/is_ok/is_err）复用既有 Option 映射，表示同构无缝衔接。
       const g = generics?.[0];
       const gName = g && g.kind === 'path' ? g.segs.join('::') : '';
-      if (L === 'rust') return `${recv}.parse::<${gName || 'f64'}>()`; // rust 原生 turbofish 直投
+      // rust：interp 的 parse 恒返回 Result<T, String>，而 rustc 的 ParseIntError / ParseFloatError
+      // 不实现 Into<String> —— `?` 落在 `Result<_, String>` 函数里过不了（E0277 真机实测）。
+      // 统一 map_err 成 String，与 HSL 语义同源
+      if (L === 'rust') return `${recv}.parse::<${gName || 'f64'}>().map_err(|_e| _e.to_string())`;
       const isInt = gName.startsWith('i') || gName.startsWith('u');
       if (L === 'python')
         return isInt ? `_dhv_parse_int(${recv}, '${gName || 'i64'}')` : `_dhv_parse_float(${recv})`;
@@ -1966,6 +2413,11 @@ export class Body {
       }
       case 'await':
         return this.exprKind(e.expr);
+      case 'try': {
+        // `?` 剥掉 Result 一层：绑定值是 T（可静态确定时按 T 分派方法 / 类型转换）
+        const ok = this.tryOkType(e);
+        return ok ? this.tyKind(ok) : 'unknown';
+      }
       // v1.4.7：if / match 块表达式的分支值推导（两/全部分支尾同 kind 才返回该 kind，
       // 供 let 块初始化的 cpp/go 无注解声明类型推导与后续方法类型感知分发）
       case 'if': {
@@ -2319,7 +2771,12 @@ export class Body {
       if (st.elseBlock) throw new TranspileError('let-else');
       const name = st.pat.kind === 'binding' ? st.pat.name : null;
       if (!name) throw new TranspileError('let 复杂模式');
-      const safe = ident(name, L);
+      const safe = localIdent(name, L);
+      // go：`let v = f()?;` —— Result 是 (T, error)，没有元组表达式，落「双接收 + 判空上抛」
+      if (L === 'go' && st.init?.kind === 'try') {
+        this.goLetTry(st.init, name, safe, st.ty, indent, out);
+        return;
+      }
       this.env.set(name, st.ty ? this.tyKind(st.ty) : st.init ? this.exprKind(st.init) : 'unknown');
       // 用户类型追踪：`let c: T = ..` / `let c = T::new(..)` / `let c = T { .. }` / `let c = d;`
       // 重新绑定为其他类型时必须清除（否则同名旧绑定会把 `.m()` 继续直通到非用户类型上）
@@ -2469,10 +2926,8 @@ export class Body {
           if (info.variant) cond = `${scrut}?.kind === '${info.variant}'`;
           else if (info.cond === null) cond = 'true';
           else cond = info.cond;
-          // Go 的 while-let 守卫：`!(x != nil)` → `(x == nil)`（staticcheck QF1001）
-          out.push(
-            `${indent}  if ${(L === 'go' ? goNilNot(cond) : null) ?? `(!(${cond}))`} break;`,
-          );
+          // （本分支只剩 typescript / javascript：`while (true) { if (!(cond)) break; … }`）
+          out.push(`${indent}  if (!(${cond})) break;`);
           this.emitBinds(info.binds, indent + '  ', out, 'const');
           this.blockInto(e.body, indent + '  ', out);
           out.push(`${indent}}`);
@@ -2488,7 +2943,7 @@ export class Body {
       case 'for': {
         const name = patternName(e.pat);
         if (!name || e.pat.kind !== 'binding') throw new TranspileError('for 复杂模式');
-        const safe = ident(name, L);
+        const safe = localIdent(name, L);
         // v0.2.28: 检测 e.iter 为 range 表达式（parseExprNoStruct 会消费 a..b 为 range expr，
         // 导致 e.range 始终 undefined）
         const rng = e.range ?? (e.iter?.kind === 'range' ? e.iter : undefined);
@@ -2520,17 +2975,71 @@ export class Body {
       }
       case 'return': {
         if (!e.value || e.value.kind === 'unit') {
-          out.push(this.returnLine(indent, null));
+          out.push(this.returnNoneLine(indent));
           return;
         }
-        out.push(this.returnLine(indent, this.expr(e.value)));
+        out.push(this.returnValueLine(indent, e.value));
         return;
       }
       default: {
-        out.push(this.exprStmtLine(indent, this.expr(e)));
+        if (!this.nativeStmtInto(e, indent, out)) out.push(this.exprStmtLine(indent, this.expr(e)));
         return;
       }
     }
+  }
+
+  /**
+   * 多行 native 块作语句：按块内公共缩进剥离后重排到当前缩进，返回 true。
+   * 此前走 exprStmtLine —— 只有首行带缩进，其余行顶格（python：IndentationError）。
+   * 单行块与语言不匹配的块不在此处理（前者照旧走表达式语句，后者由 expr 抛错回退）。
+   */
+  private nativeStmtInto(e: A.Expr, indent: string, out: string[]): boolean {
+    if (e.kind !== 'native' || !this.nativeMatch(e.lang)) return false;
+    if (!e.body.includes('\n')) return false;
+    out.push(...reindentNative(e.body, indent));
+    return true;
+  }
+
+  /**
+   * go 的 `let v = f()?;`：
+   *   v, _dhvErr_n := f()
+   *   if _dhvErr_n != nil { return 零值, _dhvErr_n }
+   * 只在返回 Result 的函数里成立（否则没有可上抛的 error 通道）。String::parse 在 go 是
+   * Option-flavored（*T，失败 nil）—— 落「取值 + 判空上抛」。
+   */
+  private goLetTry(
+    init: A.Expr & { kind: 'try' },
+    name: string,
+    safe: string,
+    ty: A.HType | undefined,
+    indent: string,
+    out: string[],
+  ): void {
+    const ok = this.resultOkType();
+    if (!ok) throw new TranspileError('go 的 `?` 只支持返回 Result 的函数');
+    const inner = init.expr;
+    // 绑定的是 T（`?` 已剥掉 Result 一层）：显式注解优先，否则取被调方的 Result T，
+    // 再不行用外层函数的 T 兜底
+    this.env.set(name, this.tyKind(ty ?? this.tryOkType(init) ?? ok));
+    const ut = this.userTypeOfExpr(ty, inner);
+    if (ut) this.userTypeOf.set(name, ut);
+    else this.userTypeOf.delete(name);
+    if (inner.kind === 'method' && inner.name === 'parse') {
+      const tmp = this.freshTmp('dhvOpt');
+      out.push(`${indent}${tmp} := ${this.expr(inner)}`);
+      out.push(`${indent}if ${tmp} == nil {`);
+      out.push(`${indent}    return ${this.goZeroOf(ok)}, fmt.Errorf("parse")`);
+      out.push(`${indent}}`);
+      out.push(`${indent}${safe} := *${tmp}`);
+      return;
+    }
+    if (!this.isResultCall(inner))
+      throw new TranspileError('go 的 `?` 只支持顶层函数直调 f()?（活体翻译）');
+    const err = this.freshTmp('dhvErr');
+    out.push(`${indent}${safe}, ${err} := ${this.expr(inner)}`);
+    out.push(`${indent}if ${err} != nil {`);
+    out.push(`${indent}    return ${this.goZeroOf(ok)}, ${err}`);
+    out.push(`${indent}}`);
   }
 
   /** 块内语句 + 值语义尾（match/if 尾表达式 → return） */
@@ -2541,7 +3050,8 @@ export class Body {
     asValue: boolean | string,
   ): void {
     if (body.kind !== 'block') {
-      out.push(this.valueTailLine(indent, this.expr(body), asValue));
+      if (asValue !== false || !this.nativeStmtInto(body, indent, out))
+        out.push(this.tailLine(indent, body, asValue));
       return;
     }
     const stmts = body.stmts;
@@ -2568,7 +3078,8 @@ export class Body {
         return;
       }
       if (!['loop', 'while', 'whilelet', 'for', 'block'].includes(ek)) {
-        out.push(this.valueTailLine(indent, this.expr(last.expr), asValue));
+        if (asValue !== false || !this.nativeStmtInto(last.expr, indent, out))
+          out.push(this.tailLine(indent, last.expr, asValue));
         return;
       }
     }
@@ -2627,7 +3138,7 @@ export class Body {
   private ternaryAssign(e: A.Expr & { kind: 'if' }): { target: string; value: string } | null {
     const els = e.els;
     if (!els || els.kind === 'if' || els.kind === 'iflet') return null;
-    const single = (blk: A.Expr): A.Expr | null => {
+    const single = (blk: A.Expr): (A.Expr & { kind: 'assign' }) | null => {
       if (blk.kind !== 'block' || blk.stmts.length !== 1) return null;
       const st = blk.stmts[0]!;
       if (st.kind !== 'expr') return null;
@@ -2857,6 +3368,10 @@ export class Body {
   returnLinePublic(indent: string, v: string | null): string {
     return this.returnLine(indent, v);
   }
+  /** 函数尾表达式的返回（Result 构造 / `?` 在 go / cpp 走语句形态，见 returnValueLine） */
+  returnValuePublic(indent: string, value: A.Expr): string {
+    return this.returnValueLine(indent, value);
+  }
 
   private armInfo(
     pattern: A.Pattern,
@@ -2875,7 +3390,7 @@ export class Body {
     }
     if (pattern.kind === 'binding') {
       if (pattern.sub) return null;
-      return { cond: null, binds: [`${ident(pattern.name, L)}=${scrut}`] };
+      return { cond: null, binds: [`${localIdent(pattern.name, L)}=${scrut}`] };
     }
     // 枚举变体结构模式：Enum::Variant { fields } 解析为 kind:'struct' + segs
     if (pattern.kind === 'struct' && pattern.segs.length >= 2) {
@@ -2888,7 +3403,7 @@ export class Body {
           const fn = patternName(f.pat);
           // go 变体结构体字段名导出大写（decls capitalize 同源）
           if (fn && fn !== '_')
-            binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`);
+            binds.push(`${localIdent(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`);
         }
         return { cond: `@variant:${variant}`, variant, binds };
       }
@@ -2904,14 +3419,16 @@ export class Body {
           for (const f of pattern.sub.fields) {
             const fn = patternName(f.pat);
             if (fn && fn !== '_')
-              binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`);
+              binds.push(
+                `${localIdent(fn, L)}=${scrut}.${L === 'go' ? capitalize(f.name) : f.name}`,
+              );
           }
         }
         if (pattern.sub?.kind === 'tuple') {
           pattern.sub.items.forEach((p, i) => {
             const fn = patternName(p);
             if (fn && fn !== '_')
-              binds.push(`${ident(fn, L)}=${scrut}.${L === 'go' ? `F${i}` : `f${i}`}`);
+              binds.push(`${localIdent(fn, L)}=${scrut}.${L === 'go' ? `F${i}` : `f${i}`}`);
           });
         }
         return { cond: `@variant:${variant}`, variant, binds };
@@ -2922,16 +3439,16 @@ export class Body {
         if (L === 'cpp')
           return {
             cond: `${scrut}.has_value()`,
-            binds: fn && fn !== '_' ? [`${ident(fn, L)}=*${scrut}`] : [],
+            binds: fn && fn !== '_' ? [`${localIdent(fn, L)}=*${scrut}`] : [],
           };
         if (L === 'go')
           return {
             cond: `${scrut} != nil`,
-            binds: fn && fn !== '_' ? [`${ident(fn, L)}=*${scrut}`] : [],
+            binds: fn && fn !== '_' ? [`${localIdent(fn, L)}=*${scrut}`] : [],
           };
         return {
           cond: L === 'python' ? `${scrut} is not None` : `${scrut} != null`,
-          binds: fn && fn !== '_' ? [`${ident(fn, L)}=${scrut}`] : [],
+          binds: fn && fn !== '_' ? [`${localIdent(fn, L)}=${scrut}`] : [],
         };
       }
       if (head === 'Option' && variant === 'None') {
@@ -2951,7 +3468,7 @@ export class Body {
           const binds: string[] = [];
           pattern.sub.items.forEach((p, i) => {
             const fn = patternName(p);
-            if (fn && fn !== '_') binds.push(`${ident(fn, L)}=${scrut}.f${i}`);
+            if (fn && fn !== '_') binds.push(`${localIdent(fn, L)}=${scrut}.f${i}`);
           });
           return { cond: `@variant:${variant}`, variant, binds };
         }
@@ -3177,7 +3694,7 @@ export class Body {
     if (arm.body.kind === 'block') {
       this.blockIntoValue(arm.body, bodyIndent, out, asValue);
     } else {
-      out.push(this.valueTailLine(bodyIndent, this.expr(arm.body), asValue));
+      out.push(this.tailLine(bodyIndent, arm.body, asValue));
     }
   }
 
@@ -3384,8 +3901,25 @@ export class Body {
   }
 }
 
+/**
+ * 多行 native 块作语句落盘：去掉首尾空行，按块内公共缩进剥离后重排到当前缩进
+ * （块内的相对缩进原样保留）。
+ */
+function reindentNative(body: string, indent: string): string[] {
+  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  while (lines.length > 0 && lines[0]!.trim() === '') lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop();
+  const widths = lines
+    .filter((l) => l.trim() !== '')
+    .map((l) => (l.match(/^[\t ]*/)![0] as string).length);
+  const common = widths.length > 0 ? Math.min(...widths) : 0;
+  return lines.map((l) => (l.trim() === '' ? '' : indent + l.slice(common)));
+}
+
 /** 剥掉整体包住表达式的一对括号（`(a + b)` → `a + b`；括号不平衡/不是整体包裹时原样返回） */
 function stripOuterParens(s: string): string {
+  // `()` 本身就是单元表达式（`Ok(())` 的实参）—— 剥掉就不是表达式了（rustc E0061 实测）
+  if (s === '()') return s;
   if (!s.startsWith('(') || !s.endsWith(')')) return s;
   let depth = 0;
   for (let i = 0; i < s.length; i++) {
@@ -3410,6 +3944,7 @@ export function transpileBody(
 ): string[] {
   if (!fn.body) throw new TranspileError('无函数体');
   const b = new Body(lang, ctx);
+  b.fnRet = fn.ret;
   for (const prm of fn.params) {
     const n = patternName(prm.pat);
     if (n) b.bindParam(n, prm.ty);
@@ -3451,7 +3986,7 @@ export function transpileBody(
       if (!['loop', 'while', 'whilelet', 'for', 'block'].includes(ek)) {
         const hasRet = !!fn.ret && !(fn.ret.kind === 'path' && fn.ret.segs.join('') === '()');
         if (hasRet) {
-          out.push(b.returnLinePublic(indent, b.exprPublic(st.expr)));
+          out.push(b.returnValuePublic(indent, st.expr));
           continue;
         }
       }
@@ -3532,6 +4067,9 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '    if x is None:',
         '        raise RuntimeError(f"dhv: {msg}")',
         '    return x',
+        // Result 的 Err(e)：「值 + 异常」表示 —— 构造即抛出（? 即恒等，异常自然上抛）
+        'def _dhv_err(payload: Any) -> Any:',
+        '    raise RuntimeError(f"dhv: Err({_dhv_str(payload)})")',
         'def _dhv_get(c: Any, k: Any) -> Any:',
         '    try:',
         '        return c[k]',
@@ -3718,6 +4256,10 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         'export function _dhvDebug(x: unknown): string {',
         "  return typeof x === 'string' ? JSON.stringify(x) : _dhvStr(x);",
         '}',
+        // Result 的 Err(e)：「值 + 异常」表示 —— 构造即抛出（? 即恒等，异常自然上抛）
+        'export function _dhvErr(payload: unknown): never {',
+        '  throw new Error(`dhv: Err(${_dhvStr(payload)})`);',
+        '}',
         '',
       ];
     case 'javascript':
@@ -3797,6 +4339,10 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         'function _dhvDebug(x) {',
         "  return typeof x === 'string' ? JSON.stringify(x) : _dhvStr(x);",
         '}',
+        // Result 的 Err(e)：「值 + 异常」表示 —— 构造即抛出（? 即恒等，异常自然上抛）
+        'function _dhvErr(payload) {',
+        '  throw new Error(`dhv: Err(${_dhvStr(payload)})`);',
+        '}',
         '',
       ];
     case 'go': {
@@ -3807,6 +4353,7 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         '// @dhv:generated — 运行期 import + 助手（不可手改，下次编译覆盖）',
         'import (',
         '\t"fmt"',
+        '\t"os"',
         '\t"strings"',
         '\t"slices"',
         '\t"sort"',
@@ -3824,6 +4371,8 @@ export function languagePrelude(langId: string, goSkipHelpers = false): string[]
         ...goImportBlock,
         '// _dhvSome — HSL Some(x) → *T（go 泛型 1.18+，类型推导取址）',
         'func _dhvSome[T any](v T) *T { return &v }',
+        '// _dhvZero — Result 函数（T, error）里 Err / 单元 Ok 的返回位：T 的零值',
+        'func _dhvZero[T any]() T { var z T; return z }',
         '// _dhvPop — HSL Vec::pop() → *T（空 Vec 返回 nil；副作用：截断末元素）',
         'func _dhvPop[T any](v *[]T) *T {',
         '\tif len(*v) == 0 { return nil }',

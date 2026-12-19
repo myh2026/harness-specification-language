@@ -1,9 +1,9 @@
 # CHANGELOG
 
-## 未发布（Unreleased）—— 字面量级类型闸门：S-21 注解符合性 + S-20 / E 族双引擎同码
+## [0.2.73] — 2026-12-19 · 字面量级类型闸门 + Result 活体翻译 + 矩阵 / 容器 / IDE 收口
 
-> 代码注释与文档里的「v0.2.73」标注指本节；正式版本号以维护者定版为准
->（未改 `Cargo.toml` / `package.json` 的版本 —— main 上版本变更会触发自动打标发布）。
+> 本节汇总 v0.2.72.4 之后的全部改动（代码注释与文档里的「v0.2.73」标注均指本节）；
+> 发布时 `Cargo.toml` / `dhv-ts/package.json` / `ide/package.json` 同为 0.2.73，CI 全绿后自动打 tag。
 
 **背景**：38 个「明显写错」的探针程序里，36 个在两个引擎上 `check` 都静默通过 ——
 `let n: i64 = "text"`、`fn f() -> i64 { "many" }`、`Color::Purple`（未知变体）、
@@ -246,6 +246,56 @@ v0.2.0 的 IDE 有两处让它实际上不工作的缺陷，和几处与事实�
   守卫（词法器保留字 ⊆ 高亮规则）。
 - `ide/tests/validate.js` 在原生 Windows 上跑不了（`URL.pathname` 带 `/D:/` 前缀）；
   改用 `fileURLToPath`。README 的路线图编号与 COMPLIANCE 对不上、规范路径写错，按事实修正。
+
+### 批次 3 · 第二部分：Result 与入口的活体翻译；watch / 能力表 / 产物清单的如实性
+
+对照「距离一门真正的语言还差什么」的第一条：普通程序里的 `Ok` / `Err` 构造与 `?` 传播
+在六个活体后端里全部回退 contract 桩（官方示例里 71% 的回退是 Result 相关）——
+一个 `fn main() -> Result<(), String> { …; Ok(()) }` 在六个后端上都是桩。这一批把 Result
+按各后端**已有的表示**接通（不另造运行时）：rust 原生 `Result`；python / ts / js / cpp
+是「值 + 异常」；go 是 `(T, error)`。
+
+- **Result 活体翻译（dhv-ts，六后端）**
+  - `Ok(x)` → 值 `x`（rust `Ok(x)`）；`Err(e)` → rust `Err(e)`、python `_dhv_err(e)`
+    （恒抛）、ts/js `_dhvErr(e)`（`never`）；go `(T, error)` 下 `Err` 只在 return / 尾位置
+    落 `return 零值, fmt.Errorf("%v", e)`，cpp 落 `throw std::runtime_error(e)` 并新增
+    `_dhvErr` / `_dhv_err` / `_dhvZero[T]()` 预置助手。
+  - `?` 传播：rust 直投；python/ts/js 恒等（异常自然上抛）；go 的 `let v = f()?;` 落
+    「双接收 + `if err != nil { return 零值, err }`」，`return f()?` / 尾位置 `f()?` 整体
+    透传；`String::parse::<T>()?` 在非 rust 后端（Option-flavored 的 `parse`）经
+    `_dhv_expect` / `_dhvExpect` / `.value()` 转进异常通道。
+  - 入口包装：`fn main() -> Result<_, _>` 在 rust / go / cpp 改名 `hsl_main` +
+    包装器（`Err` → stderr 一行 + 退出码 1，`Ok` → 0，与 `dhv-ts run` 同口径）；cpp 的
+    `main` 此前生成为 `int64_t main()` / `void main()` 直接编译不过。
+- **真编译真运行才暴露、一并修掉的缺陷**
+  - rust `Ok(())` 丢单元实参：`stripOuterParens` 把 `()` 剥成空串 → `Ok()` 编译失败。
+  - rust `String::parse` 的 Err 是 `ParseIntError`，`?` 落进 `Result<_, String>` 报 E0277；
+    统一 `.map_err(|_e| _e.to_string())`。
+  - python 入口守卫紧跟在 `main` 的 `def` 之后：`main` 调「源序在后」的同文件函数
+    （`double`）→ `NameError`。`finalizePython` 把守卫挪到文件末尾。
+  - go 的 Result 签名把 `(int64, error)` 的外层括号剥掉了（`func f() int64, error` 非法）。
+  - cpp 函数定义按源序排列、无前置声明：入口 `main` 调后定义的函数编译不过。
+  - 关键字表是手写的不完整子集：rust 缺 `if` / `else` / `while` / `return` …，cpp 缺
+    `int` / `double` / `float` …（HSL 函数名 `double` 投 cpp 撞 `double` 类型关键字）。
+    补齐各语言保留字全集；函数名 / 形参 / let / 循环变量 / match 绑定的避让与调用点、
+    跨文件接线同调（预置名只对局部绑定避让，不碰函数名）。
+  - 多行 `native` 块落值位置（`let x = native python { … }`）此前原样拼在赋值号之后
+    （nova 的 `deepseek.py` / `web_search.py` `SyntaxError`，此前被 Result 桩掩盖）；
+    多行块现在只在语句位置按当前缩进重排，值位置如实回退 contract。
+- **CLI / 引擎如实性**
+  - `dhv watch <dir>` 从只打印两行就成功的空壳变成真监听（std 轮询 `.hsl` 变化 →
+    check；带 `project{}` 的入口文件重新 emit → `./generated`；check 失败不 emit）。
+  - `dhv` 的能力表虚高（javascript 记 full 但无后端走契约层；swift/scala/elixir/ruby/kotlin
+    记 logic；dart/haskell 记 logic 但函数体是桩）→ 按真实产物校正为 2 full + 5 logic +
+    25 contract + 6 raw，并加测试 `capability_table_matches_backend_behavior` 拿产物钉住。
+  - `dhv-ts run` 最后一行 `产物：` 此前写死四个文件名（其中 `report.md` / `transcript.jsonl`
+    运行时从不写）→ 改为产物目录的真实清单；`dhv-ts --version` / `-V` 新增。
+  - `run-all` 里 24 处静默跳过（`if (!hasTool('g++') …) return;`）改为打印「⊘ 跳过：<原因>」。
+- **工程**
+  - `tsc --noEmit` 清零（main 上 9 个错误：body.ts 的两处类型收窄与属性访问、native.ts 的
+    `Function` 赋值）并纳入 `quality-gate.sh`（fast 与 full 都跑）。
+- **测试**：`run-all` 259 → 261（「Result 与入口」六后端逐个真编译真运行，Ok / Err 两条
+  路径 + 结构断言；「CLI 如实性」dhv watch 端到端）；矩阵 38 语言重跑通过。
 
 ## v0.2.72.4（2026-10-04）—— Windows 绝对路径 import 修复：resolveImport 键形态双候选
 

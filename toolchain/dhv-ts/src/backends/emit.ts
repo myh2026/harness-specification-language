@@ -22,6 +22,7 @@ import {
 import { validateGeneratedFile, validateStaticGeneratedFile } from './validate';
 import { escapeRegExp } from './escape';
 import { FormatMode, FormatOutcome, formatAll } from './format';
+import { ident } from './body';
 import { VERSION } from '../version';
 
 // ---------------------------------------------------------------------------
@@ -718,13 +719,15 @@ function importHeaderForFnDeps(
   if (bySrc.size === 0) return { lines: [], unusedVariants: new Set() };
 
   const srcEntries = [...bySrc.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  // 接线名与定义名同调（fnHeader 的函数名按目标语言避让保留字）
+  const wired = (names: string[]): string => names.map((n) => ident(n, langId)).join(', ');
   const out: string[] = [];
   switch (langId) {
     case 'python': {
       for (const [src, names] of srcEntries) {
         const stem = path.posix.basename(src).replace(/\.py$/, '');
         if (path.posix.dirname(src) === path.posix.dirname(relPath)) {
-          out.push(`from ${stem} import ${names.join(', ')}`);
+          out.push(`from ${stem} import ${wired(names)}`);
         } else {
           warnings.push(
             `X-2：${relPath} 引用函数/常量/变体 ${names.join(', ')}（位于 ${src}，跨目录 python 导入需手动接线）`,
@@ -736,14 +739,14 @@ function importHeaderForFnDeps(
     case 'typescript':
     case 'javascript': {
       for (const [src, names] of srcEntries) {
-        out.push(`import { ${names.join(', ')} } from '${tsImportPath(relPath, src)}';`);
+        out.push(`import { ${wired(names)} } from '${tsImportPath(relPath, src)}';`);
       }
       break;
     }
     case 'rust': {
       for (const [src, names] of srcEntries) {
         const mod = rustModulePath(src, rustBase);
-        if (mod) out.push(`use crate::${mod}::{${names.join(', ')}};`);
+        if (mod) out.push(`use crate::${mod}::{${wired(names)}};`);
         else
           warnings.push(
             `X-3：${relPath} 引用函数/常量 ${names.join(', ')}（${src} 不是合法 rust 模块路径，需手动 use 接线）`,
@@ -1540,10 +1543,15 @@ export async function emitProgram(
     }
   }
   const programCallables = new Set<string>();
+  // 顶层函数返回类型（body 翻译器的 go Result 透传 / `?` 判定要用，见 BodyCtx.fnRets）
+  const programFnRets = new Map<string, A.HType | undefined>();
   const knownEnums = new Map<string, Array<{ name: string; unit: boolean }>>();
   for (const [, ast] of program.files) {
     for (const item of ast.items) {
-      if (item.kind === 'fn') programCallables.add(item.fn.name);
+      if (item.kind === 'fn') {
+        programCallables.add(item.fn.name);
+        programFnRets.set(item.fn.name, item.fn.ret);
+      }
       if (item.kind === 'const') programCallables.add(item.name);
       if (item.kind === 'enum') {
         knownEnums.set(
@@ -1654,6 +1662,7 @@ export async function emitProgram(
         traits,
         traitDefaults,
         userFns: programCallables,
+        fnRets: programFnRets,
       };
       // ---- 跨文件依赖接线：类型（v0.2.4）+ 函数/常量/枚举变体（v0.2.51）----
       const fnDepHeader = importHeaderForFnDeps(

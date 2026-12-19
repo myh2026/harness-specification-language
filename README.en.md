@@ -5,8 +5,8 @@
 **Engineering projection from one logic source to 38 backends — a compiled language for AI agent harnesses**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-informational.svg)](LICENSE)
-[![dhv](https://img.shields.io/badge/dhv-v0.2.72-success.svg)](toolchain/dhv/Cargo.toml)
-[![dhv-ts](https://img.shields.io/badge/dhv--ts-v0.2.72-success.svg)](toolchain/dhv-ts/package.json)
+[![dhv](https://img.shields.io/badge/dhv-v0.2.73-success.svg)](toolchain/dhv/Cargo.toml)
+[![dhv-ts](https://img.shields.io/badge/dhv--ts-v0.2.73-success.svg)](toolchain/dhv-ts/package.json)
 [![BNF](https://img.shields.io/badge/BNF-v1.5.0-blue.svg)](toolchain/hsl-spec/BNF.md)
 [![Backend](https://img.shields.io/badge/backends-38-orange.svg)](toolchain/hsl-spec/BNF.md)
 [![CI](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml/badge.svg)](https://github.com/myh2026/harness-specification-language/actions/workflows/ci.yml)
@@ -262,7 +262,7 @@ no-op green. The latest release is always at
 
 ## 🛡️ Current versions
 
-**dhv 0.2.72 · dhv-ts 0.2.72 · BNF v1.5.0 · guide v0.2.56 · IDE v0.2.0**
+**dhv 0.2.73 · dhv-ts 0.2.73 · BNF v1.5.0 · guide v0.2.56 · IDE v0.2.73**
 
 Versions are authoritative in `toolchain/dhv/Cargo.toml` and
 `toolchain/dhv-ts/package.json`; see [CHANGELOG.md](CHANGELOG.md).

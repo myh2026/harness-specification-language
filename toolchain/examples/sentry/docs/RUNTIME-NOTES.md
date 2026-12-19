@@ -35,15 +35,17 @@ Run without `--quiet` prints a banner; `--quiet` suppresses banner + `$host.log`
 Every path flag is `path.resolve`'d, so relative paths are relative to the **shell cwd** (not `--workspace`).
 Chinese characters in paths (`D:\下载\...`) work; UTF-8 probe outputs round-trip correctly.
 
-`run` last lines (verbatim, note the misleading first line):
+`run` last lines (verbatim):
 
 ```text
 ✓ harness 返回 Ok（1026 ms）
 
-产物：D:\...\out-run/report.md · transcript.jsonl · events.jsonl · run.json
+产物：D:\...\out-run（events.jsonl · run.json）
 ```
 
-Only `events.jsonl` + `run.json` are written by the CLI; see §6.
+Only `events.jsonl` + `run.json` are written by the CLI; see §6. (Before v0.2.73 the
+`产物：` line hard-coded four names, two of which were never written — fixed upstream: the
+line is now a real directory listing.)
 
 ---
 
@@ -292,7 +294,8 @@ Path jail internals worth knowing: lexical `path.resolve` containment + symlink 
 `flushArtifacts` writes **exactly two files** into `--out`:
 `events.jsonl` (one compact JSON per line, trailing newline) and `run.json` (pretty, 2-space).
 `report.md` / `transcript.jsonl` appear **only if the harness itself calls `$host.artifacts.write(...)`**.
-The CLI's `产物：` line always lists all four names — it is aspirational, not a directory listing.
+Since v0.2.73 the CLI's `产物：` line is a real listing of the files in `--out`
+(it used to hard-code all four names regardless of what was written).
 
 `run.json` (Ok path): `{ "ts": UTC ISO, "ok": true, "elapsed_ms": N, "model": "scripted", "task": "...", "events": N }`.
 Err path: `{ ts, ok:false, error, elapsed_ms, model, task }`; panic path: `{ ts, ok:false, panic, model, task }`.
