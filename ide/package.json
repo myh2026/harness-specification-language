@@ -2,7 +2,7 @@
   "name": "hsl-ide",
   "displayName": "HSL IDE — Harness Specification Language",
   "description": "HSL 全链路 IDE：编写 → check（问题面板诊断）→ run（agent 执行 + 报告）→ emit（38 后端投射）。内置 dhv-ts 工具链捆绑（vsix 安装即用，仅需 bun）；语法高亮 / 语言配置 / 片段 / 暗色主题齐备。",
-  "version": "0.2.0",
+  "version": "0.2.72",
   "publisher": "dhv-project",
   "license": "MIT",
   "engines": {
@@ -84,7 +84,7 @@
       },
       {
         "command": "hsl.emit",
-        "title": "HSL: Emit to Backend… (dhv-ts emit)",
+        "title": "HSL: Emit (dhv-ts emit，按 project{} 全量投射)",
         "category": "HSL",
         "icon": "$(package)"
       },
@@ -154,7 +154,7 @@
         "hsl.checkOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "保存 .hsl 时自动 check（诊断进问题面板，静默不打扰）"
+          "description": "打开 / 保存 .hsl 时自动 check（诊断进问题面板：错误与警告都带规则码；静默不打扰）"
         },
         "hsl.model": {
           "type": "string",
@@ -187,7 +187,7 @@
         "hsl.runOutDir": {
           "type": "string",
           "default": ".hsl-runs",
-          "description": "HSL: Run 的产物目录（report.md / transcript / events），相对工作区根"
+          "description": "HSL: Run 的产物目录（运行时固定写 run.json / events.jsonl；harness 程序经 $host.artifacts 写出的文件也在这里），相对工作区根"
         }
       }
     }

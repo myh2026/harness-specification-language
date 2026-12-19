@@ -212,14 +212,27 @@ jobs:
         run: |
           echo "version=$(grep -oP '(?<="version": ")\d+\.\d+\.\d+' package.json)" >> "$GITHUB_OUTPUT"
 
+      # vsix 捆绑的就是 dhv-ts：版本必须同号，否则 VS Code 不会升级已安装的同版本扩展
+      # （ide/package.json 此前停在 0.2.0，工具链已经 0.2.72）
+      - name: Extract IDE extension version
+        id: ide
+        working-directory: ide
+        run: |
+          echo "version=$(grep -oP '(?<="version": ")\d+\.\d+\.\d+' package.json)" >> "$GITHUB_OUTPUT"
+
       # 步骤输出先进 env 再进脚本：不把 ${{ }} 展开直接拼进 shell（防模板注入）
       - name: Verify versions match
         env:
           DHV_VER: ${{ steps.dhv.outputs.version }}
           DHV_TS_VER: ${{ steps.dhv-ts.outputs.version }}
+          IDE_VER: ${{ steps.ide.outputs.version }}
         run: |
           if [ "$DHV_VER" != "$DHV_TS_VER" ]; then
             echo "ERROR: dhv=$DHV_VER != dhv-ts=$DHV_TS_VER"
+            exit 1
+          fi
+          if [ "$IDE_VER" != "$DHV_TS_VER" ]; then
+            echo "ERROR: ide/package.json=$IDE_VER != dhv-ts=$DHV_TS_VER（vsix 捆绑 dhv-ts，版本须同号）"
             exit 1
           fi
           echo "OK: both at $DHV_VER"

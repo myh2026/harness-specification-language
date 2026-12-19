@@ -5,10 +5,10 @@
 //   HSL: Type Check   —— dhv-ts check，错误行解析进「问题」面板（诊断标记）
 //   HSL: Run          —— dhv-ts run（任务/模型/剧本交互式收集，产物摘要 +
 //                          report.md 一键打开；支持 deepseek 真实模型）
-//   HSL: Emit         —— 38 后端 QuickPick（Tier 分组）→ dhv-ts emit →
+//   HSL: Emit         —— dhv-ts emit（按 project{} 全量投射 38 后端）→
 //                          资源管理器揭示产物目录 + manifest 打开
 //   HSL: Show Targets —— 注册表浏览器（后端 / 扩展名 / 能力级）
-//   保存自动 check（hsl.checkOnSave，默认开）
+//   打开 / 保存自动 check（hsl.checkOnSave，默认开）；诊断带严重级别与规则码
 // 工具链解析（五级）：hsl.dhvTs 配置 → DHV_TS 环境变量 → vsix 捆绑副本
 // （extension 同目录 dhv-ts/）→ 工作区 toolchain/dhv-ts → 兄弟仓库克隆。
 // 运行时：bun（hsl.bunPath 可覆盖；缺失时给出安装指引）。
@@ -20,7 +20,7 @@ const vscode = require('vscode');
 const cp = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseCheckErrors, parseCheckSummary, parseTargets, parseRunArtifacts } = require('./parsers');
+const { parseCheckErrors, parseCheckSummary, parseTargets, parseRunArtifacts, toolchainCandidates } = require('./parsers');
 
 const OUTPUT_CHANNEL = 'HSL / DHV';
 const isHsl = (f) => typeof f === 'string' && f.endsWith('.hsl');
@@ -33,19 +33,12 @@ let bunDetected = null; // null = 未检测；true/false = 结果
 function cfg() { return vscode.workspace.getConfiguration('hsl'); }
 
 // ---------- 工具链解析（五级候选，返回 {main, source} 或 null） ----------
+// 候选顺序在 ./parsers.js（toolchainCandidates，纯函数可单测）。v0.2.0 这里把捆绑
+// 副本的路径算到了扩展目录的上一级（path.dirname(__dirname)）—— 装成 vsix 后捆绑的
+// dhv-ts 永远找不到，没克隆仓库的用户一运行就是「找不到 dhv-ts 工具链」。
 function resolveToolchain() {
-  const extDir = path.dirname(__dirname);
   const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const candidates = [];
-  const explicit = cfg().get('dhvTs', 'auto');
-  if (explicit && explicit !== 'auto') candidates.push({ main: explicit, source: '配置 hsl.dhvTs' });
-  if (process.env.DHV_TS) candidates.push({ main: process.env.DHV_TS, source: '环境变量 DHV_TS' });
-  candidates.push({ main: path.join(extDir, 'dhv-ts', 'src', 'main.ts'), source: 'vsix 捆绑工具链' });
-  if (wsRoot) {
-    candidates.push({ main: path.join(wsRoot, 'toolchain', 'dhv-ts', 'src', 'main.ts'), source: '工作区 toolchain/' });
-    candidates.push({ main: path.join(path.dirname(wsRoot), 'harness-specification-language', 'toolchain', 'dhv-ts', 'src', 'main.ts'), source: '兄弟仓库 harness-specification-language' });
-    candidates.push({ main: path.join(path.dirname(wsRoot), 'hsl', 'toolchain', 'dhv-ts', 'src', 'main.ts'), source: '兄弟仓库 hsl' });
-  }
+  const candidates = toolchainCandidates(__dirname, wsRoot, cfg().get('dhvTs', 'auto'), process.env);
   for (const c of candidates) {
     try { if (fs.existsSync(c.main)) return c; } catch { /* 权限等异常 → 下一候选 */ }
   }
@@ -94,9 +87,24 @@ function runTool(args, opts = {}) {
 }
 
 // ---------- 诊断（check → Problems 面板） ----------
-function applyDiagnostics(docUri, errors) {
+/** 诊断落点：行列按 0 基换算并夹到文档范围内（规则码指到行尾 / 文件尾时不越界）。 */
+function diagnosticRange(uri, line1, col1) {
+  const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === uri.fsPath);
+  const clampLine = (n) => (doc && n >= doc.lineCount ? doc.lineCount - 1 : Math.max(0, n));
+  const line = clampLine((line1 || 1) - 1);
+  let col = Math.max(0, (col1 || 1) - 1);
+  let end = col + 1;
+  if (doc) {
+    const width = doc.lineAt(line).text.length;
+    col = Math.min(col, width);
+    end = Math.min(end, width);
+  }
+  return new vscode.Range(line, col, line, end);
+}
+
+function applyDiagnostics(docUri, diags) {
   const byFile = new Map();
-  for (const e of errors) {
+  for (const e of diags) {
     let uri = docUri;
     if (e.file) {
       try {
@@ -105,10 +113,13 @@ function applyDiagnostics(docUri, errors) {
       } catch { /* 路径解析失败 → 挂到当前文件 */ }
     }
     if (!byFile.has(uri)) byFile.set(uri, []);
-    const line = Math.max(0, (e.line || 1) - 1);
-    const col = Math.max(0, (e.col || 1) - 1);
-    const range = new vscode.Range(line, col, line, col + 1);
-    byFile.get(uri).push(new vscode.Diagnostic(range, `${e.message} [${e.code}]`, vscode.DiagnosticSeverity.Error));
+    // warning[...] 行进 Warning 严重级别（v0.2.0 把 warning 行整行丢掉）；规则码挂到
+    // Diagnostic.code —— 问题面板里是一条可读的「S-6」而不是拼在消息末尾的文本
+    const severity = e.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error;
+    const diag = new vscode.Diagnostic(diagnosticRange(uri.fsPath, e.line, e.col), e.message, severity);
+    diag.code = e.code;
+    diag.source = 'dhv-ts';
+    byFile.get(uri).push(diag);
   }
   diagnostics.clear();
   for (const [uri, list] of byFile) diagnostics.set(uri, list);
@@ -122,21 +133,38 @@ async function doCheck(uri, opts = {}) {
   }
   if (!opts.quiet) { output.show(true); output.appendLine(`$ dhv-ts check ${path.basename(file)}`); }
   const r = await runTool(['check', file], { quiet: opts.quiet });
-  const errors = parseCheckErrors(r.stdout + r.stderr);
-  applyDiagnostics(vscode.Uri.file(file), errors);
+  const diags = parseCheckErrors(r.stdout + r.stderr);
+  applyDiagnostics(vscode.Uri.file(file), diags);
   const summary = parseCheckSummary(r.stdout);
-  if (summary && summary.errors === 0) {
+  const nErrors = Math.max(
+    diags.filter((e) => e.severity !== 'warning').length,
+    summary ? summary.errors : 0,
+  );
+  const nWarnings = Math.max(
+    diags.filter((e) => e.severity === 'warning').length,
+    summary ? summary.warnings : 0,
+  );
+  if (nErrors === 0 && nWarnings === 0 && (summary || r.code === 0)) {
     statusItem.text = `$(check) HSL 0 errors`;
     statusItem.tooltip = 'dhv-ts check 通过';
     statusItem.color = undefined;
-  } else if (errors.length > 0 || (summary && summary.errors > 0)) {
-    const n = Math.max(errors.length, summary ? summary.errors : 0);
-    statusItem.text = `$(error) HSL ${n} error${n === 1 ? '' : 's'}`;
+  } else if (nErrors > 0) {
+    const n = nErrors;
+    statusItem.text = `$(error) HSL ${n} error${n === 1 ? '' : 's'}${nWarnings > 0 ? ` · ${nWarnings} warning${nWarnings === 1 ? '' : 's'}` : ''}`;
     statusItem.tooltip = 'dhv-ts check 未通过 —— 详见问题面板';
     statusItem.color = new vscode.ThemeColor('errorForeground');
     if (!opts.quiet) vscode.window.showErrorMessage(`HSL: check 未通过（${n} 个错误），详见问题面板`);
+  } else if (nWarnings > 0) {
+    statusItem.text = `$(warning) HSL ${nWarnings} warning${nWarnings === 1 ? '' : 's'}`;
+    statusItem.tooltip = 'dhv-ts check 通过（有警告）—— 详见问题面板';
+    statusItem.color = new vscode.ThemeColor('warningForeground');
   } else {
-    statusItem.text = '$(clock) HSL';
+    // 既无诊断也无总结行：check 本身没跑起来（找不到工具链 / bun 缺失 / 进程崩溃）。
+    // v0.2.0 这里显示的是中性的「$(clock) HSL」，工具链坏了看起来像一切正常。
+    statusItem.text = `$(x) HSL check 未运行`;
+    statusItem.tooltip = `dhv-ts check 退出码 ${r.code} —— 详见输出面板`;
+    statusItem.color = new vscode.ThemeColor('errorForeground');
+    if (!opts.quiet) vscode.window.showErrorMessage(`HSL: check 未能运行（退出码 ${r.code}），详见输出面板`);
   }
   if (!opts.quiet) output.appendLine(`dhv-ts 退出码: ${r.code}`);
 }
@@ -225,35 +253,13 @@ async function doEmit(uri) {
   if (!file || !isHsl(file)) { vscode.window.showWarningMessage('HSL: 请先打开一个 .hsl 文件'); return; }
   if (!(await detectBun())) return;
 
-  const targets = await loadTargets();
   const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? path.dirname(file);
   const outDir = path.join(wsRoot, cfg().get('outDir', '.hsl-gen'));
 
-  let target = null;
-  if (targets && targets.length > 0) {
-    const items = [];
-    let lastTier = -1;
-    for (const t of targets) {
-      if (t.tier !== lastTier) {
-        items.push({ label: `Tier ${t.tier} · ${t.tierName}`, kind: vscode.QuickPickItemKind.Separator });
-        lastTier = t.tier;
-      }
-      items.push({ label: t.id, description: `${t.name} · .${t.ext}`, detail: t.note, target: t });
-    }
-    const picked = await vscode.window.showQuickPick(items, {
-      placeHolder: '选择投射目标（38 后端；↑↓ 浏览，直接键入过滤）',
-      matchOnDescription: true,
-      matchOnDetail: true,
-    });
-    if (!picked) return;
-    target = picked.target;
-  } else {
-    // 解析失败回退：手动输入目标 id
-    const id = await vscode.window.showInputBox({ prompt: '投射目标 id（如 rust / python / yaml）' });
-    if (!id) return;
-    target = { id };
-  }
-
+  // emit 没有「单后端」开关：按源文件 project{} 的投射声明全量生成。v0.2.0 这里先弹
+  // 一个 38 后端的 QuickPick 再全量 emit，状态栏还写着「✓ <选中的后端>」—— 选择对
+  // 结果没有任何影响。假选项已去掉（浏览注册表用 HSL: Show Targets），摘要以
+  // manifest 的实际内容为准。
   const args = ['emit', file, '--out', outDir, '--scale', cfg().get('scale', 'monolith')];
   output.show(true);
   output.appendLine(`$ dhv-ts ${args.join(' ')}`);
@@ -264,15 +270,20 @@ async function doEmit(uri) {
     return;
   }
   // 揭示产物目录 + 打开 manifest
+  let summary = '';
   try {
-    const manifest = vscode.Uri.file(path.join(outDir, 'manifest.json'));
+    const manifestPath = path.join(outDir, 'manifest.json');
+    const manifest = vscode.Uri.file(manifestPath);
     if (fs.existsSync(manifest.fsPath)) {
+      const m = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+      const backends = new Set((m.files ?? []).map((f) => f.lang)).size;
+      summary = `${(m.files ?? []).length} 个文件 · ${backends} 个后端 → `;
       await vscode.window.showTextDocument(manifest);
       const reveal = vscode.Uri.file(outDir);
       vscode.commands.executeCommand('revealInExplorer', reveal).then(undefined, () => {});
     }
-  } catch { /* manifest 缺失 → 不阻塞成功提示 */ }
-  vscode.window.setStatusBarMessage(`HSL emit ✓ ${target.id} → ${path.relative(wsRoot, outDir)}（manifest 已打开）`, 6000);
+  } catch { /* manifest 缺失或坏 JSON → 不阻塞，只报目录 */ }
+  vscode.window.setStatusBarMessage(`HSL emit ✓ ${summary}${path.relative(wsRoot, outDir)}`, 6000);
 }
 
 async function doTargets() {
@@ -327,15 +338,25 @@ function activate(context) {
 
   // 保存自动 check（防抖 400ms；静默：只更新诊断与状态栏）
   let saveTimer = null;
+  const autoCheckEnabled = () => cfg().get('checkOnSave', true);
   context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((doc) => {
     if (!isHsl(doc.fileName)) return;
-    if (!cfg().get('checkOnSave', true)) return;
+    if (!autoCheckEnabled()) return;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
       doCheck(doc.uri, { quiet: true });
     }, 400);
   }));
+
+  // 打开 .hsl 即检查：v0.2.0 只在保存时检查 —— 打开一个本来就有错的文件，问题面板
+  // 是空的，得先改一下再保存才看得到诊断。激活时已经打开的文档在这里补查一遍。
+  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((doc) => {
+    if (isHsl(doc.fileName) && autoCheckEnabled()) doCheck(doc.uri, { quiet: true });
+  }));
+  for (const doc of vscode.workspace.textDocuments) {
+    if (isHsl(doc.fileName) && autoCheckEnabled()) doCheck(doc.uri, { quiet: true });
+  }
 }
 
 function deactivate() {}
