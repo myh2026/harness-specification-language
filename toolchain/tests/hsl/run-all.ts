@@ -7725,6 +7725,8 @@ test(
     // 的中文按双宽计）。格式化之前生成器据此加 E501 文件级豁免；ruff format 把它折成 3 行后
     // 字符串行 135 列（≤ 140），豁免不再需要。（镜像围栏是逐行保留的 HSL 源码 —— 源码行本身
     // 超宽时豁免必须保留，那是另一回事。）
+    // 方法体里放一个不在活体子集里的 native 块：v0.2.73 起 `Ok(1)` 会被活体翻译（此前整函数
+    // 回退 contract 才顺带产出那条长 raise 行），必须真的回退才有长行可测。
     fs.writeFileSync(
       path.join(dir, 'f.hsl'),
       `struct Doc {
@@ -7732,6 +7734,7 @@ test(
 }
 impl Doc {
     fn a_long_method_name_for_the_untranslated_raise(self) -> Result<i64, String> {
+        let _x = native cobol { 1 };
         Ok(1)
     }
 }
