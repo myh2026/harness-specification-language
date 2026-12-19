@@ -65,9 +65,13 @@ jobs:
 
       # 此前这里有 actions/cache（restore-keys 前缀回退）：release 产物从零构建，
       # 不复用任何分支 / PR 可能写入过的 target 目录。dhv 依赖很少，冷构建代价可接受。
+      # v0.2.73 修复（首跑实测）：windows runner 的默认 shell 是 pwsh，`"$TARGET"` 是
+      # PowerShell 变量（未定义 → 空串）→ cargo 报 `error: target was empty`；统一显式
+      # bash（三个平台都有 Git Bash），与 Package (tar.gz) 同口径。
       - name: Build (aarch64-musl · rust-lld)
         if: matrix.target == 'aarch64-unknown-linux-musl'
         working-directory: toolchain/dhv
+        shell: bash
         env:
           TARGET: ${{ matrix.target }}
           # ubuntu 的 GNU ld 不认 aarch64 errata 旗标 --fix-cortex-a53-843419
@@ -79,6 +83,7 @@ jobs:
       - name: Build
         if: matrix.target != 'aarch64-unknown-linux-musl'
         working-directory: toolchain/dhv
+        shell: bash
         env:
           TARGET: ${{ matrix.target }}
         run: cargo build --release --locked --target "$TARGET"
