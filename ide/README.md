@@ -37,7 +37,7 @@ code --extensionDevelopmentPath=$PWD/ide .
 
 ```bash
 bun scripts/package-ide.ts
-# → dist-ide/hsl-ide-0.2.73.vsix（含捆绑 dhv-ts）
+# → dist-ide/hsl-ide-1.0.0.vsix（含捆绑 dhv-ts）
 ```
 
 ### 方式四：构建 HSL IDE 独立发行版（VSCode OSS fork）

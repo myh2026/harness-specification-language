@@ -156,7 +156,7 @@ function banner(_args: CliArgs): string {
   return [
     '',
     '  ┌─────────────────────────────────────────────────┐',
-    '  │  dhv-ts — HSL 参考解释器          v' + VERSION + '        │',
+    '  │  dhv-ts — HSL 参考解释器          v' + VERSION.padEnd(6) + '        │',
     '  │  Harness Specification Language · BNF v1.5.0    │',
     '  │  38 后端：32 编程语言 + 6 静态格式               │',
     '  └─────────────────────────────────────────────────┘',

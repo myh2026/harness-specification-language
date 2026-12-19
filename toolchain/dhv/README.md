@@ -1,4 +1,4 @@
-# DHV — HSL 编译器（Rust 后端）v0.2.73
+# DHV — HSL 编译器（Rust 后端）v1.0.0
 
 > **HSL 是一门为编写 AI Agent harness 而生的编译型语言。你用 HSL 写逻辑，
 > DHV 编译器将其转译为一个包含多语言代码、配置、文档的真实工程仓库。**
